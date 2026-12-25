@@ -10,7 +10,7 @@ Behind the `apps` feature, which is in `server-full` and `client-full`.
 Additive — it pulls in no new dependencies.
 
 ```toml
-neva = { version = "0.8", features = ["server-macros", "apps"] }
+neva = { version = "0.10", features = ["server-macros", "apps"] }
 ```
 
 ## The single most important fact

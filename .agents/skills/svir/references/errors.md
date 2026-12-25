@@ -19,21 +19,24 @@ Every fallible call returns `svir::Error`.
 |---|---|
 | `kind()` | An `ErrorKind`: what went wrong, in terms code can act on |
 | `is_retryable()` | Whether the same request can succeed later |
-| `retry_after()` | How long the server asked to wait, if it said (capped at 30 s) |
+| `retry_after()` | How long the server asked to wait, if it said, in seconds or as an HTTP date (capped at 30 s; a date is read from svir 0.2.2 on) |
 | `is_unsent()` | The request never reached the server: the connection could not be made |
 | `status()` | The HTTP status of a response that was not a success; `None` for any other failure |
 | `detail()` | A short description written by svir |
 | `server_message()` | The server's own words, if it sent any |
+| `part()` | For an `Attachment` error, which attachment: `(message, part)`, the index into `request.messages` and into that message's `parts` (svir 0.2.2) |
 | `source()` | The underlying error, through `std::error::Error` |
 
 `Display` is the kind's description and the detail. It never contains the
-API key, the request URL, headers, or the server's message.
+API key, the request URL, headers, or the server's message. An `Attachment`
+error carries no path or file name either: name the file to the person from
+`part()`, as `format!("{error} (message {message}, part {part})")` does.
 
 ## Kinds
 
 | Kind | Retryable | Raised for | What to do |
 |---|---|---|---|
-| `Transport` | yes | The server could not be reached; HTTP 500, 502, 503 | Check that the server runs; retry with backoff |
+| `Transport` | yes | The server could not be reached; HTTP 500, 502, 503, and 529 (svir 0.2) | Check that the server runs; retry with backoff |
 | `Timeout` | yes | A connect, idle, or layer deadline passed; HTTP 408, 504 | Retry, or raise the deadline for a slow local model |
 | `RateLimited` | yes | HTTP 429 | Wait `retry_after()` if present, then retry |
 | `TruncatedStream` | yes | The stream ended before the answer was complete | Send the request again if the partial answer can be discarded |
@@ -42,9 +45,9 @@ API key, the request URL, headers, or the server's message.
 | `ContentFilter` | no | The server's content filter blocked the prompt | Change the prompt: the same one is blocked again, and billed again |
 | `Server` | no | The server reported a failure inside the stream | Read `server_message()`; the server's logs say more |
 | `Protocol` | no | A malformed or inconsistent response | Report it, with the raw stream |
-| `Unsupported` | no | Something svir cannot represent; a tool call required that the request cannot make; an unexpected status; a response that is not an event stream | See the table below |
+| `Unsupported` | no | Something svir or the wire API cannot represent, such as a Messages request without `max_tokens`; a tool call required that the request cannot make; an unexpected status; a response that is not an event stream | See the table below |
 | `ResponseLimit` | no | The response passed a configured limit | Raise `Limits` on purpose |
-| `Attachment` | no | A file could not be read, is not what it claims, or changed | Fix the file or its media type |
+| `Attachment` | no | A file could not be read, is not what it claims, or changed. `Display` is "an attachment could not be sent: " and the case (svir 0.2.2) | Fix the file or its media type; `part()` says which |
 | `Config` | no | The URL, the key source, or a header is not acceptable | Fix the builder call |
 
 `ErrorKind` is `#[non_exhaustive]`: a `match` needs a wildcard arm. A blocked
@@ -103,7 +106,8 @@ list of validation errors, the first one's `msg`; svir 0.1.6); a plain-text
 body; or a message inside the stream. A rejected request (400, 413, 422) or
 an error inside the stream is `ContextOverflow` when its code names an
 overflow, or its message speaks of the context's length, size, window, or
-budget, or of compacted context.
+budget, or of compacted context, or says the prompt is too long (the
+Messages API's words; svir 0.2).
 
 It is kept out of `Display` and `Debug` on purpose. A server's message can
 quote the prompt, a file name, or an internal address, and those do not
@@ -126,12 +130,13 @@ fn explain(error: &Error) -> String {
 | Symptom | Usual cause |
 |---|---|
 | `Config` from `build()`: "plain HTTP to a host that is not loopback" | The URL is `http://` to another machine. Use `https://`, or `.allow_http()` for a trusted network |
-| `Config`: "an https URL needs the `tls` or the `tls-aws-lc` feature" | `default-features = false` without either |
-| A panic elsewhere: "no process-level CryptoProvider available" | Two rustls providers are compiled in: svir's `tls` brought ring next to another crate's aws-lc-rs. Take svir with `tls-aws-lc` instead of `tls`; see `client.md` |
+| `Config`: "an https URL needs the `tls-ring` or the `tls-aws-lc` feature" | svir 0.2's default build has no TLS. Add `features = ["tls-ring"]` or `["tls-aws-lc"]`. A custom backend needs neither from 0.2.2 on. On 0.1 the message names `tls`, and means `default-features = false` without either |
+| A panic elsewhere: "no process-level CryptoProvider available" | Two rustls providers are compiled in: svir's `tls-ring` (`tls` on 0.1) brought ring next to another crate's aws-lc-rs. Take svir with `tls-aws-lc`; see `client.md` |
+| Cargo: "the package `svir` does not have the feature `tls`" | svir 0.2 renamed it `tls-ring`. See `migration.md` |
 | `Config`: "the API key variable ... is not set" | `api_key_env` names a variable the process does not have. svir reads no `.env` file |
 | `Config`: "http() must be called before layers are added" | Move `.http(backend)` above `.layer(..)` and `.wrap(..)` |
 | `Config`: "a header name is not valid" | A name given to `.header(..)` has a space or another character a header name cannot have |
-| `Config`: "the header ... is set by svir, not by the caller" | `.header(..)` named `authorization`, `content-type`, `content-length`, `accept`, `host`, `transfer-encoding`, or `connection`. The Bearer key goes through `api_key` |
+| `Config`: "the header ... is set by svir, not by the caller" | `.header(..)` named `authorization`, `content-type`, `content-length`, `accept`, `host`, `transfer-encoding`, `connection`, or `anthropic-version`. The Bearer key goes through `api_key` |
 | `Config`: "the value of header ... is not valid" | The value has a line break, another control character, or text that is not ASCII. Often a value read from a file with its trailing newline: trim it |
 | `Transport`, `is_unsent()` true | Nothing listens at the URL: the server is not running, or the port is wrong |
 | `Unsupported`, detail "HTTP 404" | The base URL points somewhere that is not the API (a path too many, a web UI), or the server does not know the model. `server_message()` usually says which |
@@ -154,14 +159,21 @@ fn explain(error: &Error) -> String {
 | `Timeout`: "the server sent no response" or "the response stalled" | Silence for longer than the idle timeout (5 min by default). A local model on a long prompt can take longer; raise `idle_timeout` |
 | `Timeout` from a `Timeout::first_token` layer on a local model | The deadline is shorter than the model needs to read the prompt |
 | `TruncatedStream` | The connection was cut: a gateway's own timeout, a server that crashed or was unloaded |
-| `ContextOverflow` before anything was sent | `context_tokens` is set and the body's bytes plus `max_tokens` exceed it. Bytes overestimate images by far |
+| `ContextOverflow` before anything was sent | `context_tokens` is set and the estimate plus `max_tokens` exceeds it. Each image counts up to `image_tokens` (16384 by default, svir 0.2; on 0.1 all its bytes): lower it for a model that charges less |
+| `Unsupported`: "the Messages API needs max_tokens" | Set `max_tokens` on the request; the Messages API requires it |
+| `Unsupported`: "the Messages API has no minimal effort" | Use `Effort::Low` |
+| `Unsupported`: "the Messages API takes a JSON answer only with a schema" | Give a `Schema` in place of `ResponseFormat::Json` |
+| `Unsupported`, detail "HTTP 400", from the Messages API, naming `temperature` | Hosted Claude models take no `temperature` on API version `2026-10-21`. Leave it unset |
+| `Unsupported`, detail "HTTP 400", from the Messages API: "thinking.type.disabled is not supported" | The model cannot turn thinking off. Use a low effort in place of `Effort::Off` |
+| `Unsupported`, detail "HTTP 400", from the Messages API: "Invalid signature in thinking block" | An assistant turn was rebuilt by hand, or an earlier message was edited. Put the `Completion` back with `request.assistant(done)` and keep the history append-only |
 | `ContextOverflow` from the server | The conversation outgrew the context. Some servers say it inside a `200` stream; svir reports both the same way |
 | `ContextOverflow` from mlx-vlm on every request | The server's `--max-tokens` counts toward its context limit (`MAX_KV_SIZE`) when a request sets no `max_tokens`. Set `max_tokens`, or start the server with a lower `--max-tokens` |
+| `Attachment`: "the file could not be read" | The path does not exist or cannot be read; `source()` says why, `part()` which attachment |
 | `Attachment`: "an image has no media type" | An extension other than `png`, `jpg`, `jpeg`, `gif`, `webp`. Add `.media_type(..)` |
 | `Attachment`: "a text file is not UTF-8" | `TextFile` is for text. Send an image as `Image`; convert anything else first |
 | "stream did not contain valid UTF-8", an `std::io::Error` | Not svir: the program's own input. In a terminal without `iutf8` (`stty -a`), Backspace over a non-ASCII letter erases one byte and leaves half of it. Read bytes and check them, or `stty iutf8`. A server that sends bytes that are not text is `Protocol`: "an event is not valid UTF-8" |
-| `Attachment`: "a text file is not the escaped length it declares" | `TextFile::escaped_len` declared a length the file cannot have, or one text in memory does not have. Measure the whole file with `svir::body::escaped_len` |
-| `Attachment`: "an attachment changed after the body was built, or is not the length it declares" | The file was written to between measuring and sending, or its declared `escaped_len` is wrong |
+| `Attachment`: "a text file is not the escaped length it declares" | `TextFile::escaped_len` declared a length the file does not have, or the file changed and kept its size. Measure the whole file with `svir::body::escaped_len` |
+| `Attachment`: "the file changed size after the body was built", or "the file changed after the body was built" | The file was written to between measuring and sending. On svir 0.2.1 and older these and a wrong declared length were one message: "an attachment changed after the body was built, or is not the length it declares" |
 | `ResponseLimit` | A response over 64 MiB, an event over 256 KiB, or more than 64 tool calls. Raise `Limits` if that is expected |
 | `done.usage` is `None` | The server does not report usage, or it rejected the field and the client stopped asking |
 | `Effort` stops changing anything, and `done.usage` is `None`, on vLLM | The chat template rejected the effort (Qwen3.8's has no `High`), and the client stopped sending the optional fields. Use an effort the template names; a new client sends them again |
@@ -169,6 +181,7 @@ fn explain(error: &Error) -> String {
 | `done.text` holds the reasoning, then `</think>` and the answer | The server has no reasoning parser, and the model's chat template opens `<think>` in the prompt. Turn the parser on: `--reasoning-parser` for vLLM |
 | `done.text` is empty and `finish` is `Length` | Reasoning used the whole output budget. Raise `max_tokens`, or lower the effort |
 | `done.text` is empty and `finish` is `ToolCalls` | Not a failure: the model is waiting for tool results |
+| No `Event::Reasoning` from the hosted Responses API, though the model reasons | svir asks for no reasoning summary, which the latest models refuse to an unverified organization. The reasoning is kept encrypted in `done.reasoning` and goes back with `request.assistant(done)` |
 | `finish` is `ContentFilter`, though the whole answer streamed | Azure's asynchronous content filter vets the answer after streaming it, and blocked part of it. Withdraw the text the user was shown |
 | `finish` is `Refusal` | The model would not answer, and `done.text` is its refusal: show it. Asked for a format, OpenAI's models refuse rather than give an answer they will not put in it |
 | `parse` fails: "the answer is not whole: it finished with Length" | The output limit cut the answer off: raise `max_tokens`. With another finish named, the text is not the answer asked for either |
@@ -196,7 +209,8 @@ fn explain(error: &Error) -> String {
 | The trait `JsonSchema` is not implemented | The caller's `schemars` is not version 1, so its derive is a different trait |
 | Cannot find `Trace` in `svir::layer` | Enable the `tracing` feature |
 | Cannot find `Client` in `svir` | `default-features = false` turned the `client` feature off |
-| `Layer`, `Next`, `Retry`, or `Decoder` not found | They are not in the prelude: `svir::layer::..`, `svir::openai::chat::..` |
+| `Layer`, `Next`, `Retry`, or `Decoder` not found | They are not in the prelude: `svir::layer::..`, `svir::openai::chat::..`, `svir::openai::responses::..`, `svir::anthropic::messages::..` |
+| Cannot find `testing` in `svir`, or `MockServer` not found | Enable the `testing` feature (svir 0.2.2), under `[dev-dependencies]` |
 | Mismatched types: expected `Client<..>`, found `Client` | A client with a custom backend is `Client<Backend>`; name the type, or make the function generic over `B: svir::http::Backend` |
 | A future is not `Send`, in a `Layer` or `Toolbox` impl | Something that is not `Send` (an `Rc`, a `std::sync::MutexGuard`) is held across an `.await` |
 | Expected `ToolResult`, found `Result<..>` in `Toolbox::call` | `call` returns a result for the model, never an error: turn the failure into `ToolResult::error(&call.id, message)` |

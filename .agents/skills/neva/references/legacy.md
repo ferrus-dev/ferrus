@@ -13,7 +13,7 @@ that command tests the legacy profile. Exercise the default one with an
 explicit list: `--features "server-full client-full"`.
 
 ```toml
-neva = { version = "0.8", features = ["server-full", "legacy-spec"] }
+neva = { version = "0.10", features = ["server-full", "legacy-spec"] }
 ```
 
 ## You usually do not need it on the client
@@ -362,6 +362,86 @@ New: `ctx.claims()` / `MwContext::claims()` with `issuer()`, `audience()`,
 the `403 insufficient_scope` step-up; `OAuthConfig::with_jwks_uri`;
 `AuthConfig::with_decoding_key` and `neva::auth::DecodingKey` for public keys.
 All in `http.md`.
+
+## Upgrading 0.8.0 → 0.8.1
+
+Drop-in: nothing renamed, nothing removed. New:
+
+* **`AuthConfig::require_https(bool)`**, default `true`. An authenticated
+  server refuses plain HTTP from a non-loopback peer, and on 0.8.0 nothing
+  turned that off — behind a proxy that ends TLS every request was `400`
+  `invalid_request`. `require_https(false)` there. See `http.md`.
+* **`Error::code()`** — the code of a refused request, for a client to branch
+  on. On 0.8.0 the field is private. See `client.md`.
+
+Behaviour that changes without a signature: a `Json<T>` argument's schema
+under `properties` no longer carries `$schema` or the type's name as `title`;
+a `#[schemars(title = "...")]` stays. A test that pins `inputSchema` changes.
+
+## Upgrading 0.8.1 → 0.8.2
+
+Drop-in: nothing renamed, nothing removed, nothing different on the wire until
+it is used. New:
+
+* **`McpOptions::with_instructions(..)`** — the server's `instructions`, in the
+  `server/discover` result, or the `initialize` result under `legacy-spec`. On
+  0.8.1 a neva server sent none. See `server.md`.
+* **`Client::server_instructions()`** — the instructions the connected server
+  gave, from either handshake. On 0.8.1 the client dropped them. Passing them
+  to a model is `svir.md`.
+
+## Upgrading 0.8.2 → 0.9.0
+
+Does not compile:
+
+* **`ErrorCode` is `#[non_exhaustive]`**: a `match` on it needs a wildcard
+  arm. A code without a variant is `ErrorCode::Other(i32)`.
+* **`ErrorCode` converts with `From<i32>`** and has no discriminants:
+  `ErrorCode::try_from(n)` → `ErrorCode::from(n)`, `code as i32` →
+  `i32::from(code)`. `Error::new` takes `impl Into<ErrorCode>`.
+* **`neva` pins `neva_macros = "=0.9.0"`**: a crate naming `neva_macros`
+  directly names the same version, or drops it (the macros are re-exported).
+
+Compiles, answers differently:
+
+* An error response with a code neva does not name reaches the caller as
+  `ErrorCode::Other(code)`, with message and `data`; on 0.8 it failed to
+  parse. `Error::new(-32001, ..)` keeps `-32001` instead of `InternalError`.
+* The dual-mode client falls back to `initialize` on a `server/discover`
+  error from `-32000` to `-32099` (the TS SDK answers `-32000`); a server's
+  own code outside that range reaches the caller of `connect`.
+* A recursive `#[tool]` argument type is inlined once, with its
+  self-references in the `inputSchema` root `$defs`. A pinned `inputSchema`
+  changes; a hand-written `input_schema` for it is no longer needed.
+
+## Upgrading 0.9.x → 0.10.0
+
+Does not compile:
+
+* **svir 0.2** behind the `svir` feature. A crate naming svir moves to
+  `svir = { version = "0.2", features = ["tls-ring"] }`: svir 0.2's TLS
+  feature is `tls-ring`, and its default build has none.
+* **volga 0.15** behind `neva::auth`: `DecodingKey`, `Algorithm`,
+  `Authorizer`, `AuthClaims`, `ClaimsDerive`. A crate mixing them with its own
+  volga moves to `volga = "0.15"`.
+
+Compiles, answers differently:
+
+* An **empty HMAC secret** in `set_decoding_key` fails the server start;
+  `DecodingKey::from_secret("")` panics, `try_from_secret` returns an error.
+* **`next(ctx).await` returns a placeholder** (the id, a `null` result) once
+  the request is answered. Middleware that read the reply there reads the
+  request instead.
+* **Client handlers run off the receive loop**: notifications in order on a
+  task of their own, each server request on its own task. A call can return
+  before a notification that arrived ahead of its answer was handled.
+* **A JSON array is always a batch**; an object that is not a message fails
+  with "not a JSON-RPC request, response or notification".
+* The HTTP server's own `401`, `403`, `404` and `405` carry a short text body.
+* `spawn_fair!` and `shared::mt::yield_fair` are deprecated: `tokio::spawn`,
+  `tokio::task::yield_now`.
+
+New: `neva::testing::TestClient` (feature `testing`); see `server.md`.
 
 ## Examples in the neva repository
 
