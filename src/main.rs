@@ -21,6 +21,8 @@ mod repository_graph_runtime;
 mod runtime_status;
 mod runtime_table;
 mod server;
+#[cfg(feature = "bridge")]
+mod skills;
 mod specs;
 mod state;
 mod templates;
@@ -74,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
         init_hq_logger(debug);
     } else {
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("ferrus=info"));
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(args.default_log_filter()));
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)

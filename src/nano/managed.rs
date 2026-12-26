@@ -445,11 +445,11 @@ pub(crate) async fn run<P: Provider, B: ExecutionBackend, J: Journal>(
     )?;
     input.push_str(recovery_note);
     #[cfg(feature = "nano-mcp")]
-    if let Some(path) = native.mcp_config.take()
-        && !stop.is_cancelled()
-    {
+    let mcp_config = std::mem::take(&mut native.mcp_config);
+    #[cfg(feature = "nano-mcp")]
+    if !mcp_config.is_empty() && !stop.is_cancelled() {
         use super::tools::Tools;
-        match super::mcp::McpTools::connect(&path, &native.descriptors(), &stop).await {
+        match super::mcp::McpTools::connect(&mcp_config, &native.descriptors(), &stop).await {
             Ok(mcp) => native.mcp = Some(mcp),
             Err(_) if stop.is_cancelled() => {}
             Err(error) => return Err(error),

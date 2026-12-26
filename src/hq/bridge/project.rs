@@ -1,0 +1,345 @@
+//! The project state a frontend shows, read from SQLite and the scoped artifacts.
+
+use crate::{
+    nano::{conversation::Records, session::SessionEvent},
+    project::{self as runtime, RunRecord, TaskRecord},
+    repository_graph::config::RepositoryGraphConfig,
+    specs::{self, MilestoneReadiness},
+    state::store,
+};
+use anyhow::{Context, Result, ensure};
+use ferrus::bridge::{
+    Conversation, Milestone, PATCH_BYTES, ProjectState, Question, Run, Spec, Task, TaskDetails,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+const RUNS: usize = 200;
+const TITLE_CHARS: usize = 120;
+/// The bookkeeping row taskless runs are recorded under.
+const TASKLESS: &str = "current";
+
+/// Reads the state repeatedly, keeping what does not change between reads.
+#[derive(Default)]
+pub(super) struct Projector {
+    task_titles: HashMap<String, String>,
+    conversation_titles: HashMap<String, Option<String>>,
+}
+
+impl Projector {
+    pub(super) async fn project(
+        &mut self,
+        data_dir: &Path,
+        queue_running: bool,
+        live: &HashSet<String>,
+    ) -> Result<ProjectState> {
+        let tasks = runtime::list_tasks().await?;
+        let runs = runtime::list_runs(RUNS).await?;
+        let mut state = ProjectState {
+            branch: branch().await,
+            queue_running,
+            graph_enabled: graph_enabled().await?,
+            spec: selected_spec().await,
+            questions: runtime::list_human_questions()
+                .await?
+                .into_iter()
+                .map(|question| Question {
+                    task_id: question.task_id,
+                    text: question.question,
+                })
+                .collect(),
+            ..ProjectState::default()
+        };
+        for task in tasks.into_iter().filter(|task| task.id != TASKLESS) {
+            state.tasks.push(self.task(task).await);
+        }
+
+        for run in runs {
+            let journal = journal(data_dir, &run.id)?;
+            let has_transcript = is_nano(&run) && journal.is_file();
+            if run.task_id != TASKLESS {
+                state.runs.push(Run {
+                    has_transcript,
+                    id: run.id,
+                    task_id: run.task_id,
+                    role: run.role,
+                    agent: run.agent,
+                    status: run.status,
+                    started_at: run.started_at,
+                });
+            } else if run.role == crate::agent_id::ROLE_EXECUTOR && has_transcript {
+                let conversation = self.conversation(run, journal, live);
+                // Closed before anything was said: there is nothing to go back to.
+                if conversation.live || conversation.title.is_some() {
+                    state.conversations.push(conversation);
+                }
+            }
+        }
+
+        state
+            .conversations
+            .sort_by(|a, b| (&b.started_at, &b.run_id).cmp(&(&a.started_at, &a.run_id)));
+        Ok(state)
+    }
+
+    async fn task(&mut self, task: TaskRecord) -> Task {
+        let title = match self.task_titles.get(&task.id) {
+            Some(title) => title.clone(),
+            None => {
+                let title = store::read_task_at(&task.path)
+                    .await
+                    .ok()
+                    .and_then(|text| title(&text));
+                if let Some(title) = &title {
+                    self.task_titles.insert(task.id.clone(), title.clone());
+                }
+
+                title.unwrap_or_else(|| task.id.clone())
+            }
+        };
+        Task {
+            title,
+            id: task.id,
+            status: task.status,
+            milestone_id: task.milestone_id,
+            check_retries: task.check_retries,
+            review_cycles: task.review_cycles,
+            failure: task.failure_reason,
+        }
+    }
+
+    fn conversation(
+        &mut self,
+        run: RunRecord,
+        journal: PathBuf,
+        live: &HashSet<String>,
+    ) -> Conversation {
+        let live = live.contains(&run.id);
+        let title = match self.conversation_titles.get(&run.id) {
+            Some(title) => title.clone(),
+            None => {
+                let title = first_message(journal, &run.id);
+                // A live conversation may still get its first message.
+                if title.is_some() || !live {
+                    self.conversation_titles
+                        .insert(run.id.clone(), title.clone());
+                }
+
+                title
+            }
+        };
+        Conversation {
+            run_id: run.id,
+            title,
+            started_at: run.started_at,
+            live,
+        }
+    }
+}
+
+fn is_nano(run: &RunRecord) -> bool {
+    run.agent.split(':').nth(1) == Some(crate::nano::agent::NAME)
+}
+
+pub(super) fn is_running(state: &ProjectState, run_id: &str) -> bool {
+    state.runs.iter().any(|run| {
+        run.id == run_id && matches!(run.status.as_str(), "running" | "checking" | "reviewing")
+    })
+}
+
+/// The journal of a run. IDs come from the frontend, so they must not lead anywhere else.
+pub(super) fn journal(data_dir: &Path, run_id: &str) -> Result<PathBuf> {
+    ensure!(crate::nano::journal::valid_id(run_id), "Invalid run ID");
+    Ok(data_dir
+        .join("nano/sessions")
+        .join(run_id)
+        .join("events.jsonl"))
+}
+
+fn first_message(journal: PathBuf, run_id: &str) -> Option<String> {
+    let mut message = None;
+    Records::new(journal, run_id.into())
+        .poll(|record| {
+            if message.is_none()
+                && let SessionEvent::UserInput { text, .. } = &record.event
+            {
+                message = title(text);
+            }
+        })
+        .ok()?;
+    message
+}
+
+fn title(text: &str) -> Option<String> {
+    text.lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(TITLE_CHARS).collect())
+}
+
+pub(super) async fn graph_enabled() -> Result<bool> {
+    let text = tokio::fs::read_to_string("ferrus.toml")
+        .await
+        .context("Cannot read ferrus.toml")?;
+    Ok(RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled)
+}
+
+/// Change one setting of `ferrus.toml` and keep the rest of the file as it is.
+pub(super) async fn enable_graph() -> Result<()> {
+    let text = tokio::fs::read_to_string("ferrus.toml")
+        .await
+        .context("Cannot read ferrus.toml")?;
+    tokio::fs::write("ferrus.toml", with_graph(&text)?)
+        .await
+        .context("Cannot write ferrus.toml")
+}
+
+fn with_graph(text: &str) -> Result<String> {
+    let mut document = text
+        .parse::<toml_edit::DocumentMut>()
+        .context("ferrus.toml is not valid TOML")?;
+    let graph = document
+        .entry("repository_graph")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .context("[repository_graph] in ferrus.toml is not a table")?;
+    graph.insert("enabled", toml_edit::value(true));
+    Ok(document.to_string())
+}
+
+async fn branch() -> Option<String> {
+    let output = tokio::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
+async fn selected_spec() -> Option<Spec> {
+    let path = runtime::read_project_selection()
+        .await
+        .ok()?
+        .selected_spec
+        .filter(|path| !path.trim().is_empty())?;
+    let milestones = match specs::load_spec(&path).await {
+        Ok(spec) => spec
+            .milestone_plan()
+            .into_iter()
+            .map(|item| Milestone {
+                title: item.milestone.title,
+                completed: item.milestone.completed,
+                ready: matches!(item.readiness, MilestoneReadiness::Ready),
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    Some(Spec {
+        title: specs::compact_spec_display_name(&specs::spec_display_name(&path)),
+        milestones,
+    })
+}
+
+/// The artifacts of a task, from the checkout or from its archive.
+pub(super) async fn task_details(task_id: &str, data_dir: &Path) -> Result<TaskDetails> {
+    let task = runtime::list_tasks()
+        .await?
+        .into_iter()
+        .find(|task| task.id == task_id && task.id != TASKLESS)
+        .with_context(|| format!("Task {task_id} does not exist"))?;
+    let run_dir = runtime::artifact_run_dir(&task, data_dir)
+        .display()
+        .to_string();
+    let present = |result: Result<String>| result.ok().filter(|text| !text.trim().is_empty());
+    let (patch, patch_cut) = present(store::read_patch_for_run_dir(&run_dir).await)
+        .map(|patch| readable_patch(&patch, PATCH_BYTES))
+        .unzip();
+    Ok(TaskDetails {
+        task: store::read_task_at(&task.path).await.unwrap_or_default(),
+        submission: present(store::read_submission_for_run_dir(&run_dir).await),
+        review: present(store::read_review_for_run_dir(&run_dir).await),
+        patch,
+        patch_cut: patch_cut.unwrap_or_default(),
+        integration_error: present(store::read_integration_error_for_run_dir(&run_dir).await),
+    })
+}
+
+/// The patch as people read it: binary contents are left out, and it ends at a whole line within
+/// `limit` bytes. Also says whether the limit cut it.
+fn readable_patch(patch: &str, limit: usize) -> (String, bool) {
+    let mut text = String::new();
+    let mut binary = false;
+    for line in patch.split_inclusive('\n') {
+        // Lines of a file start with a space, `+`, or `-`, so neither can be a part of one.
+        if line.starts_with("diff --git ") {
+            binary = false;
+        }
+        if binary {
+            continue;
+        }
+        if text.len() + line.len() > limit {
+            return (text, true);
+        }
+        text.push_str(line);
+        binary = line.trim_end() == "GIT binary patch";
+    }
+    (text, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_is_sent_without_binary_contents_and_ends_at_a_line() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-GIT binary patch\n+two\n";
+        let binary = "diff --git a/i.png b/i.png\nindex 1..2 100644\nGIT binary patch\n";
+        let patch = format!("{binary}literal 9\nzcmV\n\nliteral 0\nHcmV\n\n{text}");
+        let whole = format!("{binary}{text}");
+        assert_eq!(readable_patch(&patch, 1000), (whole.clone(), false));
+        assert_eq!(readable_patch(&patch, whole.len()), (whole.clone(), false));
+
+        let (cut, was_cut) = readable_patch(&patch, whole.len() - 1);
+        assert!(was_cut && whole.starts_with(&cut) && cut.ends_with("-GIT binary patch\n"));
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_with_words_in_it() {
+        assert_eq!(
+            title("\n## Fix the parser\n\nMore"),
+            Some("Fix the parser".into())
+        );
+        assert_eq!(title("  \n\n"), None);
+        assert_eq!(title(&"x".repeat(500)).unwrap().len(), TITLE_CHARS);
+    }
+
+    #[test]
+    fn the_graph_is_turned_on_without_touching_other_settings() {
+        let fresh = "[checks]\ncommands = [\"true\"] # mine\n";
+        let on = with_graph(fresh).unwrap();
+        assert!(on.starts_with(fresh));
+        assert!(on.ends_with("[repository_graph]\nenabled = true\n"), "{on}");
+
+        let off = "[repository_graph]\nenabled = false\nexclude = [\"a\"]\n";
+        assert_eq!(
+            with_graph(off).unwrap(),
+            "[repository_graph]\nenabled = true\nexclude = [\"a\"]\n"
+        );
+        assert!(with_graph("repository_graph = 1").is_err());
+    }
+
+    #[test]
+    fn a_run_id_cannot_leave_the_session_directory() {
+        let data = Path::new("/data");
+        assert!(journal(data, "../../etc/passwd").is_err());
+        assert!(
+            journal(data, "run-1")
+                .unwrap()
+                .starts_with("/data/nano/sessions")
+        );
+    }
+}

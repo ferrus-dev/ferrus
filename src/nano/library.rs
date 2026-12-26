@@ -20,6 +20,7 @@ mod provider;
 mod providers;
 mod replay;
 mod session;
+mod skills;
 pub mod standalone;
 mod tools;
 pub(crate) mod wire;

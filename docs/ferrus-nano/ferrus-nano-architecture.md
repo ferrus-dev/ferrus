@@ -448,8 +448,8 @@ Use that compatible profile for the first stdio integration and test actual supp
 
 Supporting a new protocol generation requires a deliberate migration of Ferrus's existing server
 surface or a separately built bridge process. Do not silently remove `legacy-spec` while adding
-nano. Streamable HTTP, OAuth, resources/prompts, and richer external interactions can follow
-without changing the engine/tool boundary. neva manages protocol details, not model inference.
+nano. Streamable HTTP uses the same boundary and is [supported](ferrus-nano-mcp.md). OAuth,
+resources/prompts, and richer external interactions can follow without changing the engine/tool boundary. neva manages protocol details, not model inference.
 
 ## 11. HQ and standalone evolution
 

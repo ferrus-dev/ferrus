@@ -225,19 +225,28 @@ pub(crate) async fn run<P: Provider, B: ExecutionBackend, J: Journal>(
     );
     binding.status().await?;
     #[cfg(feature = "nano-mcp")]
-    let mut native = native;
+    let (mut native, mut journal) = (native, journal);
     #[cfg(feature = "nano-mcp")]
-    if let Some(path) = native.mcp_config.take() {
-        native.mcp = Some(
-            super::mcp::McpTools::connect_taskless(&path, &native.descriptors(), cancellation)
-                .await?,
-        );
+    if !native.mcp_config.is_empty() {
+        let sources = std::mem::take(&mut native.mcp_config);
+        let (tools, unavailable) =
+            super::mcp::McpTools::connect_available(&sources, &native.descriptors(), cancellation)
+                .await?;
+        native.mcp = Some(tools);
+        if !unavailable.is_empty() {
+            journal.notice(&format!(
+                "{}{}",
+                super::mcp::UNAVAILABLE,
+                unavailable.join(", ")
+            ));
+        }
     }
 
     let mut instructions = native.instructions.load(&[], &[]).await?;
     instructions
         .documents
         .retain(|document| !matches!(document.kind, super::instructions::Kind::RuntimePolicy));
+    native.instructions.offer_skills(&mut instructions);
     let input = instructions.constraint_text(
         limits
             .context_bytes

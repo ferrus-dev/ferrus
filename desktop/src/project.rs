@@ -1,0 +1,283 @@
+//! One opened project: its bridge process, and the state and conversation it reports.
+
+use crate::{
+    conversation::{Change, Conversation, Pending},
+    link::{Incoming, Link, Reply},
+    locate::Ferrus,
+};
+use ferrus::bridge::{Activity, Answer, Command, Event, Level, ProjectState, Run};
+use futures::StreamExt;
+use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
+use std::{path::Path, sync::atomic::AtomicU64};
+
+/// The answer when the process ended before it could reply.
+const GONE: &str = "The connection to the project was lost";
+
+pub struct Project {
+    pub info: ferrus::bridge::Project,
+    pub state: Option<ProjectState>,
+    pub chat: Conversation,
+    /// Why the project cannot be used, once its process has ended.
+    pub failure: Option<SharedString>,
+    ferrus: Ferrus,
+    link: Option<Link>,
+    _events: Task<()>,
+}
+
+pub enum ProjectEvent {
+    Notice(Level, SharedString),
+    /// The conversation changed.
+    Chat(Change),
+    /// The empty chat became the conversation of this run.
+    Started(String),
+    /// The session did not take a message. It goes back to the input.
+    Refused(String),
+}
+
+impl EventEmitter<ProjectEvent> for Project {}
+
+impl Project {
+    pub fn open(info: ferrus::bridge::Project, ferrus: Ferrus, cx: &mut Context<Self>) -> Self {
+        let mut project = Self {
+            info,
+            state: None,
+            chat: Conversation::default(),
+            failure: None,
+            ferrus,
+            link: None,
+            _events: Task::ready(()),
+        };
+        project.connect(cx);
+        project
+    }
+
+    /// Start the bridge of the project, and show the conversation that was on screen again.
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.failure = None;
+        let shown = std::mem::take(&mut self.chat).run_id;
+        match Link::open(&self.ferrus, Path::new(&self.info.workspace)) {
+            Ok((link, mut events)) => {
+                self.link = Some(link);
+                self._events = cx.spawn(async move |this, cx| {
+                    while let Some(incoming) = events.next().await {
+                        if this
+                            .update(cx, |this, cx| this.receive(incoming, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+            Err(error) => self.failure = Some(format!("{error:#}").into()),
+        }
+
+        cx.emit(ProjectEvent::Chat(Change::Reset));
+        if let Some(run_id) = shown {
+            self.open_conversation(run_id, cx);
+        }
+        cx.notify();
+    }
+
+    fn receive(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
+        match incoming {
+            Incoming::Event(event) => self.handle(event, cx),
+            Incoming::Closed(reason) => {
+                // Dropping the link also fails the requests that still wait.
+                self.link = None;
+                self.failure = Some(reason.into());
+                self.chat.live = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Hello { .. } => {}
+            Event::Project { state } => self.state = Some(state),
+            Event::Transcript { update } => {
+                let refused = update.rejected.clone();
+                let unnamed = self.chat.run_id.is_none();
+                if let Some(change) = self.chat.apply(update) {
+                    if unnamed && let Some(run_id) = self.chat.run_id.clone() {
+                        cx.emit(ProjectEvent::Started(run_id));
+                    }
+                    if let Some(text) = refused.and_then(|id| self.chat.refuse(&id)) {
+                        cx.emit(ProjectEvent::Refused(text));
+                    }
+                    cx.emit(ProjectEvent::Chat(change));
+                }
+            }
+            Event::Preview { run_id, turn, text } => {
+                self.chat.preview(&run_id, turn, text);
+                cx.emit(ProjectEvent::Chat(Change::From(self.chat.items.len())));
+            }
+            Event::Notice { level, text } => cx.emit(ProjectEvent::Notice(level, text.into())),
+            Event::Reply { id, result } => {
+                if let Some(link) = &mut self.link {
+                    link.settle(id, result);
+                }
+            }
+        }
+    }
+
+    /// Ask the bridge for something, and get the answer later.
+    pub fn request(&mut self, command: Command) -> impl Future<Output = Reply> + use<> {
+        let answer = self.link.as_mut().map(|link| link.send(command));
+        async move {
+            match answer {
+                Some(answer) => answer.await.unwrap_or_else(|_| Err(GONE.into())),
+                None => Err(GONE.into()),
+            }
+        }
+    }
+
+    /// Ask for something whose only interesting outcome is a failure.
+    pub fn order(&mut self, command: Command, cx: &mut Context<Self>) {
+        let answer = self.request(command);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = answer.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(ProjectEvent::Notice(Level::Error, error.into()));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_conversation(&mut self, run_id: String, cx: &mut Context<Self>) {
+        if self.chat.run_id.as_ref() == Some(&run_id) {
+            return;
+        }
+        self.chat.pending.clear();
+        self.chat.open(run_id.clone());
+        self.order(Command::OpenConversation { run_id }, cx);
+        cx.emit(ProjectEvent::Chat(Change::Reset));
+        cx.notify();
+    }
+
+    /// Clear the screen for a new conversation. Nothing starts until the first message.
+    pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
+        self.chat = Conversation::default();
+        self.order(Command::CloseConversation, cx);
+        cx.emit(ProjectEvent::Chat(Change::Reset));
+        cx.notify();
+    }
+
+    /// Send a message, starting a conversation for it when none is open.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        let id = message_id();
+        self.chat.pending.push(Pending {
+            id: id.clone(),
+            text: text.clone(),
+        });
+        cx.emit(ProjectEvent::Chat(Change::From(self.chat.items.len())));
+        cx.notify();
+
+        let run_id = self.chat.run_id.clone();
+        cx.spawn(async move |this, cx| {
+            let sent = async {
+                let run_id = match run_id {
+                    Some(run_id) => run_id,
+                    None => {
+                        let command = Command::StartConversation { model: None };
+                        let answer = this
+                            .update(cx, |this, _| this.request(command))
+                            .map_err(|_| GONE.to_owned())?
+                            .await?;
+                        let Answer::Conversation { run_id } = answer else {
+                            return Err("ferrus did not open a conversation".to_owned());
+                        };
+                        this.update(cx, |this, cx| {
+                            // Its first entries can arrive before this answer does.
+                            if this.chat.run_id.as_ref() != Some(&run_id) {
+                                this.chat.open(run_id.clone());
+                                cx.emit(ProjectEvent::Started(run_id.clone()));
+                                cx.emit(ProjectEvent::Chat(Change::Reset));
+                            }
+                        })
+                        .map_err(|_| GONE.to_owned())?;
+                        run_id
+                    }
+                };
+                let command = Command::SendMessage {
+                    run_id,
+                    input_id: id.clone(),
+                    text,
+                };
+                this.update(cx, |this, _| this.request(command))
+                    .map_err(|_| GONE.to_owned())?
+                    .await
+            }
+            .await;
+            if let Err(error) = sent {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(text) = this.chat.refuse(&id) {
+                        cx.emit(ProjectEvent::Refused(text));
+                    }
+                    cx.emit(ProjectEvent::Notice(Level::Error, error.into()));
+                    cx.emit(ProjectEvent::Chat(Change::From(this.chat.items.len())));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Whether closing the application would stop an agent in the middle of its work.
+    pub fn is_working(&self) -> bool {
+        self.link.is_some()
+            && (self.chat.is_busy() && self.chat.live
+                || self
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.runs.iter().any(is_active)))
+    }
+
+    pub fn live_conversation(&self) -> Option<&str> {
+        self.state
+            .as_ref()?
+            .conversations
+            .iter()
+            .find(|conversation| conversation.live)
+            .map(|conversation| conversation.run_id.as_str())
+    }
+
+    pub fn activity(&self) -> Option<&Activity> {
+        self.chat.activity.as_ref()
+    }
+}
+
+fn is_active(run: &Run) -> bool {
+    matches!(run.status.as_str(), "running" | "checking" | "reviewing")
+}
+
+/// Ask the project for something on behalf of a view, and go on with the answer in it.
+pub fn ask<V: 'static>(
+    project: &Entity<Project>,
+    command: Command,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Reply, &mut Window, &mut Context<V>) + 'static,
+) {
+    let answer = project.update(cx, |project, _| project.request(command));
+    cx.spawn_in(window, async move |this, cx| {
+        let answer = answer.await;
+        let _ = this.update_in(cx, |this, window, cx| {
+            then(this, answer, window, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Unique among the messages of one conversation, across restarts of the application.
+fn message_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "desktop-{}-{}",
+        chrono::Utc::now().timestamp_micros(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}

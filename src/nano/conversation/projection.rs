@@ -57,6 +57,23 @@ pub(crate) fn display_text(text: &str, cap: usize) -> String {
     result
 }
 
+/// A tool result as a person reads it: its text where it has one, otherwise its JSON.
+pub(crate) fn outcome_text(outcome: &ToolOutcome) -> String {
+    let mut text = match outcome {
+        ToolOutcome::Success(value) => value
+            .get("text")
+            .and_then(|text| text.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default()),
+        _ => serde_json::to_string_pretty(outcome).unwrap_or_default(),
+    };
+    if matches!(outcome, ToolOutcome::Success(value) if value["truncated"] == true) {
+        text.push_str("\n[tool output truncated; read the next page for more]");
+    }
+
+    text
+}
+
 impl Snapshot {
     fn push(&mut self, label: &str, text: &str) {
         self.entries
@@ -142,19 +159,7 @@ impl Snapshot {
                 }
             }
             SessionEvent::ToolResult { outcome, .. } => {
-                let mut text = match outcome {
-                    ToolOutcome::Success(value) => value
-                        .get("text")
-                        .and_then(|text| text.as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default()),
-                    _ => serde_json::to_string_pretty(outcome).unwrap_or_default(),
-                };
-                if matches!(outcome, ToolOutcome::Success(value) if value["truncated"] == true) {
-                    text.push_str("\n[tool output truncated; read the next page for more]");
-                }
-
-                self.push("Result", &text);
+                self.push("Result", &outcome_text(outcome));
             }
             SessionEvent::Ended { reason } => {
                 self.ended = true;

@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_LINES = 1000
-SOURCE_ROOTS = ("src", "tests", "benches", "examples")
+SOURCE_ROOTS = ("src", "tests", "benches", "examples", "desktop/src")
 
 
 def main() -> int:

@@ -8,6 +8,7 @@ same pull request as the code that changes a rule. Where the code lives is in
 |---|---|
 | [Runtime state](runtime.md) | SQLite, the task lifecycle, leases and locks, the dispatch guard, artifacts, checks, reset |
 | [Agents](agents.md) | Agent adapters, Nano's boundaries, configuration files |
+| [Desktop](desktop.md) | The window, `ferrus bridge`, its protocol and authority |
 | [MCP tools](mcp-tools.md) | Registering tools, the read-only retrieval and context tools |
 | [Repository graph](repository-graph.md) | The graph boundary, task overlays, frozen reviews, refresh and retention |
 | [Project memory](project-memory.md) | Memory sources, repository links, federation |

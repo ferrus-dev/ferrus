@@ -281,8 +281,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         let mut tools = tools;
         if let Some(path) = &mcp_config_file {
             tools.mcp = Some(
-                super::mcp::McpTools::connect_taskless(path, &tools.descriptors(), &cancellation)
-                    .await?,
+                super::mcp::McpTools::connect_taskless(
+                    std::slice::from_ref(path),
+                    &tools.descriptors(),
+                    &cancellation,
+                )
+                .await?,
             );
         }
 

@@ -27,7 +27,7 @@ pub(crate) struct NativeTools<B: ExecutionBackend> {
     #[cfg(feature = "nano-mcp")]
     pub(crate) mcp: Option<super::mcp::McpTools>,
     #[cfg(feature = "nano-mcp")]
-    pub(crate) mcp_config: Option<std::path::PathBuf>,
+    pub(crate) mcp_config: Vec<std::path::PathBuf>,
 }
 
 impl<B: ExecutionBackend> NativeTools<B> {
@@ -65,7 +65,7 @@ impl<B: ExecutionBackend> NativeTools<B> {
             #[cfg(feature = "nano-mcp")]
             mcp: None,
             #[cfg(feature = "nano-mcp")]
-            mcp_config: None,
+            mcp_config: Vec::new(),
         })
     }
 

@@ -1,6 +1,8 @@
 //! Interactive HQ command dispatch and coordination of agent sessions with runtime tasks.
 
 pub mod agent_manager;
+#[cfg(feature = "bridge")]
+pub(crate) mod bridge;
 mod commands;
 mod display;
 #[cfg(test)]

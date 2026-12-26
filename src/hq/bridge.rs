@@ -1,0 +1,488 @@
+//! Serve one project to a graphical frontend over JSON lines on stdio.
+//!
+//! The bridge drives the same [`HqContext`] as the terminal HQ, with Nano in both roles whatever
+//! `ferrus.toml` configures. Opening a project only reads it: agents start when the frontend opens
+//! a conversation or runs the queue.
+
+use super::*;
+use crate::config::HqAgentConfig;
+use ferrus::bridge::{
+    self as protocol, Answer, Command as Action, Event, Level, ProjectState, Request,
+};
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+mod io;
+mod project;
+mod provider;
+mod servers;
+mod transcript;
+
+const TRANSCRIPT_TICK: Duration = Duration::from_millis(100);
+const STATE_TICK: Duration = Duration::from_secs(1);
+const SCHEDULE_TICK: Duration = Duration::from_secs(2);
+const END_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Bridge {
+    ctx: HqContext,
+    output: io::Output,
+    data_dir: PathBuf,
+    root: PathBuf,
+    shown: Option<transcript::Shown>,
+    queue_running: bool,
+    projector: project::Projector,
+    state: Option<ProjectState>,
+    state_error: Option<String>,
+    /// The last diagnostic already passed on, by run.
+    notices: HashMap<String, u64>,
+}
+
+pub(crate) async fn run(debug: bool) -> Result<()> {
+    let registration = crate::project::touch_current_project().await?;
+    let root = tokio::fs::canonicalize(&registration.metadata.workspace_dir).await?;
+    let (output, writer) = io::Output::spawn();
+    output.send(Event::Hello {
+        protocol: protocol::VERSION,
+        version: env!("CARGO_PKG_VERSION").into(),
+        project_id: registration.metadata.id,
+        workspace: root.display().to_string(),
+    });
+
+    let mut requests = io::requests();
+    let (display, mut messages) = mpsc::unbounded_channel();
+    let (_, state_rx) = watch::channel(None);
+    let mut bridge = Bridge {
+        ctx: HqContext::new(state_rx, Display(display), debug),
+        output,
+        data_dir: registration.data_dir,
+        root,
+        shown: None,
+        queue_running: false,
+        projector: project::Projector::default(),
+        state: None,
+        state_error: None,
+        notices: HashMap::new(),
+    };
+    bridge.use_nano(None);
+
+    let mut transcript_tick = interval(TRANSCRIPT_TICK);
+    let mut state_tick = interval(STATE_TICK);
+    let mut schedule_tick = interval(SCHEDULE_TICK);
+    let result = loop {
+        tokio::select! {
+            request = requests.recv() => match request {
+                Some(Ok(request)) => bridge.handle(request).await,
+                Some(Err(error)) => break Err(error),
+                None => break Ok(()),
+            },
+            Some(message) = messages.recv() => bridge.relay(message),
+            _ = transcript_tick.tick() => bridge.follow_transcript(),
+            _ = state_tick.tick() => bridge.refresh().await,
+            _ = schedule_tick.tick() => bridge.schedule().await,
+        }
+    };
+
+    bridge.ctx.shutdown_all_headless().await;
+    drop(bridge);
+    writer.finish().await;
+    result
+}
+
+fn interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
+}
+
+impl Bridge {
+    /// Select Nano for both roles in this process only; `ferrus.toml` keeps its agents.
+    fn use_nano(&mut self, model: Option<String>) {
+        let agent = HqAgentConfig {
+            agent: crate::nano::agent::NAME.into(),
+            model,
+        };
+        self.ctx.set_hq_config(&HqConfig {
+            supervisor: agent.clone(),
+            executor: agent,
+        });
+    }
+
+    async fn handle(&mut self, request: Request) {
+        let id = request.id;
+        if let Some(result) = self.dispatch(id, request.command).await {
+            self.output.reply(id, result);
+        }
+
+        self.refresh().await;
+    }
+
+    /// Answer now, or return `None` for work that answers from its own task.
+    async fn dispatch(&mut self, id: u64, action: Action) -> Option<Result<Answer>> {
+        let result = match action {
+            Action::StartConversation { model } => self.start_conversation(model).await,
+            Action::OpenConversation { run_id } => self.open_conversation(run_id),
+            Action::CloseConversation => {
+                self.shown = None;
+                Ok(Answer::Done)
+            }
+            Action::SendMessage {
+                run_id,
+                input_id,
+                text,
+            } => self.send_message(&run_id, input_id, text),
+            Action::CancelConversation { run_id } => self.cancel_conversation(&run_id),
+            Action::EnqueueTask { description } => {
+                crate::server::tools::enqueue_task::run(description, None, None)
+                    .await
+                    .map(|_| Answer::Done)
+            }
+            Action::ReadTask { task_id } => project::task_details(&task_id, &self.data_dir)
+                .await
+                .map(|task| Answer::Task { task }),
+            Action::AnswerQuestion { task_id, text } => self
+                .ctx
+                .answer_scoped_human_question_for_task(text, Some(&task_id))
+                .await
+                .map(|()| Answer::Done),
+            Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
+            Action::SetQueue { running, model } => self.set_queue(running, model).await,
+            Action::ReadProvider => provider::read().map(|provider| Answer::Provider { provider }),
+            Action::SaveProvider { provider } => {
+                provider::save(&provider).map(|provider| Answer::Provider { provider })
+            }
+            Action::ListModels { base_url } => {
+                return self.spawn(id, async move {
+                    let models = provider::models(base_url.as_deref()).await?;
+                    Ok(Answer::Models { models })
+                });
+            }
+            Action::ListServers => {
+                servers::list(&self.data_dir).map(|servers| Answer::Servers { servers })
+            }
+            Action::ProbeServer { server } => {
+                let data_dir = self.data_dir.clone();
+                return self.spawn(id, async move {
+                    let tools = servers::probe(&data_dir, server).await?;
+                    Ok(Answer::Tools { tools })
+                });
+            }
+            Action::SaveServer { server, replaces } => {
+                servers::save(&self.data_dir, server, replaces.as_deref())
+                    .map(|servers| Answer::Servers { servers })
+            }
+            Action::RemoveServer { id } => {
+                servers::remove(&self.data_dir, &id).map(|servers| Answer::Servers { servers })
+            }
+            Action::ListSkills => {
+                return self.skills(id, |store| async move { store.list() });
+            }
+            Action::PreviewSkill { url } => {
+                let store = self.skill_store();
+                return self.spawn(id, async move {
+                    let package = store.preview(&url).await?;
+                    Ok(Answer::SkillPackage { package })
+                });
+            }
+            Action::InstallSkill { url, digest } => {
+                return self.skills(id, |store| async move {
+                    store.install(&url, &digest).await?;
+                    store.list()
+                });
+            }
+            Action::CheckSkill { name } => {
+                let store = self.skill_store();
+                return self.spawn(id, async move {
+                    let package = store.check(&name).await?;
+                    Ok(Answer::SkillPackage { package })
+                });
+            }
+            Action::RemoveSkill { name } => {
+                return self.skills(id, |store| async move {
+                    store.remove(&name)?;
+                    store.list()
+                });
+            }
+        };
+        Some(result)
+    }
+
+    fn skill_store(&self) -> crate::skills::Store {
+        crate::skills::Store::new(self.root.clone(), self.data_dir.clone())
+    }
+
+    fn skills<F>(
+        &self,
+        id: u64,
+        work: impl FnOnce(crate::skills::Store) -> F,
+    ) -> Option<Result<Answer>>
+    where
+        F: Future<Output = Result<Vec<protocol::Skill>>> + Send + 'static,
+    {
+        let work = work(self.skill_store());
+        self.spawn(id, async move {
+            Ok(Answer::Skills {
+                skills: work.await?,
+            })
+        })
+    }
+
+    /// Network work must not hold up the conversation or the scheduler.
+    fn spawn(
+        &self,
+        id: u64,
+        work: impl Future<Output = Result<Answer>> + Send + 'static,
+    ) -> Option<Result<Answer>> {
+        let output = self.output.clone();
+        tokio::spawn(async move { output.reply(id, work.await) });
+        None
+    }
+
+    async fn start_conversation(&mut self, model: Option<String>) -> Result<Answer> {
+        self.end_conversation().await?;
+        // A bridge that crashed leaves a run holding the workspace slot until recovery.
+        crate::project::recover_runtime_state().await?;
+        self.use_nano(model);
+        self.ctx.reap_exited_headless().await;
+        self.ctx.executor_interactive().await?;
+        // The bridge reads the journal itself, with typed entries.
+        let view = self
+            .ctx
+            .nano_view
+            .take()
+            .context("Nano did not open a conversation")?;
+        self.open_conversation(view.run_id.clone())
+    }
+
+    /// The workspace has one conversation slot, and starting again would return to the live one.
+    async fn end_conversation(&mut self) -> Result<()> {
+        let live = self
+            .ctx
+            .headless
+            .values()
+            .find(|handle| handle.task_id.is_none() && handle.is_alive());
+        let Some(handle) = live else {
+            return Ok(());
+        };
+        if let Some(control) = &handle.native_control {
+            control.cancel();
+        }
+
+        let mut exit = handle.exit_rx.clone();
+        tokio::time::timeout(END_TIMEOUT, exit.wait_for(Option::is_some))
+            .await
+            .context("The previous conversation is still stopping. Try again in a moment.")?
+            .context("The previous conversation did not end")?;
+        Ok(())
+    }
+
+    fn open_conversation(&mut self, run_id: String) -> Result<Answer> {
+        let path = project::journal(&self.data_dir, &run_id)?;
+        self.shown = Some(transcript::Shown::new(path, run_id.clone()));
+        self.follow_transcript();
+        Ok(Answer::Conversation { run_id })
+    }
+
+    /// Direct sessions take messages; managed runs are only watched.
+    fn live_direct(&self, run_id: &str) -> Option<&agent_manager::HeadlessHandle> {
+        self.ctx.headless.values().find(|handle| {
+            handle.run_id.as_deref() == Some(run_id)
+                && handle.task_id.is_none()
+                && handle.is_alive()
+        })
+    }
+
+    fn send_message(&self, run_id: &str, input_id: String, text: String) -> Result<Answer> {
+        anyhow::ensure!(
+            text.len() <= protocol::MESSAGE_BYTES,
+            "The message is {} KB, over the {} KB one turn takes. Put the text in a project file and refer to it.",
+            text.len().div_ceil(1024),
+            protocol::MESSAGE_BYTES / 1024
+        );
+        self.live_direct(run_id)
+            .context("This conversation has ended. Start a new one.")?
+            .native_control
+            .as_ref()
+            .context("This conversation is read-only")?
+            .steer(text, Some(input_id))?;
+        Ok(Answer::Done)
+    }
+
+    fn cancel_conversation(&mut self, run_id: &str) -> Result<Answer> {
+        let handle = self
+            .ctx
+            .headless
+            .values()
+            .find(|handle| handle.run_id.as_deref() == Some(run_id) && handle.is_alive())
+            .context("This run has already ended")?;
+        handle
+            .native_control
+            .as_ref()
+            .context("This run cannot be stopped from here")?
+            .cancel();
+        // Otherwise the running queue would dispatch the same task again.
+        if let Some(task) = handle.task_id.clone() {
+            self.ctx.nano_paused_tasks.insert(task);
+        }
+
+        Ok(Answer::Done)
+    }
+
+    async fn set_queue(&mut self, running: bool, model: Option<String>) -> Result<Answer> {
+        if running && !self.queue_running {
+            anyhow::ensure!(
+                project::graph_enabled().await?,
+                "Nano reviews need the repository graph. Turn it on first."
+            );
+            self.use_nano(model);
+            crate::nano::agent::validate_config(None, None)
+                .context("Set up the model provider in Settings first")?;
+            crate::project::recover_runtime_state().await?;
+            reconcile_agent_pids().await;
+            self.ctx.seed_completed_task_announcements().await?;
+            self.ctx.nano_paused_tasks.clear();
+        }
+
+        self.queue_running = running;
+        Ok(Answer::Done)
+    }
+
+    async fn schedule(&mut self) {
+        self.report_exits();
+        self.ctx.reap_exited_headless().await;
+        if self.queue_running
+            && let Err(error) = self.ctx.reconcile_runtime_schedule().await
+        {
+            // Stop instead of repeating the same failure every two seconds.
+            self.queue_running = false;
+            self.output
+                .notice(Level::Error, format!("The queue stopped: {error:#}"));
+        }
+    }
+
+    /// A process that dies before its journal ends has no other way to say why.
+    fn report_exits(&mut self) {
+        for handle in self.ctx.headless.values() {
+            let Some(code) = *handle.exit_rx.borrow() else {
+                continue;
+            };
+            if code != 0 {
+                self.output.notice(
+                    Level::Error,
+                    format!(
+                        "{} exited with code {code}. {}",
+                        handle.task_id.as_deref().unwrap_or("Nano"),
+                        io::log_hint(&handle.log_path)
+                    ),
+                );
+            }
+        }
+    }
+
+    fn follow_transcript(&mut self) {
+        for handle in self.ctx.headless.values_mut() {
+            let (Some(run_id), Some(events)) = (&handle.run_id, &mut handle.native_events) else {
+                continue;
+            };
+            if !matches!(events.has_changed(), Ok(true)) {
+                continue;
+            }
+
+            let observed = events.borrow_and_update().clone();
+            let seen = self.notices.entry(run_id.clone()).or_default();
+            if observed.notice_sequence > *seen {
+                *seen = observed.notice_sequence;
+                if let Some(text) = observed.notice.as_deref().and_then(io::diagnostic) {
+                    self.output.notice(Level::Error, text);
+                }
+            }
+
+            if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run_id == *run_id) {
+                shown.observe(&observed, &self.output);
+            }
+        }
+
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let live = self.live_direct(&shown.run_id).is_some();
+        let running = live
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|state| project::is_running(state, &shown.run_id));
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        match shown.poll(live, running) {
+            Ok(Some(update)) => self.output.send(Event::Transcript { update }),
+            Ok(None) => {}
+            Err(error) => {
+                self.shown = None;
+                self.output.notice(
+                    Level::Error,
+                    format!("Cannot read the conversation: {error:#}"),
+                );
+            }
+        }
+    }
+
+    async fn refresh(&mut self) {
+        let live: HashSet<String> = self
+            .ctx
+            .headless
+            .values()
+            .filter(|handle| handle.is_alive())
+            .filter_map(|handle| handle.run_id.clone())
+            .collect();
+        match self
+            .projector
+            .project(&self.data_dir, self.queue_running, &live)
+            .await
+        {
+            Ok(state) => {
+                self.state_error = None;
+                if self.state.as_ref() != Some(&state) {
+                    self.output.send(Event::Project {
+                        state: state.clone(),
+                    });
+                    self.state = Some(state);
+                }
+            }
+            Err(error) => {
+                let error = format!("Cannot read the project: {error:#}");
+                if self.state_error.as_ref() != Some(&error) {
+                    self.output.notice(Level::Error, error.clone());
+                    self.state_error = Some(error);
+                }
+            }
+        }
+    }
+
+    /// Pass on what HQ says. Nothing the bridge calls depends on a terminal answer.
+    fn relay(&self, message: tui::UiMessage) {
+        use tui::UiMessage;
+        match message {
+            UiMessage::Success(text) => self.output.notice(Level::Success, text),
+            UiMessage::Error(text) => self.output.notice(Level::Error, text),
+            UiMessage::Info(text) => self.output.notice(Level::Info, text),
+            UiMessage::ConfirmationRequest { default, reply, .. } => {
+                let _ = reply.send(default);
+            }
+            UiMessage::SelectionRequest { reply, .. } => {
+                let _ = reply.send(None);
+            }
+            UiMessage::Suspend { ack } => {
+                let _ = ack.send(());
+            }
+            UiMessage::Tip(_)
+            | UiMessage::Muted(_)
+            | UiMessage::Table(_)
+            | UiMessage::StatusUpdate(_)
+            | UiMessage::NanoOpen { .. }
+            | UiMessage::NanoClose
+            | UiMessage::NanoInputRejected { .. }
+            | UiMessage::Resume => {}
+        }
+    }
+}

@@ -19,6 +19,7 @@ follow it as written:
 | Finding where code lives; the path of a task | `docs/architecture.md` |
 | Tasks, runs, leases, locks, checks, reset, artifacts, specs | `docs/design/runtime.md` |
 | Agent adapters, Nano | `docs/design/agents.md`, then the topic in `docs/ferrus-nano/` |
+| The desktop application, `ferrus bridge`, installing skills | `docs/design/desktop.md` |
 | MCP tools, retrieval and context tools | `docs/design/mcp-tools.md` |
 | The repository graph, task overlays, frozen reviews, approval | `docs/design/repository-graph.md` |
 | Project memory | `docs/design/project-memory.md` |

@@ -26,10 +26,12 @@ pub(crate) mod managed;
 #[cfg(feature = "nano-mcp")]
 pub(crate) mod mcp;
 pub(crate) mod native;
-mod private;
+pub(crate) mod private;
 mod refresh;
 mod resume;
 pub(crate) mod review;
+#[cfg(feature = "nano-openai")]
+pub(crate) mod skills;
 #[cfg(feature = "nano-openai")]
 mod supervisor;
 pub(crate) mod wire;

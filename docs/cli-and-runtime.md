@@ -81,12 +81,17 @@ operations; registering it creates private provider settings if none exist.
 Native entry points that HQ launches itself: `run` for an Executor and `supervisor` for a taskless conversation.
 `eval` summarizes an [evaluation](ferrus-nano/ferrus-nano-evaluation.md) manifest. Requires `nano-openai`.
 
+### `ferrus bridge`
+
+Serves the project in the current directory to the [desktop application](desktop.md) as JSON lines on
+stdio. The application starts it; it is hidden from `--help`. Requires `bridge`.
+
 ### Runtime inspection and recovery
 
 ```sh
 ferrus doctor
 ferrus recover [--dry-run] [--worktrees]
-ferrus projects list
+ferrus projects list [--json]
 ferrus tasks list
 ferrus runs list [--limit N]
 ferrus events list [--limit N] [--run ID]
@@ -242,6 +247,9 @@ Ferrus deliberately separates repository-local artifacts from machine-local runt
 | `~/.ferrus/projects/<project-id>/repo-graph.db` | Optional derived repository graph. |
 | `~/.ferrus/projects/<project-id>/project-memory.db` | Optional derived project memory. |
 | `~/.ferrus/projects/<project-id>/worktrees/<task-id>/` | Managed Executor Git worktrees. |
+| `~/.ferrus/projects/<project-id>/nano-mcp.toml` | Optional MCP servers of the project for Nano. |
+| `~/.ferrus/projects/<project-id>/skills.json` | Where the skills installed from a URL came from. |
+| `~/.ferrus/projects/<project-id>/skills-trash/` | Copies of replaced and removed skills. |
 | `.ferrus/hq.log` | HQ tracing output. |
 | `~/.ferrus/projects/<project-id>/archive/` | Archived completed specification artifacts. |
 

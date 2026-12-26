@@ -1,0 +1,51 @@
+[package]
+name = "ferrus-desktop"
+version = "0.6.0-alpha.1"
+edition = "2024"
+rust-version = "1.95.0"
+license = "Apache-2.0"
+repository = "https://github.com/ferrus-dev/ferrus"
+authors = ["Roman Emreis <me@romanemreis.com>"]
+description = "Desktop application for Ferrus projects, driven by Ferrus Nano"
+publish = false
+
+# A workspace of its own: building Ferrus must not pull a GUI toolkit in.
+[workspace]
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+dirs = "7.0.0"
+ferrus = { path = "..", default-features = false }
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
+gpui = "0.3.0"
+# Syntect knows about two hundred languages without a C grammar for each.
+gpui-component = { version = "1.1.0", features = ["syntect"] }
+gpui-kit-assets = "1.1.0"
+# Metal shaders are compiled by the system at startup, so a build does not need the separately
+# downloaded Metal Toolchain of Xcode.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSData", "NSString"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "test-support"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tempfile = "3.27.0"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["test-support"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

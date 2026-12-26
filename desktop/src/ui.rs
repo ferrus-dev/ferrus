@@ -1,0 +1,171 @@
+//! Small elements that several screens share.
+
+use crate::theme::Colors;
+use ferrus::bridge::Level;
+use gpui::{
+    Animation, AnimationExt, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    notification::Notification,
+};
+use std::time::Duration;
+
+/// A small upper-case caption in the code font.
+pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(10.5))
+        .text_color(cx.colors().dim)
+        .child(text.to_uppercase())
+}
+
+pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.))
+        .child(text.into())
+}
+
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.colors().bright)
+        .child(text.into())
+}
+
+pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(12.5))
+        .text_color(cx.colors().dim)
+        .child(text.into())
+}
+
+pub fn card(cx: &App) -> Div {
+    let colors = cx.colors();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.panel)
+}
+
+/// A card that asks for attention.
+pub fn callout(color: Hsla, cx: &App) -> Div {
+    card(cx)
+        .border_color(color.opacity(0.4))
+        .bg(cx.colors().soft(color))
+}
+
+pub fn badge(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    mono(text, cx)
+        .flex_none()
+        .text_size(px(10.5))
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(5.))
+        .text_color(color)
+        .bg(cx.colors().soft(color))
+}
+
+pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label).outline().small()
+}
+
+pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label).primary().small()
+}
+
+/// Something is running.
+pub fn pulse(id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(px(6.))
+        .rounded_full()
+        .bg(cx.colors().accent)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(1100)).repeat(),
+            |dot, progress| {
+                let wave = (progress * std::f32::consts::TAU).cos();
+                dot.opacity(0.65 - 0.35 * wave)
+            },
+        )
+}
+
+/// Preformatted text that scrolls inside its own box.
+pub fn code_box(id: impl Into<ElementId>, max_height: f32, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(10.))
+        .py(px(8.))
+        .max_h(px(max_height))
+        .overflow_y_scroll()
+        .rounded(px(7.))
+        .bg(cx.colors().code)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.5))
+        .line_height(px(17.))
+}
+
+/// The color a task or run status is shown in.
+pub fn status_color(status: &str, cx: &App) -> Hsla {
+    let colors = cx.colors();
+    match status {
+        "complete" | "completed" | "approved" => colors.green,
+        "failed" | "interrupted" => colors.danger,
+        "awaiting_human" | "consultation" | "paused" => colors.amber,
+        "pending" => colors.dim,
+        _ => colors.accent,
+    }
+}
+
+/// A stored UTC time as the user's clock shows it.
+pub fn short_time(timestamp: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(timestamp).map_or_else(
+        |_| timestamp.into(),
+        |time| {
+            time.with_timezone(&chrono::Local)
+                .format("%d %b, %H:%M")
+                .to_string()
+        },
+    )
+}
+
+pub fn status_name(status: &str) -> String {
+    status.replace('_', " ")
+}
+
+pub fn complain(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    notify(Level::Error, text, window, cx);
+}
+
+pub fn notify(level: Level, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let text = text.into();
+    let note = match level {
+        // An error waits to be read.
+        Level::Error => Notification::error(text).autohide(false),
+        Level::Success => Notification::success(text),
+        Level::Info => Notification::info(text),
+    };
+    window.push_notification(note, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_short_and_an_unreadable_one_is_kept() {
+        assert!(short_time("2026-12-26T08:36:38Z").contains("Dec, "));
+        assert_eq!(short_time("soon"), "soon");
+    }
+}

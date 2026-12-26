@@ -97,6 +97,10 @@ enum Commands {
         #[command(subcommand)]
         command: commands::events::EventsCommand,
     },
+    /// Serve the project in the current directory to the desktop application over stdio
+    #[cfg(feature = "bridge")]
+    #[command(hide = true)]
+    Bridge,
     /// Build and inspect the optional local repository graph
     Graph {
         #[command(subcommand)]
@@ -111,6 +115,16 @@ impl Cli {
 
     pub fn is_hq_mode(&self) -> bool {
         self.command.is_none()
+    }
+
+    /// What to log without `RUST_LOG`. The bridge shows its last stderr line when it fails, so it
+    /// writes nothing there that is not a problem.
+    pub fn default_log_filter(&self) -> &'static str {
+        match self.command {
+            #[cfg(feature = "bridge")]
+            Some(Commands::Bridge) => "ferrus=warn",
+            _ => "ferrus=info",
+        }
     }
 
     pub async fn run(self, debug: bool) -> Result<()> {
@@ -135,6 +149,8 @@ impl Cli {
                 commands::register::run(supervisor, supervisor_model, executor, executor_model)
                     .await
             }
+            #[cfg(feature = "bridge")]
+            Some(Commands::Bridge) => crate::hq::bridge::run(debug).await,
             Some(Commands::Doctor) => commands::doctor::run().await,
             Some(Commands::Migrate) => commands::migrate::run().await,
             Some(Commands::Recover { dry_run, worktrees }) => {

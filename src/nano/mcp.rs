@@ -1,9 +1,8 @@
-//! Explicit external stdio tools. Ferrus tools stay native and retain their names.
+//! Explicit external tools over stdio or HTTP. Ferrus tools stay native and retain their names.
 
-use super::{private, session::GraphPeerMode, tools::*};
+use super::{session::GraphPeerMode, tools::*};
 use anyhow::{Context as _, Result, ensure};
 use neva::client::Client;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,9 +17,23 @@ use std::{
     time::Duration,
 };
 
-const MAX_SERVERS: usize = 4;
-const MAX_TOOLS: usize = 32;
-const MAX_SCHEMA_BYTES: usize = 4 * 1024;
+pub(crate) mod config;
+#[cfg(feature = "bridge")]
+pub(crate) mod probe;
+use config::Config;
+
+/// How long a session without a task waits for one server: someone is waiting to type.
+const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Diagnostic code for the servers a direct conversation goes on without.
+pub(crate) const UNAVAILABLE: &str = "mcp_unavailable:";
+/// Stands in for the allowlist of a server whose tools are not known yet.
+#[cfg(feature = "bridge")]
+const UNCHECKED_TOOL: &str = "-";
+/// Tools one session offers the model, over all servers.
+const MAX_TOOLS: usize = 64;
+const MAX_PAGE_TOOLS: usize = 256;
+const MAX_SCHEMA_BYTES: usize = 16 * 1024;
+const MAX_DESCRIPTION_CHARS: usize = 1024;
 // Leave room for ToolOutcome framing in the engine's 32 KiB journal cap.
 const MAX_RESULT_BYTES: usize = 24 * 1024;
 // Graph results are bounded to 24 KiB before encoding; the MCP envelope
@@ -32,35 +45,6 @@ const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_CATALOG_FRAME_BYTES: usize = 512 * 1024;
 const MAX_CALL_FRAME_BYTES: usize = MAX_GRAPH_TRANSPORT_BYTES + 1024;
 const MAX_REQUEST_FRAME_BYTES: usize = 64 * 1024;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    servers: Vec<ServerConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServerConfig {
-    id: String,
-    command: PathBuf,
-    #[serde(default)]
-    args: Vec<String>,
-    cwd: Option<PathBuf>,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-    /// Explicit test-only Ferrus graph peer with the current managed binding.
-    #[serde(default)]
-    inherit_managed_binding: bool,
-    /// Names explicitly granted by the host. MCP annotations grant nothing.
-    allow: Vec<String>,
-    #[serde(default = "default_timeout")]
-    timeout_ms: u64,
-}
-
-fn default_timeout() -> u64 {
-    10_000
-}
 
 /// The opt-in Ferrus graph peer uses MCP as transport while the model sees
 /// the same typed graph result shape as the native adapter.
@@ -99,119 +83,6 @@ fn graph_response(name: &str, value: &Value) -> Result<Value> {
     Ok(serde_json::to_value(response)?)
 }
 
-impl Config {
-    fn load(path: &Path) -> Result<Self> {
-        Self::load_scoped(path, false)
-    }
-
-    fn load_scoped(path: &Path, taskless: bool) -> Result<Self> {
-        ensure!(path.is_absolute(), "MCP config path must be absolute");
-        let mut bytes = Vec::new();
-        private::read_only_file(path)
-            .map_err(|_| anyhow::anyhow!("MCP config must be an owner-only regular file"))?
-            .take(32 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| anyhow::anyhow!("Cannot read MCP config"))?;
-        ensure!(bytes.len() <= 32 * 1024, "MCP config exceeds size limit");
-        let text =
-            std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!("Invalid MCP config"))?;
-        let mut config: Self =
-            toml::from_str(text).map_err(|_| anyhow::anyhow!("Invalid MCP config"))?;
-        ensure!(config.servers.len() <= MAX_SERVERS, "Too many MCP servers");
-        if taskless {
-            config.servers.retain(|peer| !peer.inherit_managed_binding);
-        }
-
-        let mut ids = BTreeSet::new();
-        for server in &config.servers {
-            ensure!(
-                !server.id.is_empty()
-                    && server.id.len() <= 24
-                    && server
-                        .id
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
-                "Invalid MCP server id"
-            );
-            ensure!(ids.insert(&server.id), "Duplicate MCP server id");
-            ensure!(
-                server.command.is_absolute() && server.command.is_file(),
-                "MCP command must be an absolute file"
-            );
-            ensure!(
-                server
-                    .cwd
-                    .as_ref()
-                    .is_none_or(|cwd| cwd.is_absolute() && cwd.is_dir()),
-                "MCP cwd must be an absolute directory"
-            );
-            ensure!(
-                (100..=120_000).contains(&server.timeout_ms),
-                "Invalid MCP timeout"
-            );
-            ensure!(
-                server.args.len() <= 32
-                    && server
-                        .args
-                        .iter()
-                        .all(|arg| arg.len() <= 2048 && !arg.contains('\0')),
-                "Invalid MCP arguments"
-            );
-            ensure!(
-                server.env.len() <= 32
-                    && server.env.iter().all(|(key, value)| {
-                        !key.is_empty()
-                            && key.len() <= 128
-                            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && value.len() <= 4096
-                            && !value.contains('\0')
-                    }),
-                "Invalid MCP environment"
-            );
-            if server.inherit_managed_binding {
-                ensure!(
-                    server.command.canonicalize()? == std::env::current_exe()?.canonicalize()?
-                        && server.args == ["serve", "--role", "executor"]
-                        && server.cwd.is_none()
-                        && server.allow.iter().all(|name| matches!(
-                            name.as_str(),
-                            "repository_graph_status" | "repository_search" | "repository_context"
-                        ))
-                        && [
-                            crate::agent_id::ENV_PROJECT_ROOT,
-                            crate::agent_id::ENV_AGENT_ID,
-                            crate::agent_id::ENV_TASK_ID,
-                            crate::agent_id::ENV_RUN_ID,
-                            crate::agent_id::ENV_BASELINE_TREE
-                        ]
-                        .iter()
-                        .all(|name| !server.env.contains_key(*name)),
-                    "Managed binding is only available to the read-only Ferrus graph peer"
-                );
-            }
-
-            ensure!(
-                !server.allow.is_empty() && server.allow.len() <= MAX_TOOLS,
-                "MCP tools must be explicitly allowed"
-            );
-            let mut allowed = BTreeSet::new();
-            ensure!(
-                server
-                    .allow
-                    .iter()
-                    .all(|name| !name.is_empty() && name.len() <= 256 && allowed.insert(name)),
-                "Invalid MCP tool allowlist"
-            );
-        }
-
-        Ok(config)
-    }
-}
-
-pub(crate) fn validate_config(path: &Path) -> Result<()> {
-    Config::load(path).map(|_| ())
-}
-
 /// neva 0.6.1 owns process creation and inherits the caller environment. This
 /// private peer replaces that environment and bounds stdout frames before
 /// neva's stdio transport reads and deserializes them.
@@ -230,7 +101,11 @@ fn run_peer_scoped(config_path: &Path, server_id: &str, taskless: bool) -> Resul
         .iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| anyhow::anyhow!("Unknown MCP server"))?;
-    let mut command = Command::new(&server.command);
+    let program = server
+        .command
+        .as_ref()
+        .context("Only a stdio server runs as a process")?;
+    let mut command = Command::new(program);
     command
         .args(&server.args)
         .env_clear()
@@ -483,48 +358,113 @@ impl McpTools {
         }
     }
 
+    /// Connect every configured server, or fail: a managed run gets exactly the tools it was
+    /// configured with.
     pub(crate) async fn connect(
-        config_path: &Path,
+        sources: &[PathBuf],
         native: &[ToolDescriptor],
         cancellation: &Cancellation,
     ) -> Result<Self> {
-        Self::connect_scoped(config_path, native, cancellation, false).await
+        Self::connect_scoped(sources, native, cancellation, false).await
     }
 
     pub(crate) async fn connect_taskless(
-        config_path: &Path,
+        sources: &[PathBuf],
         native: &[ToolDescriptor],
         cancellation: &Cancellation,
     ) -> Result<Self> {
-        Self::connect_scoped(config_path, native, cancellation, true).await
+        Self::connect_scoped(sources, native, cancellation, true).await
     }
 
     async fn connect_scoped(
-        config_path: &Path,
+        sources: &[PathBuf],
         native: &[ToolDescriptor],
         cancellation: &Cancellation,
         taskless: bool,
     ) -> Result<Self> {
-        let config = Config::load_scoped(config_path, taskless)?;
-        let mut this = Self {
+        let mut this = Self::empty();
+        for path in sources {
+            let result = match Config::load_scoped(path, taskless) {
+                Ok(config) => {
+                    this.discover(
+                        path,
+                        config,
+                        native,
+                        Launch::Peer { taskless },
+                        cancellation,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                let _ = this.shutdown().await;
+                return Err(error);
+            }
+        }
+
+        Ok(this)
+    }
+
+    /// Connect the servers of a direct conversation that can be reached, and name the others. The
+    /// user is there to see the notice, and one stopped server should not take the chat with it.
+    pub(crate) async fn connect_available(
+        sources: &[PathBuf],
+        native: &[ToolDescriptor],
+        cancellation: &Cancellation,
+    ) -> Result<(Self, Vec<String>)> {
+        let mut this = Self::empty();
+        let mut unavailable = Vec::new();
+        for path in sources {
+            let servers = config::read(path)?;
+            for server in servers {
+                if !server.enabled || server.inherit_managed_binding {
+                    continue;
+                }
+
+                let id = server.id.clone();
+                let result = match config::validate(std::slice::from_ref(&server)) {
+                    Ok(()) => {
+                        let config = Config {
+                            servers: vec![server],
+                        };
+                        let launch = Launch::Peer { taskless: true };
+                        this.discover(path, config, native, launch, cancellation)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                if cancellation.is_cancelled() {
+                    let _ = this.shutdown().await;
+                    anyhow::bail!("MCP discovery interrupted");
+                }
+
+                if let Err(error) = result {
+                    tracing::warn!(server = id, error = ?error, "MCP server left out");
+                    this.forget(&id).await;
+                    unavailable.push(id);
+                }
+            }
+        }
+
+        Ok((this, unavailable))
+    }
+
+    fn empty() -> Self {
+        Self {
             servers: Vec::new(),
             entries: BTreeMap::new(),
             active: None,
-        };
-        let result = this
-            .discover(
-                config_path,
-                config,
-                native,
-                Launch::Peer { taskless },
-                cancellation,
-            )
-            .await;
-        if result.is_err() {
-            let _ = this.shutdown().await;
         }
+    }
 
-        result.map(|()| this)
+    /// Withdraw a server that failed half way, with the tools it already listed.
+    async fn forget(&mut self, id: &str) {
+        let Some(index) = self.servers.iter().position(|server| server.id == id) else {
+            return;
+        };
+        self.entries.retain(|_, entry| entry.server != index);
+        let _ = self.disconnect(index).await;
     }
 
     async fn discover(
@@ -538,52 +478,20 @@ impl McpTools {
         let mut reserved: BTreeSet<_> = native.iter().map(|tool| tool.name.as_str()).collect();
         reserved.extend(super::descriptors::MANAGED_NAMES.iter().copied());
         for peer in config.servers {
-            ensure!(!cancellation.is_cancelled(), "MCP discovery interrupted");
-            // neva's stdio API takes static strings. These bounded, non-secret
-            // launcher arguments live until this Nano process exits.
-            let (command, args): (&'static str, Vec<&'static str>) = match &launch {
-                Launch::Peer { taskless } => {
-                    let command = std::env::current_exe()?;
-                    let command =
-                        Box::leak(command.to_string_lossy().into_owned().into_boxed_str());
-                    let config_arg =
-                        Box::leak(path.to_string_lossy().into_owned().into_boxed_str());
-                    let id_arg = Box::leak(peer.id.clone().into_boxed_str());
-                    let mut args = vec![
-                        "nano", "mcp-peer", "--config", config_arg, "--server", id_arg,
-                    ];
-                    if *taskless {
-                        args.push("--taskless");
-                    }
-
-                    (command, args)
-                }
-                #[cfg(test)]
-                Launch::Direct { command, args } => (*command, args.clone()),
-            };
+            ensure!(
+                self.servers.len() < config::MAX_SERVERS,
+                "Too many MCP servers"
+            );
+            ensure!(
+                !self.servers.iter().any(|server| server.id == peer.id),
+                "Duplicate MCP server id"
+            );
             let timeout = Duration::from_millis(peer.timeout_ms);
-            let mut client = Client::new()
-                .with_options(|options| options.with_stdio(command, args).with_timeout(timeout));
-            let connected = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => {
-                    let _ = tokio::time::timeout(Duration::from_secs(1), client.disconnect()).await;
-                    anyhow::bail!("MCP discovery interrupted");
-                }
-                result = tokio::time::timeout(timeout, client.connect()) => result,
+            let patience = match launch {
+                Launch::Peer { taskless: true } => timeout.min(DIRECT_CONNECT_TIMEOUT),
+                _ => timeout,
             };
-            match connected {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => {
-                    let _ = tokio::time::timeout(Duration::from_secs(1), client.disconnect()).await;
-                    anyhow::bail!("Cannot connect MCP server {} (transport)", peer.id);
-                }
-                Err(_) => {
-                    let _ = tokio::time::timeout(Duration::from_secs(1), client.disconnect()).await;
-                    anyhow::bail!("Cannot connect MCP server {} (timeout)", peer.id);
-                }
-            }
-
+            let client = open(path, &peer, &launch, patience, cancellation).await?;
             let index = self.servers.len();
             self.servers.push(Server {
                 id: peer.id.clone(),
@@ -591,107 +499,33 @@ impl McpTools {
                 closing: None,
                 timeout,
             });
-            let allowed: BTreeSet<_> = peer.allow.iter().cloned().collect();
-            let mut found = BTreeSet::new();
-            let mut cursor = None;
-            let mut cursors = BTreeSet::new();
-            let tools = self.servers[index]
+            let client = self.servers[index]
                 .client
                 .as_ref()
-                .context("MCP client is unavailable")?
-                .tools();
-            for _ in 0..8 {
-                let page = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => anyhow::bail!("MCP discovery interrupted"),
-                    result = tokio::time::timeout(
-                        timeout,
-                        tools.list(cursor),
-                    ) => result??,
-                };
-                ensure!(page.tools.len() <= MAX_TOOLS, "MCP catalog exceeds limit");
-                for tool in page.tools {
-                    if !allowed.contains(&tool.name) {
-                        continue;
-                    }
-
-                    ensure!(
-                        !reserved.contains(tool.name.as_str()),
-                        "Native Ferrus tool cannot be configured through MCP"
-                    );
-                    ensure!(found.insert(tool.name.clone()), "Duplicate MCP tool name");
-                    let name = provider_name(&peer.id, &tool.name);
-                    ensure!(
-                        !reserved.contains(name.as_str()) && !self.entries.contains_key(&name),
-                        "MCP name collision"
-                    );
-                    let schema = serde_json::to_value(&tool.input_schema)?;
-                    ensure!(
-                        schema.is_object()
-                            && serde_json::to_vec(&schema)?.len() <= MAX_SCHEMA_BYTES
-                            && safe_schema(&schema, 0),
-                        "Invalid MCP input schema"
-                    );
-                    let provider_descriptor = if peer.inherit_managed_binding {
-                        let mut descriptor = super::descriptors::descriptor(&tool.name);
-                        descriptor.name = name.clone();
-                        descriptor
-                    } else {
-                        ToolDescriptor {
-                            name: name.clone(),
-                            description: tool.descr.clone().unwrap_or_default(),
-                            input_schema: schema.clone(),
-                        }
-                    };
-                    let input = jsonschema::validator_for(&provider_descriptor.input_schema)
-                        .map_err(|_| anyhow::anyhow!("Invalid MCP input schema"))?;
-                    let output_schema = tool
-                        .output_schema
-                        .as_ref()
-                        .map(serde_json::to_value)
-                        .transpose()?;
-                    let output = match &output_schema {
-                        Some(schema) => {
-                            ensure!(
-                                serde_json::to_vec(schema)?.len() <= MAX_SCHEMA_BYTES
-                                    && safe_schema(schema, 0),
-                                "Invalid MCP output schema"
-                            );
-                            Some(
-                                jsonschema::validator_for(schema)
-                                    .map_err(|_| anyhow::anyhow!("Invalid MCP output schema"))?,
-                            )
-                        }
-                        None => None,
-                    };
-                    let description = provider_descriptor.description.as_str();
-                    ensure!(
-                        description.len() <= 1024 && self.entries.len() < MAX_TOOLS,
-                        "MCP catalog exceeds limit"
-                    );
-                    self.entries.insert(
-                        name.clone(),
-                        Entry {
-                            server: index,
-                            remote_name: tool.name,
-                            descriptor: provider_descriptor,
-                            input,
-                            output,
-                            schemas: (schema, output_schema),
-                            graph_equivalence: peer.inherit_managed_binding,
-                        },
-                    );
+                .context("MCP client is unavailable")?;
+            let catalog = catalog(client, timeout, cancellation).await?;
+            let allowed: BTreeSet<_> = peer.allow.iter().cloned().collect();
+            let mut found = BTreeSet::new();
+            for tool in catalog {
+                if !allowed.contains(&tool.name) {
+                    continue;
                 }
 
-                cursor = page.next_cursor;
-                if let Some(next) = cursor {
-                    ensure!(cursors.insert(next), "MCP catalog cursor loop");
-                } else {
-                    break;
-                }
+                ensure!(
+                    !reserved.contains(tool.name.as_str()),
+                    "Native Ferrus tool cannot be configured through MCP"
+                );
+                ensure!(found.insert(tool.name.clone()), "Duplicate MCP tool name");
+                let entry = entry(index, &peer, tool)?;
+                let name = entry.descriptor.name.clone();
+                ensure!(
+                    !reserved.contains(name.as_str()) && !self.entries.contains_key(&name),
+                    "MCP name collision"
+                );
+                ensure!(self.entries.len() < MAX_TOOLS, "MCP catalog exceeds limit");
+                self.entries.insert(name, entry);
             }
 
-            ensure!(cursor.is_none(), "MCP catalog pagination exceeds limit");
             ensure!(found == allowed, "Configured MCP tool is unavailable");
         }
 
@@ -848,6 +682,177 @@ impl McpTools {
     }
 }
 
+/// Connect to one server: through the bounded stdio proxy, or directly over HTTP.
+async fn open(
+    path: &Path,
+    peer: &config::ServerConfig,
+    launch: &Launch,
+    patience: Duration,
+    cancellation: &Cancellation,
+) -> Result<Client> {
+    ensure!(!cancellation.is_cancelled(), "MCP discovery interrupted");
+    let timeout = Duration::from_millis(peer.timeout_ms);
+    let client = Client::new();
+    let mut client = match &peer.url {
+        Some(url) => {
+            let url = config::http_url(url)?;
+            let host = url.host_str().context("Invalid MCP server URL")?;
+            let port = url
+                .port_or_known_default()
+                .context("Invalid MCP server URL")?;
+            // neva reports a refused connection only when the wait is over, and a local server that
+            // is not running is the common case.
+            if config::is_loopback(&url) {
+                tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+                    .await
+                    .with_context(|| format!("Cannot connect MCP server {} (refused)", peer.id))?;
+            }
+
+            client.with_options(|options| {
+                options.with_timeout(timeout).with_http(|http| {
+                    let http = http
+                        .bind(format!("{host}:{port}"))
+                        .with_endpoint(url.path());
+                    if url.scheme() == "https" {
+                        http.with_tls(|tls| tls)
+                    } else {
+                        http
+                    }
+                })
+            })
+        }
+        None => {
+            // neva's stdio API takes static strings. These bounded, non-secret
+            // launcher arguments live until this Nano process exits.
+            let (command, args): (&'static str, Vec<&'static str>) = match launch {
+                Launch::Peer { taskless } => {
+                    let command = std::env::current_exe()?;
+                    let command =
+                        Box::leak(command.to_string_lossy().into_owned().into_boxed_str());
+                    let config_arg =
+                        Box::leak(path.to_string_lossy().into_owned().into_boxed_str());
+                    let id_arg = Box::leak(peer.id.clone().into_boxed_str());
+                    let mut args = vec![
+                        "nano", "mcp-peer", "--config", config_arg, "--server", id_arg,
+                    ];
+                    if *taskless {
+                        args.push("--taskless");
+                    }
+
+                    (command, args)
+                }
+                #[cfg(test)]
+                Launch::Direct { command, args } => (*command, args.clone()),
+            };
+            client.with_options(|options| options.with_stdio(command, args).with_timeout(timeout))
+        }
+    };
+
+    let connected = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), client.disconnect()).await;
+            anyhow::bail!("MCP discovery interrupted");
+        }
+        result = tokio::time::timeout(patience, client.connect()) => result,
+    };
+    let reason = match connected {
+        Ok(Ok(())) => return Ok(client),
+        Ok(Err(_)) => "transport",
+        Err(_) => "timeout",
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), client.disconnect()).await;
+    anyhow::bail!("Cannot connect MCP server {} ({reason})", peer.id)
+}
+
+/// Every tool a server lists, over a bounded number of pages.
+async fn catalog(
+    client: &Client,
+    timeout: Duration,
+    cancellation: &Cancellation,
+) -> Result<Vec<neva::types::Tool>> {
+    let mut found = Vec::new();
+    let mut cursor = None;
+    let mut cursors = BTreeSet::new();
+    let tools = client.tools();
+    for _ in 0..8 {
+        let page = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => anyhow::bail!("MCP discovery interrupted"),
+            result = tokio::time::timeout(timeout, tools.list(cursor)) => result??,
+        };
+        ensure!(
+            page.tools.len() <= MAX_PAGE_TOOLS,
+            "MCP catalog exceeds limit"
+        );
+        found.extend(page.tools);
+        cursor = page.next_cursor;
+        let Some(next) = cursor else {
+            return Ok(found);
+        };
+        ensure!(cursors.insert(next), "MCP catalog cursor loop");
+    }
+
+    anyhow::bail!("MCP catalog pagination exceeds limit")
+}
+
+/// Pin a listed tool, or say why the model cannot be offered it.
+fn entry(server: usize, peer: &config::ServerConfig, tool: neva::types::Tool) -> Result<Entry> {
+    let name = provider_name(&peer.id, &tool.name);
+    let schema = serde_json::to_value(&tool.input_schema)?;
+    ensure!(
+        schema.is_object()
+            && serde_json::to_vec(&schema)?.len() <= MAX_SCHEMA_BYTES
+            && safe_schema(&schema, 0),
+        "Invalid MCP input schema"
+    );
+    let descriptor = if peer.inherit_managed_binding {
+        let mut descriptor = super::descriptors::descriptor(&tool.name);
+        descriptor.name = name;
+        descriptor
+    } else {
+        ToolDescriptor {
+            name,
+            description: tool
+                .descr
+                .unwrap_or_default()
+                .chars()
+                .take(MAX_DESCRIPTION_CHARS)
+                .collect(),
+            input_schema: schema.clone(),
+        }
+    };
+    let input = jsonschema::validator_for(&descriptor.input_schema)
+        .map_err(|_| anyhow::anyhow!("Invalid MCP input schema"))?;
+    let output_schema = tool
+        .output_schema
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()?;
+    let output = match &output_schema {
+        Some(schema) => {
+            ensure!(
+                serde_json::to_vec(schema)?.len() <= MAX_SCHEMA_BYTES && safe_schema(schema, 0),
+                "Invalid MCP output schema"
+            );
+            Some(
+                jsonschema::validator_for(schema)
+                    .map_err(|_| anyhow::anyhow!("Invalid MCP output schema"))?,
+            )
+        }
+        None => None,
+    };
+    Ok(Entry {
+        server,
+        remote_name: tool.name,
+        descriptor,
+        input,
+        output,
+        schemas: (schema, output_schema),
+        graph_equivalence: peer.inherit_managed_binding,
+    })
+}
+
 async fn current_schema(
     client: &mut Client,
     name: &str,
@@ -861,7 +866,7 @@ async fn current_schema(
             .list(cursor)
             .await
             .map_err(|_| ToolError::Failed)?;
-        if page.tools.len() > MAX_TOOLS {
+        if page.tools.len() > MAX_PAGE_TOOLS {
             return Err(ToolError::Failed);
         }
 

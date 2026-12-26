@@ -52,6 +52,9 @@ pub(crate) trait Journal {
     }
 
     fn model_delta(&mut self, _: u64, _: &str) {}
+
+    /// Tell a watching frontend something the session goes on despite. Never recorded.
+    fn notice(&mut self, _: &str) {}
 }
 
 #[derive(Debug, Serialize, Deserialize)]

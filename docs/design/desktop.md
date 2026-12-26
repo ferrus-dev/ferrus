@@ -1,0 +1,58 @@
+# Desktop application and its bridge
+
+How the window in `desktop/` and `ferrus bridge` divide the work. Using the application is described
+in [Desktop application](../desktop.md).
+
+## Boundaries
+
+- The window holds no orchestration. It draws state and sends commands; scheduling, leases, Nano
+  sessions, and every file of a project belong to `ferrus bridge`, one process for each open project.
+- `ferrus bridge` reuses the HQ scheduler, agent manager, and Nano hosts (`src/hq/bridge.rs`). It adds no
+  second lifecycle: a rule that HQ keeps holds in the bridge.
+- The protocol is `src/bridge.rs` in the library. The window depends on the library for these types
+  only, without Cargo features.
+- `desktop/` is a workspace of its own with its own lock file. Building or publishing Ferrus never
+  compiles GPUI.
+- `Ferrus.app` carries its own `ferrus`, since an application opened in Finder gets neither `FERRUS_BIN` nor
+  a promise that the `ferrus` on the `PATH` has the bridge.
+
+## Protocol
+
+- One JSON object on each line: requests on stdin, events on stdout, diagnostics on stderr. A request
+  has an ID, and exactly one `reply` event answers it.
+- `hello` comes first and has the protocol version. The window refuses a version it does not know.
+- Project state is sent whole when it changes. A transcript is sent once and then only what is new.
+- A preview of streaming text may be dropped when the window falls behind. The journal is the
+  conversation, as in HQ.
+- An answer too large for one line becomes an error answer, so nothing waits for it forever.
+- The patch of a task is for reading, not for applying: the bridge leaves out the contents of binary
+  files and ends the patch at a whole line within `PATCH_BYTES`.
+- When stdin closes, the bridge stops the agents it started and exits. An orphaned bridge must not
+  keep working.
+
+## Authority
+
+- Opening a project reads it. A command of the user starts a conversation, turns on the queue, and
+  changes `ferrus.toml`.
+- The bridge selects Nano for both roles in memory. It never writes the agents registered for HQ.
+- Secrets do not leave the bridge: environment values of MCP servers are read back empty, and an empty
+  value keeps the saved one. Provider keys stay in their file.
+- MCP servers of a project are machine-local, in `nano-mcp.toml` of its data directory. A repository
+  cannot bring a server with it, since a stdio server is a program that runs as the user.
+- A skill is untrusted text until the user has seen it. Installation names the digest of the version
+  that was shown, downloads over HTTPS from public addresses only, and leaves out `scripts/` and
+  binaries. A replaced or removed copy goes to the trash, not away.
+
+## Drawing
+
+- Colors and metrics are in `desktop/src/theme.rs`, and follow `ferrus-chat`. Views take them from there.
+- The window records the page on screen in its history (`desktop/src/history.rs`) after any change. A view
+  shows another page and does not report it.
+- `desktop/assets/logo.svg` is the logo. `icon.png` is the same picture at 824 of 1024 pixels, the grid of
+  macOS icons. `desktop/bundle-macos.sh` makes the icon of `Ferrus.app` from it, and outside of the bundle
+  the program sets it at startup. Change both together.
+- The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
+  highlights in the background. A patch it cannot read is shown as plain text, never hidden.
+- Text from a model, a tool, or a skill is drawn as text or Markdown and never run or fetched.
+- `desktop/src/tour.rs` drives the real window without a display and saves pictures of it. Use it to
+  look at a change; see [Development](../contributing/development.md#desktop).

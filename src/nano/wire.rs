@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const FRAME_BYTES: usize = 4096;
+pub(crate) const FRAME_BYTES: usize = 32 * 1024;
 pub(crate) const PREVIEW_BYTES: usize = 256 * 1024;
 // Cumulative text previews must fit even after worst-case JSON escaping.
 const EVENT_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -469,6 +469,10 @@ impl<J: Journal> Journal for ObservedJournal<J> {
             self.output.publish(event);
         }
     }
+
+    fn notice(&mut self, code: &str) {
+        self.output.publish(Event::Error { code: code.into() });
+    }
 }
 
 fn progress(record: &Record) -> Option<Event> {
@@ -517,7 +521,7 @@ mod tests {
         preview.update(1, &beginning).unwrap();
         // Whether a frame is published here depends on scheduling. Either way,
         // the next cumulative frame must retain all earlier text.
-        let _ = preview.update(1, &"b".repeat(4096));
+        let _ = preview.update(1, &"b".repeat(FRAME_BYTES));
         preview.published = None;
         let event = preview.update(1, "\nEnd").unwrap();
         let Event::Text { text, .. } = &event else {

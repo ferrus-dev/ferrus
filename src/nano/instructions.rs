@@ -35,6 +35,7 @@ pub(crate) enum Kind {
     Rejection,
     Guidance,
     Skill,
+    SkillCatalog,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -186,6 +187,29 @@ impl<S: InstructionScope> Instructions<S> {
 
         set.constraint_text(self.limits.total_bytes)?;
         Ok(set)
+    }
+
+    /// Name the workspace skills. They are a convenience: a set they do not fit stays as it was.
+    #[cfg(feature = "nano-openai")]
+    pub(crate) fn offer_skills(&self, set: &mut InstructionSet) {
+        let Some(text) = super::skills::catalog(self.session.workspace(), self.limits.file_bytes)
+        else {
+            return;
+        };
+        set.documents.push(Document {
+            kind: Kind::SkillCatalog,
+            origin: "workspace",
+            path: ".agents/skills".into(),
+            scope: ".".into(),
+            digest: Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            text,
+        });
+        if set.constraint_text(self.limits.total_bytes).is_err() {
+            set.documents.pop();
+        }
     }
 
     fn add(

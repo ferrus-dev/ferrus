@@ -39,6 +39,10 @@ task retry counters. They read canonical graph context and refresh it best-effor
 they do not use a task overlay. They ask questions in ordinary responses and do not expose managed
 `submit`, `consult`, or `ask_human`. `/cancel` stops the direct session; the next `/executor` opens
 a fresh one. No task dispatch budget or lease is consumed.
+A direct session starts without an MCP server that cannot be reached within 15 seconds and names it in a
+notice; a managed run needs every configured server.
+The skills in `.agents/skills` are offered by name and description, up to 48 of them, and the model reads
+one with `load_instructions` when a request matches.
 MCP peers with `inherit_managed_binding = true` are omitted in direct sessions; native repository
 tools continue to use canonical context. Other configured MCP peers remain available.
 Without Git, direct and managed Executors share one workspace slot. In Git projects, direct
@@ -82,7 +86,7 @@ The frontend polls coalesced snapshots at most once per 100 ms. Its rendering sp
 journal commits, provider/tool effects, or heartbeat renewal.
 
 The existing v1 JSONL protocol adds `interact` and `steer` commands and text-preview events.
-Command frames remain limited to 4096 bytes; event frames allow up to 2 MiB for cumulative text,
+Command frames are limited to 32 KiB; event frames allow up to 2 MiB for cumulative text,
 including JSON encoding and the terminating newline.
 Both the pipe writer and the engine input queue hold at most eight commands. Full or disconnected
 queues report an error; queued input is authoritative only once `UserInput` has been committed.

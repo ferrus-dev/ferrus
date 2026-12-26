@@ -15,7 +15,10 @@ One package builds a library and two binaries:
 |---|---|
 | `ferrus` (`src/main.rs`) | HQ, the CLI, and the MCP server, with everything that touches `ferrus.db` |
 | `ferrus-nano` (`src/nano/main.rs`) | The standalone Nano host; no registration, task lease, or `ferrus.db` |
-| Library (`src/lib.rs`) | The repository graph, project memory, the distributed contracts, and standalone Nano |
+| Library (`src/lib.rs`) | The repository graph, project memory, the distributed contracts, standalone Nano, and the desktop protocol |
+
+`desktop/` is a package of its own: the [desktop application](desktop.md), a GPUI window that runs
+`ferrus bridge` for each open project.
 
 ## The path of a task
 
@@ -39,6 +42,8 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/cli/` | The clap entry and the command implementations; the agent skill templates in `commands/init.rs` |
 | `src/config/` | `ferrus.toml`, and Claude MCP isolation in `claude.rs` |
 | `src/hq/` | The scheduler, TUI, slash commands, agent manager, and Executor worktrees |
+| `src/bridge.rs`, `src/hq/bridge/` | The desktop protocol, and `ferrus bridge`, which serves it over the HQ scheduler |
+| `src/skills.rs`, `src/skills/` | Installing, updating, and removing the skills of a project |
 | `src/server/` | The MCP server: tools, resources, prompts |
 | `src/project.rs`, `src/project/` | `ferrus.db`: schema, tasks, claims, runs, the project registry, graph bindings |
 | `src/state/` | Scoped human-readable artifacts |
@@ -57,6 +62,9 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/shared/` | Conversation rendering, input editing, terminal lifecycle |
 | `src/platform/` | OS-specific process and lifecycle helpers |
 | `src/legacy_state.rs` | Import of the legacy `STATE.json` |
+
+`desktop/src/` has the window: `app.rs` and `workspace.rs` for its frame, a file for each page,
+`project.rs` and `link.rs` for the connection to the bridge, and `theme.rs` for the look.
 
 `tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,
 `examples/` the graph evaluation, and `scripts/` the repository checks.

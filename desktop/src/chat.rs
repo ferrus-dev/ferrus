@@ -1,0 +1,578 @@
+//! The conversation screen: a live chat with Nano, or the transcript of a past or managed run.
+
+use crate::{
+    conversation::{Change, Item, Tool},
+    project::{Project, ProjectEvent},
+    theme::{COLUMN_WIDTH, Colors},
+    ui,
+};
+use ferrus::bridge::{Activity, Command, MESSAGE_BYTES};
+use gpui::{
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, Hsla, ListAlignment, ListState,
+    SharedString, Subscription, Window, div, img, list, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    input::{InputEvent, Textarea, TextareaState},
+    scroll::ScrollableElement,
+    text::TextView,
+};
+use gpui_kit_assets::IconName;
+use std::collections::HashSet;
+
+/// Rows laid out beyond the visible ones, so that scrolling does not flicker.
+const OVERDRAW: f32 = 600.;
+const COMPOSER_ROWS: usize = 8;
+
+pub struct Chat {
+    project: Entity<Project>,
+    composer: Entity<TextareaState>,
+    list: ListState,
+    /// Tool calls shown with their arguments and results, by index.
+    open_tools: HashSet<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// What follows the entries of the journal.
+enum Extra {
+    Streaming(SharedString),
+    Pending(SharedString),
+    Status(SharedString),
+}
+
+impl Chat {
+    pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, COMPOSER_ROWS)
+                .submit_on_enter(true)
+                .placeholder("Ask Nano to change, explain, or check something")
+        });
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        list.set_follow_mode(FollowMode::Tail);
+        let _subscriptions = vec![
+            cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                    this.send(window, cx);
+                }
+            }),
+            cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
+                ProjectEvent::Chat(change) => this.sync(change, cx),
+                ProjectEvent::Refused(text) => this.restore(text, window, cx),
+                ProjectEvent::Notice(..) | ProjectEvent::Started(_) => {}
+            }),
+            cx.observe(&project, |_, _, cx| cx.notify()),
+        ];
+        let mut chat = Self {
+            project,
+            composer,
+            list,
+            open_tools: HashSet::new(),
+            _subscriptions,
+        };
+        chat.sync(&Change::Reset, cx);
+        chat
+    }
+
+    fn sync(&mut self, change: &Change, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let rows = project.chat.items.len() + extras(project).len();
+        match change {
+            Change::Reset => {
+                self.open_tools.clear();
+                self.list.reset(rows);
+                self.list.set_follow_mode(FollowMode::Tail);
+            }
+            Change::From(first) => {
+                let old = self.list.item_count();
+                let first = (*first).min(old).min(rows);
+                self.list.splice(first..old, rows - first);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A refused message goes back to the input, before what was typed since.
+    fn restore(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            let typed = composer.value();
+            let text = if typed.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{text}\n{typed}")
+            };
+            composer.set_value(text, window, cx);
+        });
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_owned();
+        if text.is_empty() || text.len() > MESSAGE_BYTES || !self.takes_messages(cx) {
+            return;
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.project.update(cx, |project, cx| project.say(text, cx));
+        self.list.scroll_to_end();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.project.update(cx, |project, cx| {
+            if let Some(run_id) = project.chat.run_id.clone() {
+                project.order(Command::CancelConversation { run_id }, cx);
+            }
+        });
+    }
+
+    fn takes_messages(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        project.failure.is_none()
+            && match project.chat.run_id {
+                Some(_) => project.chat.live,
+                None => project.chat.pending.is_empty(),
+            }
+    }
+
+    fn row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let project = self.project.read(cx);
+        let run_id = project.chat.run_id.clone().unwrap_or_default();
+        let items = &project.chat.items;
+        let content = if let Some(item) = items.get(index) {
+            let item = item.clone();
+            let id = SharedString::from(format!("{run_id}-{index}"));
+            match item {
+                Item::Task(text) => message("Task", cx.colors().teal, text_view(id, text), cx),
+                Item::User(text) => message("You", cx.colors().accent, text_view(id, text), cx),
+                Item::Assistant(text) => message("Nano", cx.colors().teal, text_view(id, text), cx),
+                Item::Tool(tool) => self.tool(index, tool, cx),
+                Item::Failure(text) => failure(text, cx),
+            }
+        } else {
+            let extra = extras(project).into_iter().nth(index - items.len());
+            match extra {
+                Some(Extra::Streaming(text)) => {
+                    let id = SharedString::from(format!("{run_id}-streaming"));
+                    message("Nano", cx.colors().teal, text_view(id, text), cx)
+                }
+                Some(Extra::Pending(text)) => {
+                    message("You", cx.colors().accent, div().child(text), cx).opacity(0.6)
+                }
+                Some(Extra::Status(text)) => div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(39.))
+                    .child(ui::pulse("working", cx))
+                    .child(ui::mono(text, cx).text_color(cx.colors().dim)),
+                None => div(),
+            }
+        };
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px_6()
+            .py(px(9.))
+            .when(index == 0, |row| row.pt_6())
+            .child(content.w_full().max_w(px(COLUMN_WIDTH)))
+            .into_any_element()
+    }
+
+    fn tool(&self, index: usize, tool: Tool, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = cx.colors();
+        let open = self.open_tools.contains(&index);
+        let failed = tool.result.as_ref().is_some_and(|result| result.failed);
+        let (server, name) = tool_name(&tool.name);
+        let state = match &tool.result {
+            None => ui::pulse(("tool-pulse", index), cx).into_any_element(),
+            Some(_) if failed => ui::mono("failed", cx)
+                .text_size(px(11.))
+                .text_color(colors.danger)
+                .into_any_element(),
+            Some(_) => div().into_any_element(),
+        };
+        let head = div()
+            .id(("tool", index))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(11.))
+            .py(px(6.))
+            .cursor_pointer()
+            .text_color(colors.dim)
+            .hover(|head| head.text_color(colors.text))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_tools.remove(&index) {
+                    this.open_tools.insert(index);
+                }
+                this.list.remeasure_items(index..index + 1);
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall(),
+            )
+            .child(Icon::new(IconName::Wrench).xsmall())
+            .when_some(server, |head, server| {
+                head.child(ui::mono(server.to_owned(), cx).text_color(colors.dim))
+                    .child(ui::mono(">", cx).text_color(colors.border_strong))
+            })
+            .child(ui::mono(name.to_owned(), cx).text_color(colors.text))
+            .child(
+                ui::mono(summary(&tool.arguments), cx)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.dim),
+            )
+            .child(state);
+        let body = open.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pl(px(31.))
+                .pr_3()
+                .pb(px(10.))
+                .child(ui::caption("Input", cx))
+                .child(ui::code_box(("tool-input", index), 220., cx).child(tool.arguments))
+                .when_some(tool.result, |body, result| {
+                    body.child(ui::caption("Output", cx).pt_1()).child(
+                        ui::code_box(("tool-output", index), 220., cx)
+                            .when(result.failed, |output| output.text_color(colors.danger))
+                            .child(result.text),
+                    )
+                })
+        });
+        div().pl(px(39.)).child(
+            div()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(colors.border_soft)
+                .bg(colors.elevated)
+                .overflow_hidden()
+                .child(head)
+                .children(body),
+        )
+    }
+
+    fn welcome(&self, cx: &App) -> AnyElement {
+        let colors = cx.colors();
+        let project = self.project.read(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(img(crate::assets::LOGO).size(px(52.)))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.bright)
+                    .child("What are we building?"),
+            )
+            .child(ui::hint(
+                format!(
+                    "Nano works in {} and edits its files.",
+                    project.info.workspace
+                ),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let project = self.project.read(cx);
+        if project.chat.run_id.is_some() && !project.chat.live && !project.chat.is_busy() {
+            return self.closed_footer(cx);
+        }
+
+        let colors = cx.colors();
+        let working = project.chat.live && project.chat.is_busy();
+        let replaces = project.chat.run_id.is_none() && project.live_conversation().is_some();
+        let tokens = project.chat.tokens;
+        let length = self.composer.read(cx).value().len();
+        let ready = length > 0 && self.takes_messages(cx);
+        let hint = if length > MESSAGE_BYTES {
+            Some((
+                "Too long for one message. Put the text in a file and refer to it.",
+                colors.danger,
+            ))
+        } else if replaces {
+            Some(("The first message ends the current chat.", colors.dim))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .pl(px(8.))
+                    .pr(px(7.))
+                    .py(px(7.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(colors.border_strong)
+                    .bg(colors.panel)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Textarea::new(&self.composer).appearance(false)),
+                    )
+                    .when(working, |field| {
+                        field.child(
+                            Button::new("stop")
+                                .icon(Icon::new(IconName::Square))
+                                .outline()
+                                .tooltip("Stop and end this chat")
+                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("send")
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .primary()
+                            .disabled(!ready || length > MESSAGE_BYTES)
+                            .tooltip(if working {
+                                "Send while it works"
+                            } else {
+                                "Send"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .px(px(6.))
+                    .text_size(px(11.))
+                    .child(match hint {
+                        Some((text, color)) => ui::hint(text, cx).text_color(color),
+                        None => div(),
+                    })
+                    .child(
+                        ui::mono(
+                            if tokens > 0 {
+                                format!("{} tokens   enter send   shift+enter line", short(tokens))
+                            } else {
+                                "enter send   shift+enter line".into()
+                            },
+                            cx,
+                        )
+                        .text_size(px(11.))
+                        .text_color(colors.dim),
+                    ),
+            )
+    }
+
+    /// A finished chat, or a run of the queue: there is no one to talk to.
+    fn closed_footer(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = cx.colors();
+        let project = self.project.read(cx);
+        let text = match project.activity() {
+            Some(Activity::Ended { reason }) => format!("{reason}. This is its history."),
+            _ => "This run belongs to the queue and is only shown here.".into(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.panel)
+            .child(ui::hint(text, cx))
+            .child(
+                ui::small_button("fresh", "New chat").on_click(cx.listener(|this, _, _, cx| {
+                    this.project
+                        .update(cx, |project, cx| project.new_conversation(cx));
+                })),
+            )
+    }
+}
+
+impl Render for Chat {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let body = if self.list.item_count() == 0 {
+            self.welcome(cx)
+        } else {
+            div()
+                .size_full()
+                .child(
+                    list(self.list.clone(), move |index, _, cx| {
+                        view.update(cx, |this, cx| this.row(index, cx))
+                    })
+                    .size_full(),
+                )
+                .vertical_scrollbar(&self.list)
+                .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().relative().child(body))
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .px_6()
+                    .pb_4()
+                    .pt_2()
+                    .child(self.footer(cx).w_full().max_w(px(COLUMN_WIDTH))),
+            )
+    }
+}
+
+fn extras(project: &Project) -> Vec<Extra> {
+    let chat = &project.chat;
+    let mut extras = Vec::new();
+    if let Some(text) = chat.streaming() {
+        extras.push(Extra::Streaming(text.to_owned().into()));
+    }
+    extras.extend(
+        chat.pending
+            .iter()
+            .map(|message| Extra::Pending(message.text.clone().into())),
+    );
+    if project.failure.is_none()
+        && chat.is_busy()
+        && extras
+            .iter()
+            .all(|extra| !matches!(extra, Extra::Streaming(_)))
+    {
+        let text = match &chat.activity {
+            None | Some(Activity::Starting) => "starting".into(),
+            Some(Activity::Tool { name }) => format!("running {name}"),
+            Some(Activity::Generating { .. }) => "thinking".into(),
+            _ => "working".into(),
+        };
+        extras.push(Extra::Status(text.into()));
+    }
+    extras
+}
+
+fn text_view(id: SharedString, text: impl Into<SharedString>) -> impl IntoElement {
+    TextView::markdown(id, text.into()).selectable(true)
+}
+
+fn message(who: &'static str, color: Hsla, content: impl IntoElement, cx: &App) -> gpui::Div {
+    let colors = cx.colors();
+    let avatar = div()
+        .flex_none()
+        .size(px(26.))
+        .mt(px(1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .bg(colors.soft(color))
+        .text_color(color)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(&who[..1]);
+    div().flex().gap(px(13.)).child(avatar).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ui::mono(who, cx)
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.bright),
+            )
+            .child(div().line_height(px(23.)).child(content)),
+    )
+}
+
+fn failure(text: String, cx: &App) -> gpui::Div {
+    let colors = cx.colors();
+    div().pl(px(39.)).child(
+        ui::callout(colors.danger, cx)
+            .flex_row()
+            .items_center()
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .small()
+                    .text_color(colors.danger),
+            )
+            .child(div().flex_1().min_w_0().child(text)),
+    )
+}
+
+/// External tools are named `mcp_<server>_<tool>`.
+fn tool_name(name: &str) -> (Option<&str>, &str) {
+    name.strip_prefix("mcp_")
+        .and_then(|name| name.split_once('_'))
+        .map_or((None, name), |(server, tool)| (Some(server), tool))
+}
+
+/// The first argument worth reading on the closed card.
+fn summary(arguments: &str) -> String {
+    let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str(arguments) else {
+        return String::new();
+    };
+    ["path", "command", "query", "pattern", "name", "content"]
+        .iter()
+        .find_map(|key| arguments.get(*key)?.as_str())
+        .and_then(|text| text.lines().next())
+        .map(|line| line.chars().take(120).collect())
+        .unwrap_or_default()
+}
+
+fn short(tokens: u64) -> String {
+    match tokens {
+        0..1000 => tokens.to_string(),
+        1000..1_000_000 => format!("{}k", tokens / 1000),
+        _ => format!("{:.1}M", tokens as f64 / 1e6),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_card_names_its_server_and_main_argument() {
+        assert_eq!(tool_name("read_file"), (None, "read_file"));
+        assert_eq!(tool_name("mcp_docs_find_page"), (Some("docs"), "find_page"));
+        assert_eq!(summary(r#"{"timeout":1,"command":"ls\npwd"}"#), "ls");
+        assert_eq!(summary("not json"), "");
+    }
+
+    #[test]
+    fn token_counts_are_short() {
+        assert_eq!(short(999), "999");
+        assert_eq!(short(36_194), "36k");
+        assert_eq!(short(1_250_000), "1.2M");
+    }
+}

@@ -1,0 +1,842 @@
+//! The window: projects on the left, the chosen one on the right.
+
+use crate::{
+    assets::LOGO,
+    history::{History, Place},
+    locate::{Ferrus, is_set_up},
+    project::{self, ProjectEvent},
+    theme::{self, Colors, SIDEBAR_WIDTH, TOP_BAR_HEIGHT},
+    ui,
+    workspace::{Page, Workspace},
+};
+use ferrus::bridge::Project;
+use gpui::{
+    Action, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FontWeight, KeyBinding,
+    Menu, MenuItem, PathPromptOptions, PromptLevel, SharedString, Stateful, Subscription, Window,
+    WindowBounds, WindowOptions, actions, div, img, prelude::*, px, size,
+};
+use gpui_component::{
+    Disableable, Icon, Root, Sizable, TitleBar,
+    button::{Button, ButtonVariants},
+    scroll::ScrollableElement,
+};
+use gpui_kit_assets::IconName;
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
+
+actions!(
+    ferrus_desktop,
+    [Quit, NewChat, ToggleSidebar, GoBack, GoForward]
+);
+
+const HISTORY: usize = 30;
+/// Room for the buttons macOS draws in the window.
+const WINDOW_BUTTONS: f32 = 86.;
+/// The panel and history buttons at the start of the top bar.
+const NAVIGATION_WIDTH: f32 = 88.;
+
+/// Everything the window needs before it opens.
+pub fn prepare(cx: &mut App) {
+    gpui_component::init(cx);
+    theme::apply(cx.window_appearance(), cx);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-n", NewChat, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-[", GoBack, None),
+        KeyBinding::new("cmd-]", GoForward, None),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-n", NewChat, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("alt-right", GoForward, None),
+    ]);
+    cx.set_menus(vec![
+        Menu::new("Ferrus").items([
+            MenuItem::action("New Chat", NewChat),
+            MenuItem::separator(),
+            MenuItem::action("Quit Ferrus", Quit),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action("Back", GoBack),
+            MenuItem::action("Forward", GoForward),
+        ]),
+    ]);
+}
+
+pub fn start(cx: &mut App) {
+    prepare(cx);
+    #[cfg(target_os = "macos")]
+    crate::icon::show();
+
+    let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(820.), px(560.))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Ferrus".into()),
+            traffic_light_position: Some(gpui::point(px(16.), px(18.))),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    };
+    cx.open_window(options, |window, cx| {
+        let desktop = cx.new(|cx| Desktop::new(window, cx));
+        desktop.update(cx, |desktop, cx| desktop.reload(None, window, cx));
+        cx.new(|cx| Root::new(desktop, window, cx))
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+pub struct Desktop {
+    ferrus: Option<Ferrus>,
+    projects: Vec<Project>,
+    /// Projects stay connected after another is chosen: their agents may be working.
+    opened: HashMap<String, Entity<Workspace>>,
+    current: Option<String>,
+    history: History,
+    sidebar_hidden: bool,
+    loading: bool,
+    /// The question about quitting is on screen.
+    asking: bool,
+    problem: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Desktop {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
+        shortcut(window, cx, |this, _: &Quit, window, cx| {
+            this.may_close(window, cx);
+        });
+        shortcut(window, cx, |this, _: &NewChat, window, cx| {
+            if let Some(workspace) = this.workspace().cloned() {
+                workspace.update(cx, |workspace, cx| workspace.new_chat(window, cx));
+            }
+        });
+        shortcut(window, cx, |this, _: &ToggleSidebar, _, cx| {
+            this.sidebar_hidden = !this.sidebar_hidden;
+            cx.notify();
+        });
+        shortcut(window, cx, |this, _: &GoBack, window, cx| {
+            let place = this.history.back();
+            this.go(place, window, cx);
+        });
+        shortcut(window, cx, |this, _: &GoForward, window, cx| {
+            let place = this.history.forward();
+            this.go(place, window, cx);
+        });
+
+        Self {
+            ferrus: None,
+            projects: Vec::new(),
+            opened: HashMap::new(),
+            current: None,
+            history: History::default(),
+            sidebar_hidden: false,
+            loading: true,
+            asking: false,
+            problem: None,
+            _subscriptions: [
+                cx.observe_window_appearance(window, |_, window, cx| {
+                    theme::apply(window.appearance(), cx);
+                }),
+                // A project may have been set up in a terminal meanwhile.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() && !this.loading {
+                        this.reload(None, window, cx);
+                    }
+                }),
+            ],
+        }
+    }
+
+    /// Read the registry again, after setting `add` up when it is given, and open that project.
+    pub fn reload(&mut self, add: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.loading = true;
+        let known = self.ferrus.clone();
+        let added = add.clone();
+        let work = cx.background_spawn(async move {
+            let ferrus = known.map_or_else(Ferrus::locate, Ok)?;
+            if let Some(directory) = &added {
+                ferrus.initialize(directory)?;
+            }
+            let projects = ferrus.projects()?;
+            anyhow::Ok((ferrus, projects))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                match result {
+                    Ok((ferrus, projects)) => {
+                        this.ferrus = Some(ferrus);
+                        this.projects = keep_order(&this.projects, projects);
+                        this.problem = None;
+                    }
+                    Err(error) if this.ferrus.is_some() => {
+                        ui::complain(format!("{error:#}"), window, cx);
+                    }
+                    Err(error) => this.problem = Some(format!("{error:#}").into()),
+                }
+                if let Some(directory) = add
+                    && let Some(project) = this.find(&directory)
+                {
+                    this.open(project, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn find(&self, directory: &std::path::Path) -> Option<Project> {
+        let directory = directory.canonicalize().ok()?;
+        self.projects
+            .iter()
+            .find(|project| {
+                std::path::Path::new(&project.workspace)
+                    .canonicalize()
+                    .is_ok_and(|workspace| workspace == directory)
+            })
+            .cloned()
+    }
+
+    fn open(&mut self, info: Project, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ferrus) = self.ferrus.clone() else {
+            return;
+        };
+        let id = info.id.clone();
+        if !self.opened.contains_key(&id) {
+            let project = cx.new(|cx| project::Project::open(info, ferrus, cx));
+            let of = id.clone();
+            cx.subscribe(&project, move |this, _, event, _| {
+                if let ProjectEvent::Started(run_id) = event {
+                    this.history.name_chat(&of, run_id);
+                }
+            })
+            .detach();
+            let workspace = cx.new(|cx| Workspace::new(project, window, cx));
+            cx.observe(&workspace, |this, _, cx| this.track(cx))
+                .detach();
+            self.opened.insert(id.clone(), workspace);
+        }
+        self.current = Some(id);
+        self.track(cx);
+    }
+
+    /// Remember what is on screen. Every way there ends here, so none has to report itself.
+    fn track(&mut self, cx: &mut Context<Self>) {
+        if let (Some(project), Some(workspace)) = (&self.current, self.workspace()) {
+            let place = Place {
+                project: project.clone(),
+                view: workspace.read(cx).view(cx),
+            };
+            self.history.visit(place);
+        }
+        cx.notify();
+    }
+
+    /// Show a place of the history again.
+    fn go(&mut self, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Place { project, view }) = place else {
+            return;
+        };
+        if let Some(workspace) = self.opened.get(&project) {
+            workspace.update(cx, |workspace, cx| workspace.go(view, window, cx));
+            self.current = Some(project);
+        }
+        cx.notify();
+    }
+
+    fn workspace(&self) -> Option<&Entity<Workspace>> {
+        self.opened.get(self.current.as_ref()?)
+    }
+
+    fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(directory) = paths.into_iter().next() else {
+                return;
+            };
+            if !is_set_up(&directory) {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Set up Ferrus in this folder?",
+                        Some(&format!(
+                            "{}\n\nThis adds ferrus.toml, .agents/skills, docs/specs, and .ferrus, which git ignores.",
+                            directory.display()
+                        )),
+                        &["Set up", "Cancel"],
+                        cx,
+                    )
+                });
+                let Ok(answer) = answer else {
+                    return;
+                };
+                if answer.await != Ok(0) {
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reload(Some(directory), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Closing the window ends every bridge, and with it the agents that are working.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let working: Vec<_> = self
+            .opened
+            .values()
+            .map(|workspace| workspace.read(cx).project.read(cx))
+            .filter(|project| project.is_working())
+            .map(|project| project.info.name.clone())
+            .collect();
+        if working.is_empty() {
+            cx.quit();
+            return true;
+        }
+
+        if std::mem::replace(&mut self.asking, true) {
+            return false;
+        }
+
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Nano is still working",
+            Some(&format!(
+                "Quitting stops it in: {}. Unfinished tasks stay in the queue.",
+                working.join(", ")
+            )),
+            &["Quit", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let quit = answer.await == Ok(0);
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                if quit {
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        // The buttons over it belong to the window: they stay when the sidebar goes.
+        let bar = TitleBar::new()
+            .window_controls(false)
+            .h(px(TOP_BAR_HEIGHT))
+            .bg(colors.panel)
+            .border_color(gpui::transparent_black());
+        let rows: Vec<_> = self
+            .projects
+            .iter()
+            .enumerate()
+            .map(|(index, project)| self.project_row(index, project, cx))
+            .collect();
+        div()
+            .id("sidebar")
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(colors.panel)
+            .border_r_1()
+            .border_color(colors.border)
+            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .pt_2()
+                    .pb_1()
+                    .child(ui::caption("Projects", cx))
+                    .child(
+                        Button::new("add-project")
+                            .icon(Icon::new(IconName::FolderPlus))
+                            .ghost()
+                            .small()
+                            .tooltip("Add a project")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_directory(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("projects")
+                        .size_full()
+                        .overflow_y_scrollbar()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .px(px(8.))
+                                .pb_3()
+                                .children(rows),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn project_row(&self, index: usize, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        let current = self.current.as_ref() == Some(&project.id);
+        let opened = self.opened.get(&project.id);
+        let working =
+            opened.is_some_and(|workspace| workspace.read(cx).project.read(cx).is_working());
+        let info = project.clone();
+        let row = entry(("project", index), current && opened.is_none(), cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open(info.clone(), window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if current { colors.bright } else { colors.text })
+                            .child(project.name.clone()),
+                    )
+                    .when(!current, |names| {
+                        names.child(
+                            ui::hint(home_relative(&project.workspace), cx)
+                                .text_size(px(11.))
+                                .truncate(),
+                        )
+                    }),
+            )
+            .when(working, |row| {
+                row.child(ui::pulse(("project-pulse", index), cx))
+            });
+        let pages = opened
+            .filter(|_| current)
+            .map(|workspace| self.pages(workspace, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(row)
+            .children(pages)
+            .into_any_element()
+    }
+
+    /// What the current project offers, under its name.
+    fn pages(&self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        let view = workspace.read(cx);
+        let page = view.page;
+        let project = view.project.read(cx);
+        let shown = project.chat.run_id.clone();
+        let state = project.state.as_ref();
+        let conversations: Vec<_> = state
+            .iter()
+            .flat_map(|state| &state.conversations)
+            .take(HISTORY)
+            .cloned()
+            .collect();
+        let questions = state.map_or(0, |state| state.questions.len());
+        let is_history = conversations
+            .iter()
+            .any(|conversation| Some(&conversation.run_id) == shown.as_ref());
+
+        let go = |id: &'static str, icon: IconName, label: &'static str, active: bool| {
+            entry(id, active, cx)
+                .child(Icon::new(icon).xsmall().text_color(if active {
+                    colors.accent
+                } else {
+                    colors.dim
+                }))
+                .child(div().flex_1().text_size(px(13.)).child(label))
+        };
+        let target = workspace.clone();
+        let tasks = go(
+            "tasks",
+            IconName::ListTodo,
+            "Tasks",
+            matches!(page, Page::Tasks | Page::Task | Page::Changes),
+        )
+        .when(questions > 0, |row| {
+            row.child(ui::badge(questions.to_string(), colors.amber, cx))
+        })
+        .on_click(move |_, _, cx| target.update(cx, |view, cx| view.show(Page::Tasks, cx)));
+        let target = workspace.clone();
+        let settings = go(
+            "settings",
+            IconName::Settings,
+            "Settings",
+            page == Page::Settings,
+        )
+        .on_click(move |_, _, cx| target.update(cx, |view, cx| view.show(Page::Settings, cx)));
+        let target = workspace.clone();
+        let fresh = go(
+            "new-chat",
+            IconName::SquarePen,
+            "New chat",
+            page == Page::Chat && !is_history && shown.is_none(),
+        )
+        .on_click(move |_, window, cx| target.update(cx, |view, cx| view.new_chat(window, cx)));
+
+        let chats = conversations.into_iter().enumerate().map(|(index, chat)| {
+            let active = page == Page::Chat && shown.as_ref() == Some(&chat.run_id);
+            let target = workspace.clone();
+            let title = chat.title.unwrap_or_else(|| "New chat".into());
+            entry(("chat", index), active, cx)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .child(title),
+                )
+                .when(chat.live, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(colors.green),
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    target.update(cx, |view, cx| view.open_chat(chat.run_id.clone(), cx));
+                })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .pl(px(10.))
+            .pb_2()
+            .child(tasks)
+            .child(settings)
+            .child(fresh)
+            .children(chats)
+            .into_any_element()
+    }
+
+    /// Its clicks go through the window: `App::dispatch_action` cannot reach a window that is
+    /// handling a click.
+    fn navigation(&self, left: f32) -> AnyElement {
+        let button = |id: &'static str, icon: IconName| {
+            Button::new(id)
+                .icon(Icon::new(icon).size(px(16.)))
+                .ghost()
+                .size(px(28.))
+        };
+        let sidebar = if self.sidebar_hidden {
+            "Show the sidebar"
+        } else {
+            "Hide the sidebar"
+        };
+        div()
+            .absolute()
+            // Pressing a button must not drag the window by the bar under it.
+            .occlude()
+            .top_0()
+            .left(px(left))
+            .h(px(TOP_BAR_HEIGHT))
+            .w(px(NAVIGATION_WIDTH))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                button("sidebar-button", IconName::PanelLeft)
+                    .tooltip_with_action(sidebar, &ToggleSidebar, None)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)),
+            )
+            .child(
+                button("back", IconName::ChevronLeft)
+                    .tooltip_with_action("Back", &GoBack, None)
+                    .disabled(!self.history.can_go_back())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(GoBack), cx)),
+            )
+            .child(
+                button("forward", IconName::ChevronRight)
+                    .tooltip_with_action("Forward", &GoForward, None)
+                    .disabled(!self.history.can_go_forward())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(GoForward), cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The bar over the page. With the sidebar hidden it starts after the navigation buttons.
+    fn top_bar(&self, inset: f32, cx: &mut Context<Self>) -> TitleBar {
+        let colors = cx.colors();
+        let bar = TitleBar::new()
+            .h(px(TOP_BAR_HEIGHT))
+            .pl(px(inset))
+            .bg(colors.background);
+        match self.workspace().cloned() {
+            Some(workspace) => workspace.update(cx, |workspace, cx| {
+                bar.border_color(colors.border)
+                    .child(workspace.crumbs(cx))
+                    .child(workspace.status(cx))
+            }),
+            None => bar.border_color(gpui::transparent_black()),
+        }
+    }
+
+    fn home(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        let (title, text) = match (&self.problem, self.loading, self.projects.is_empty()) {
+            (Some(problem), ..) => ("Ferrus is not available", problem.clone()),
+            (None, true, _) => ("Ferrus", "Looking for projects...".into()),
+            (None, false, true) => (
+                "No projects yet",
+                "Add a folder with a repository to work on.".into(),
+            ),
+            (None, false, false) => (
+                "Choose a project",
+                "Opening one only reads it. Nano starts when you ask it to.".into(),
+            ),
+        };
+        let action = if self.problem.is_some() {
+            Some(
+                ui::main_button("retry", "Try again")
+                    .loading(self.loading)
+                    .on_click(cx.listener(|this, _, window, cx| this.reload(None, window, cx))),
+            )
+        } else if self.projects.is_empty() && !self.loading {
+            Some(
+                ui::main_button("first", "Add a project")
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_directory(window, cx))),
+            )
+        } else {
+            None
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .child(img(LOGO).size(px(52.)))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.bright)
+                    .child(title),
+            )
+            .child(ui::hint(text, cx).max_w(px(520.)).text_center())
+            .children(action)
+            .into_any_element()
+    }
+}
+
+/// Where the panel and history buttons start.
+fn navigation_left(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        WINDOW_BUTTONS
+    } else {
+        12.
+    }
+}
+
+/// Handle an action wherever the focus is, and also when nothing has it.
+fn shortcut<A: Action>(
+    window: &Window,
+    cx: &mut Context<Desktop>,
+    handle: impl Fn(&mut Desktop, &A, &mut Window, &mut Context<Desktop>) + 'static,
+) {
+    let desktop = cx.entity().downgrade();
+    let window = window.window_handle();
+    let handle = Rc::new(handle);
+    // The handler of the application, not of a view.
+    let app: &mut App = cx;
+    app.on_action(move |action: &A, cx| {
+        let (desktop, handle) = (desktop.clone(), handle.clone());
+        let action = action.boxed_clone();
+        // The window is being updated while it dispatches the action.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                desktop.update(cx, |desktop, cx| {
+                    if let Some(action) = action.as_any().downcast_ref() {
+                        handle(desktop, action, window, cx);
+                    }
+                })
+            });
+        });
+    });
+}
+
+/// A clickable line of the sidebar.
+fn entry(id: impl Into<gpui::ElementId>, active: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.colors();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(px(9.))
+        .pr(px(10.))
+        .py(px(6.))
+        .rounded(px(7.))
+        .border_l_2()
+        .border_color(if active {
+            colors.accent
+        } else {
+            gpui::transparent_black()
+        })
+        .cursor_pointer()
+        .when(active, |row| {
+            row.bg(colors.elevated).text_color(colors.bright)
+        })
+        .when(!active, |row| row.hover(|row| row.bg(colors.hover)))
+}
+
+/// Known projects stay where they are on screen, and new ones lead.
+fn keep_order(shown: &[Project], mut read: Vec<Project>) -> Vec<Project> {
+    read.sort_by_key(|project| shown.iter().position(|known| known.id == project.id));
+    read
+}
+
+fn home_relative(path: &str) -> String {
+    dirs::home_dir()
+        .and_then(|home| {
+            let rest = std::path::Path::new(path).strip_prefix(home).ok()?;
+            Some(format!("~/{}", rest.display()))
+        })
+        .unwrap_or_else(|| path.into())
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.colors();
+        let page = match self.workspace() {
+            Some(workspace) => workspace.clone().into_any_element(),
+            None => self.home(cx),
+        };
+        let left = navigation_left(window);
+        let inset = if self.sidebar_hidden {
+            left + NAVIGATION_WIDTH + 10.
+        } else {
+            18.
+        };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .bg(colors.background)
+            .text_color(colors.text)
+            .when(!self.sidebar_hidden, |window| {
+                window.child(self.sidebar(cx))
+            })
+            .child(
+                div()
+                    .id("main")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.top_bar(inset, cx))
+                    .child(div().flex_1().min_h_0().child(page)),
+            )
+            .child(self.navigation(left))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_project_leads_and_the_others_do_not_move() {
+        let project = |id: &str| Project {
+            id: id.into(),
+            name: id.into(),
+            workspace: format!("/{id}"),
+            last_opened_at: None,
+            available: true,
+        };
+        let shown = [project("a"), project("b")];
+        let read = vec![project("b"), project("new"), project("a")];
+        let ids: Vec<_> = keep_order(&shown, read)
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        assert_eq!(ids, ["new", "a", "b"]);
+    }
+
+    /// The window is the active one, as on a desktop: a click is handled while it is being updated.
+    #[gpui::test]
+    fn the_buttons_of_the_top_bar_work(cx: &mut gpui::TestAppContext) {
+        cx.update(prepare);
+        let mut desktop = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = desktop.insert(cx.new(|cx| Desktop::new(window, cx)));
+            Root::new(view.clone(), window, cx)
+        });
+        let desktop = desktop.unwrap();
+        cx.update(|window, _| window.activate_window());
+        desktop.update(cx, |desktop, cx| {
+            for project in ["one", "two"] {
+                desktop.history.visit(Place {
+                    project: project.into(),
+                    view: crate::history::View::Tasks,
+                });
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let left = cx.update(|window, _| navigation_left(window));
+        let mut click = |button: f32| {
+            let at = gpui::point(px(left + 14. + 30. * button), px(TOP_BAR_HEIGHT / 2.));
+            cx.simulate_click(at, gpui::Modifiers::default());
+            desktop.read_with(cx, |desktop, _| {
+                (
+                    desktop.sidebar_hidden,
+                    desktop.history.can_go_back(),
+                    desktop.history.can_go_forward(),
+                )
+            })
+        };
+        assert_eq!(click(0.), (true, true, false));
+        assert_eq!(click(1.), (true, false, true));
+        assert_eq!(click(2.), (true, true, false));
+        assert_eq!(click(0.), (false, true, false));
+    }
+}

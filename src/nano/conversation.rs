@@ -20,35 +20,37 @@ use std::{
 };
 
 mod projection;
+#[cfg(feature = "bridge")]
+pub(crate) use projection::outcome_text;
 #[cfg(test)]
 use projection::{DISPLAY_BYTES, ENTRIES};
 pub(crate) use projection::{Snapshot, display_text};
 
-pub(crate) struct Reader {
+/// Validated records of one journal, read incrementally without its writer lock.
+pub(crate) struct Records {
     path: PathBuf,
     expected_run: String,
     offset: u64,
     replay: Replay,
-    snapshot: Snapshot,
 }
 
-impl Reader {
+impl Records {
     pub(crate) fn new(path: PathBuf, run_id: String) -> Self {
         Self {
             path,
             expected_run: run_id,
             offset: 0,
             replay: Replay::default(),
-            snapshot: Snapshot::default(),
         }
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Option<Snapshot>> {
+    /// Pass on a bounded batch of complete new records. Returns whether there were any.
+    pub(crate) fn poll(&mut self, mut each: impl FnMut(&Record)) -> Result<bool> {
         let mut file = match private::read_only_file(&self.path) {
             Ok(file) => file,
             Err(error) if !self.path.exists() => {
                 let _ = error;
-                return Ok(None);
+                return Ok(false);
             }
             Err(error) => return Err(error),
         };
@@ -81,24 +83,44 @@ impl Reader {
                 "Conversation session mismatch"
             );
             self.replay.apply(&record)?;
-            self.snapshot.apply(&record);
+            each(&record);
             self.offset += line.len() as u64;
         }
 
-        Ok((self.offset != before).then(|| self.snapshot.clone()))
+        Ok(self.offset != before)
+    }
+}
+
+pub(crate) struct Reader {
+    records: Records,
+    snapshot: Snapshot,
+}
+
+impl Reader {
+    pub(crate) fn new(path: PathBuf, run_id: String) -> Self {
+        Self {
+            records: Records::new(path, run_id),
+            snapshot: Snapshot::default(),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<Option<Snapshot>> {
+        let snapshot = &mut self.snapshot;
+        let changed = self.records.poll(|record| snapshot.apply(record))?;
+        Ok(changed.then(|| self.snapshot.clone()))
     }
 
     fn poll_persisted(&mut self, database: &std::path::Path) -> Result<Option<Snapshot>> {
         let snapshot = self.poll()?;
         if snapshot.is_none() && !self.snapshot.ended {
-            let status = crate::project::run_status_at(database, &self.expected_run)?;
+            let status = crate::project::run_status_at(database, &self.records.expected_run)?;
             ensure!(
                 matches!(
                     status.as_deref(),
                     Some("running" | "checking" | "reviewing")
                 ),
                 "Run {} has no complete terminal session record (status: {})",
-                self.expected_run,
+                self.records.expected_run,
                 status.as_deref().unwrap_or("missing")
             );
         }
@@ -193,7 +215,7 @@ impl View {
                     Ok(None) => (),
                     Err(error) => {
                         let mut snapshot = reader.snapshot.clone();
-                        snapshot.run_id = reader.expected_run.clone();
+                        snapshot.run_id = reader.records.expected_run.clone();
                         snapshot.ended = true;
                         snapshot.status = format!("Conversation unavailable: {error}");
                         sender.send_replace(Some(snapshot));
@@ -431,7 +453,7 @@ mod tests {
             if with_history {
                 // A complete Ended record remains authoritative, even with a partial tail.
                 let file = private::file(&path, false).unwrap();
-                file.set_len(reader.offset).unwrap();
+                file.set_len(reader.records.offset).unwrap();
                 drop(file);
                 journal
                     .append(

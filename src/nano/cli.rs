@@ -326,7 +326,7 @@ async fn launch(
             NativeTools::new(binding.clone(), coding, instructions::Limits::default())?;
         #[cfg(feature = "nano-mcp")]
         {
-            native.mcp_config = mcp_config;
+            native.mcp_config = super::mcp::config::sources(mcp_config, Some(binding.data_dir()));
         }
         native.working_set_enabled = working_set;
         native.native_context_enabled = native_context;

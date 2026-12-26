@@ -97,7 +97,7 @@ ferrus init [--agents-path <path>]  # scaffold project files and register machin
 ferrus serve [--role supervisor|executor] [--agent-name <name>] [--agent-index <n>]  # start the role-scoped MCP server on stdio
 ferrus register --supervisor <agent> --executor <agent>  # configure roles; Nano uses native operations
 ferrus doctor  # check project metadata, runtime state, artifacts, and graph health
-ferrus projects list  # list projects registered on this machine
+ferrus projects list [--json]  # list projects registered on this machine
 ferrus recover [--dry-run] [--worktrees]  # recover interrupted runs and leases; optionally preview or clean orphaned worktrees
 ferrus tasks list  # list SQLite task runtime rows
 ferrus runs list [--limit N]  # list recent agent run attempts

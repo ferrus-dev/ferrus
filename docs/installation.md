@@ -57,7 +57,8 @@ The minimum supported Rust version is the `rust-version` in [Cargo.toml](../Carg
 |---|---|---|
 | `update-check` | yes | Update notifications in HQ, with their HTTP and TLS client |
 | `nano-openai` | no | Nano and the `ferrus-nano` binary |
-| `nano-mcp` | no | External stdio MCP tools for Nano |
+| `nano-mcp` | no | External MCP tools for Nano, over stdio and HTTP |
+| `bridge` | no | `ferrus bridge`, which the [desktop application](desktop.md) needs, with Nano and its MCP tools |
 
 ```sh
 # Both binaries, as in the release archives

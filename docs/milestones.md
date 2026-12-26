@@ -25,6 +25,7 @@ Last reviewed against the repository: 2026-09-07.
 | Spec closure and project memory | Local baseline implemented | Outcome archival, curated memory indexing, revision-pinned queries, and evidence-backed repository links exist. Raw runtime bodies are excluded from default ingestion. |
 | Repository graph and indexed context | Local baseline implemented | Optional SQLite sidecar, incremental extraction, bounded CLI/MCP retrieval, task overlays, and frozen review views. Rust/Cargo and generic file structure are supported. |
 | Distributed context data plane | Prototype implemented | Opt-in contracts and local prototype adapters for authorized jobs, encrypted storage, publication, queries, and maintenance. No deployed remote service is implied. |
+| Desktop application | First version implemented | A GPUI window over `ferrus bridge`: projects, direct Nano chats, a queue with Nano implementation and review, the changes of each task, MCP servers, and skills. Planning and specs, external agents, sign-in, and signed releases remain future work. |
 | Ferrus nano-agent | Executor, Supervisor profiles, HQ and standalone conversations implemented | #73-#90 deliver native tools/context, managed lifecycle/recovery, evaluation tooling, interactive hosts, review, and consultation. Comparative live validation remains pending. |
 
 ## Milestone 1: Windows Support
