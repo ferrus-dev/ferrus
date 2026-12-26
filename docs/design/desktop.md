@@ -27,9 +27,9 @@ in [Desktop application](../desktop.md).
 - An answer too large for one line becomes an error answer, so nothing waits for it forever.
 - The patch of a task is for reading, not for applying: the bridge leaves out the contents of binary
   files and ends the patch at a whole line within `PATCH_BYTES`.
-- A proposed specification or Outcome is an entry of its conversation. A decision names the draft it is
-  for, so one that arrives late cannot save another draft.
-- Conversations have two slots: one for work, one for writing and archiving specifications. A new
+- A proposed specification, Outcome, or task is an entry of its conversation. A decision names the draft
+  it is for, so one that arrives late cannot save another draft.
+- Conversations have two slots: one for work, one for specifications and the tasks of milestones. A new
   conversation ends the live one in its slot, and the window tells the user before it does.
 - When stdin closes, the bridge stops the agents it started and exits. An orphaned bridge must not
   keep working.
@@ -46,6 +46,15 @@ in [Desktop application](../desktop.md).
 - An archive conversation is for the specification it was started from, whatever is selected. The rules
   of the archive are `archive_blocker` in the project registry: the page shows the reason, and the
   operation itself checks again.
+- Milestones are started through the run plan of HQ, `build_run_plan`: the bridge refuses one that is not
+  ready or has an unfinished task. The session is bound to the chosen milestones, so a task that Nano
+  proposes without its origin goes back to it and never reaches the user as one that can be approved.
+- The queue starts only in a Git repository. Without worktrees Nano would edit the workspace, and no
+  submission could be reviewed.
+- `git init` runs only after the user agrees, and never inside a repository. The window asks before it
+  adds a folder; in an open project the bridge does it. Whether there is a repository is asked of Git,
+  never of a model.
+- A conversation that waits for the user takes no review slot, so the queue goes on beside it.
 - A specification is read only by a path that the bridge listed. It counts as archived when an archive
   record exists and its file is gone or has no open milestone, and is then read from the archive.
 - Secrets do not leave the bridge: environment values of MCP servers are read back empty, and an empty

@@ -3,7 +3,7 @@
 use crate::{
     assets::LOGO,
     history::{History, Place},
-    locate::{Ferrus, is_set_up},
+    locate::Ferrus,
     project::{self, ProjectEvent},
     theme::{self, Colors, SIDEBAR_WIDTH, TOP_BAR_HEIGHT},
     ui,
@@ -12,8 +12,8 @@ use crate::{
 use ferrus::bridge::{ConversationKind, Project};
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FontWeight, KeyBinding,
-    Menu, MenuItem, PathPromptOptions, PromptLevel, SharedString, Stateful, Subscription, Window,
-    WindowBounds, WindowOptions, actions, div, img, prelude::*, px, size,
+    Menu, MenuItem, PromptLevel, SharedString, Stateful, Subscription, Window, WindowBounds,
+    WindowOptions, actions, div, img, prelude::*, px, size,
 };
 use gpui_component::{
     Disableable, Icon, Root, Sizable, TitleBar,
@@ -21,7 +21,11 @@ use gpui_component::{
     scroll::ScrollableElement,
 };
 use gpui_kit_assets::IconName;
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
+
+mod add;
+
+use add::Addition;
 
 actions!(
     ferrus_desktop,
@@ -164,14 +168,17 @@ impl Desktop {
     }
 
     /// Read the registry again, after setting `add` up when it is given, and open that project.
-    pub fn reload(&mut self, add: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, add: Option<Addition>, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = true;
         let known = self.ferrus.clone();
         let added = add.clone();
         let work = cx.background_spawn(async move {
             let ferrus = known.map_or_else(Ferrus::locate, Ok)?;
-            if let Some(directory) = &added {
-                ferrus.initialize(directory)?;
+            if let Some(add) = &added {
+                if add.create_repository {
+                    ferrus.create_repository(&add.directory)?;
+                }
+                ferrus.initialize(&add.directory)?;
             }
             let projects = ferrus.projects()?;
             anyhow::Ok((ferrus, projects))
@@ -191,8 +198,8 @@ impl Desktop {
                     }
                     Err(error) => this.problem = Some(format!("{error:#}").into()),
                 }
-                if let Some(directory) = add
-                    && let Some(project) = this.find(&directory)
+                if let Some(add) = add
+                    && let Some(project) = this.find(&add.directory)
                 {
                     this.open(project, window, cx);
                 }
@@ -265,47 +272,6 @@ impl Desktop {
 
     fn workspace(&self) -> Option<&Entity<Workspace>> {
         self.opened.get(self.current.as_ref()?)
-    }
-
-    fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(directory) = paths.into_iter().next() else {
-                return;
-            };
-            if !is_set_up(&directory) {
-                let answer = this.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Info,
-                        "Set up Ferrus in this folder?",
-                        Some(&format!(
-                            "{}\n\nThis adds ferrus.toml, .agents/skills, docs/specs, and .ferrus, which git ignores.",
-                            directory.display()
-                        )),
-                        &["Set up", "Cancel"],
-                        cx,
-                    )
-                });
-                let Ok(answer) = answer else {
-                    return;
-                };
-                if answer.await != Ok(0) {
-                    return;
-                }
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.reload(Some(directory), window, cx);
-            });
-        })
-        .detach();
     }
 
     /// Closing the window ends every bridge, and with it the agents that are working.
@@ -562,11 +528,13 @@ impl Desktop {
                 ConversationKind::Work => "New chat".into(),
                 ConversationKind::Spec => "New specification".into(),
                 ConversationKind::Archive => "Archiving".into(),
+                ConversationKind::Tasks => "New tasks".into(),
             });
             let icon = match chat.kind {
                 ConversationKind::Work => None,
                 ConversationKind::Spec => Some(IconName::ScrollText),
                 ConversationKind::Archive => Some(IconName::Archive),
+                ConversationKind::Tasks => Some(IconName::ListTodo),
             };
             entry(("chat", index), active, cx)
                 .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(colors.dim)))

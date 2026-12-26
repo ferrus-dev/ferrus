@@ -736,6 +736,11 @@ fn occupied_executor_slots_from_handles<'a>(
     live_db_task_ids.len() + unscoped_live_handles
 }
 
+/// A native conversation without a task can wait for the user for hours, so reviews do not wait for it.
+fn takes_supervisor_slot(name: &str, native: bool, task_id: Option<&str>) -> bool {
+    name.starts_with(ROLE_SUPERVISOR) && (!native || task_id.is_some())
+}
+
 fn task_id_from_scoped_agent_name(name: &str) -> Option<&str> {
     let mut parts = name.splitn(3, ':');
     let role = parts.next()?;

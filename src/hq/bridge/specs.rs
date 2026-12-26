@@ -3,7 +3,7 @@
 use super::project::title;
 use crate::{
     config::Config,
-    project::{self as runtime, SpecArchive},
+    project::{self as runtime, SpecArchive, TaskRecord},
     specs::{self, MilestoneReadiness, SpecDocument},
 };
 use anyhow::{Context, Result};
@@ -63,18 +63,23 @@ pub(super) async fn read(path: &str) -> Result<SpecDetails> {
         .find(|source| source.path == path)
         .with_context(|| format!("{path} is not a specification of this project"))?;
     let document = source.load().await?;
+    let tasks = runtime::list_tasks_for_spec(&source.path).await?;
     let archive_blocker = match document.archived_at {
         Some(_) => None,
-        None => {
-            let tasks = runtime::list_tasks_for_spec(&source.path).await?;
-            runtime::archive_blocker(&document.spec, &tasks)
-        }
+        None => runtime::archive_blocker(&document.spec, &tasks),
     };
     Ok(SpecDetails {
         archive_blocker,
         title: heading(Some(&document.text), &source.path),
         path: source.path,
-        milestones: milestones(&document.spec),
+        milestones: milestones(&document.spec, &tasks)
+            .into_iter()
+            .map(|milestone| Milestone {
+                // Nothing starts from the archive.
+                ready: milestone.ready && document.archived_at.is_none(),
+                ..milestone
+            })
+            .collect(),
         archived_at: document.archived_at,
         text: document.text,
     })
@@ -122,10 +127,60 @@ pub(super) async fn archive_prompt(path: &str) -> Result<String> {
     ))
 }
 
-pub(super) fn milestones(spec: &SpecDocument) -> Vec<Milestone> {
+/// What Nano is told about the milestones to prepare tasks for, and their IDs in its order.
+pub(super) async fn tasks_prompt(
+    path: &str,
+    milestones: &[String],
+) -> Result<(String, Vec<String>)> {
+    anyhow::ensure!(!milestones.is_empty(), "Which milestones to start?");
+    let details = read(path).await?;
+    anyhow::ensure!(
+        details.archived_at.is_none(),
+        "{path} is in the archive, so its milestones cannot be started"
+    );
+    let mut plan = super::build_run_plan(path).await?;
+    for id in milestones {
+        if let Some(milestone) = plan.skipped.iter().find(|milestone| milestone.id == *id) {
+            anyhow::bail!("Cannot start {}: {}", milestone.title, milestone.reason);
+        }
+        anyhow::ensure!(
+            plan.eligible.iter().any(|milestone| milestone.id == *id),
+            "{path} has no milestone {id}"
+        );
+    }
+
+    plan.eligible
+        .retain(|milestone| milestones.contains(&milestone.id));
+    let count = plan.eligible.len();
+    let context = super::run_plan_prompt_context(&plan, count);
+    Ok((
+        super::agent_manager::supervisor_batch_task_prompt(&context, count),
+        plan.eligible
+            .into_iter()
+            .map(|milestone| milestone.id)
+            .collect(),
+    ))
+}
+
+/// `tasks` may include those of other specifications.
+pub(super) fn milestones(spec: &SpecDocument, tasks: &[TaskRecord]) -> Vec<Milestone> {
+    let working_on = |id: &str| {
+        tasks
+            .iter()
+            .find(|task| {
+                task.spec_path.as_deref() == Some(&*spec.path)
+                    && task.milestone_id.as_deref() == Some(id)
+                    && !task
+                        .status
+                        .parse::<runtime::TaskStatus>()
+                        .is_ok_and(runtime::TaskStatus::is_terminal)
+            })
+            .map(|task| task.id.clone())
+    };
     spec.milestone_plan()
         .into_iter()
         .map(|item| Milestone {
+            task: working_on(&item.milestone.id),
             id: item.milestone.id,
             title: item.milestone.title,
             completed: item.milestone.completed,

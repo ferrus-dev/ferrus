@@ -35,9 +35,13 @@ pub enum Command {
     StartConversation {
         #[serde(default)]
         kind: ConversationKind,
-        /// The specification an [`ConversationKind::Archive`] conversation is for.
+        /// The specification an [`ConversationKind::Archive`] or [`ConversationKind::Tasks`]
+        /// conversation is for.
         #[serde(default)]
         spec: Option<String>,
+        /// The IDs of the milestones a [`ConversationKind::Tasks`] conversation is for.
+        #[serde(default)]
+        milestones: Vec<String>,
         model: Option<String>,
     },
     /// Show a conversation, live or ended, from its beginning.
@@ -55,7 +59,7 @@ pub enum Command {
     CancelConversation {
         run_id: String,
     },
-    /// Save the draft that is on screen, which ends its conversation.
+    /// Save the draft that is on screen. The conversation ends with its last one.
     SaveDraft {
         run_id: String,
         /// The ID of its [`Entry::Draft`].
@@ -85,6 +89,8 @@ pub enum Command {
     },
     /// Turn the repository graph on in `ferrus.toml`.
     EnableGraph,
+    /// Run `git init` in the workspace, unless it is in a repository already.
+    InitGit,
     /// Dispatch queued work to Nano, or stop dispatching. Running agents finish either way.
     SetQueue {
         running: bool,
@@ -221,6 +227,8 @@ pub enum Level {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectState {
+    /// Whether the workspace is in a Git repository. Tasks need one for their worktrees.
+    pub git: bool,
     pub branch: Option<String>,
     pub queue_running: bool,
     /// Nano reviews the tree that the repository graph freezes, so the queue needs it.
@@ -231,6 +239,13 @@ pub struct ProjectState {
     pub runs: Vec<Run>,
     pub questions: Vec<Question>,
     pub conversations: Vec<Conversation>,
+}
+
+impl ProjectState {
+    /// Whether the project has what the queue needs.
+    pub fn can_run_tasks(&self) -> bool {
+        self.git && self.graph_enabled
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,7 +283,16 @@ pub struct Milestone {
     pub id: String,
     pub title: String,
     pub completed: bool,
+    /// Whether everything it depends on is done.
     pub ready: bool,
+    /// The task that works on it now.
+    pub task: Option<String>,
+}
+
+impl Milestone {
+    pub fn can_start(&self) -> bool {
+        self.ready && !self.completed && self.task.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -313,6 +337,8 @@ pub enum ConversationKind {
     Spec,
     /// Sum up a completed specification, and archive it with the summary the user approves.
     Archive,
+    /// Write one task for each chosen milestone, and queue those the user approves.
+    Tasks,
 }
 
 impl ConversationKind {
@@ -320,7 +346,7 @@ impl ConversationKind {
     pub fn slot(self) -> usize {
         match self {
             Self::Work => 0,
-            Self::Spec | Self::Archive => 1,
+            Self::Spec | Self::Archive | Self::Tasks => 1,
         }
     }
 }
@@ -408,10 +434,12 @@ pub enum Entry {
         failed: bool,
         text: String,
     },
-    /// What Nano proposes to save: a specification, or the Outcome to archive one with.
+    /// What Nano proposes to save: a specification, the Outcome to archive one with, or a task.
     Draft {
         id: String,
         text: String,
+        /// The milestone a task is for.
+        origin: Option<Origin>,
     },
     DraftResult {
         id: String,
@@ -422,6 +450,13 @@ pub enum Entry {
     },
 }
 
+/// The milestone a task completes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub spec_path: String,
+    pub milestone_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DraftOutcome {
@@ -429,6 +464,8 @@ pub enum DraftOutcome {
         /// The specification that was written or archived.
         path: String,
     },
+    /// The task is in the queue.
+    Queued { task_id: String },
     /// The user asked to change it.
     Declined,
     /// The conversation ended before a decision.

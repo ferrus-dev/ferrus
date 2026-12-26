@@ -3,6 +3,7 @@
 use crate::{
     chat::Chat,
     history::View,
+    milestones::StartMilestones,
     project::{Project, ProjectEvent},
     settings::Settings,
     spec::{ArchiveSpec, SpecView},
@@ -43,7 +44,7 @@ pub struct Workspace {
     chat: Entity<Chat>,
     settings: Entity<Settings>,
     task: Option<(SharedString, Entity<TaskView>, [Subscription; 2])>,
-    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 2])>,
+    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 3])>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,6 +76,12 @@ impl Workspace {
             }),
             cx.subscribe_in(&write, window, |this, _, OpenSpec(path), window, cx| {
                 this.open_spec(path.clone(), window, cx);
+            }),
+            cx.subscribe_in(&tasks, window, |this, _, start, window, cx| {
+                this.start_milestones(start, window, cx);
+            }),
+            cx.subscribe_in(&chat, window, |this, _, OpenTask(id), window, cx| {
+                this.open_task(id.clone(), window, cx);
             }),
             cx.subscribe_in(&chat, window, |this, _, OpenSpec(path), window, cx| {
                 this.open_spec(path.clone(), window, cx);
@@ -140,7 +147,7 @@ impl Workspace {
                 // An empty chat may hold a message on its way, so it is not cleared again.
                 let chat = &self.project.read(cx).chat;
                 if chat.run_id.is_some() || chat.kind != kind {
-                    if kind == ConversationKind::Archive {
+                    if matches!(kind, ConversationKind::Archive | ConversationKind::Tasks) {
                         // It never started, and starts from its specification.
                         return self.open_specs(window, cx);
                     }
@@ -196,7 +203,6 @@ impl Workspace {
         self.write.read(cx).is_changed(cx)
     }
 
-    /// Two conversations about specifications cannot be live, so the user decides about the other.
     fn archive_spec(
         &mut self,
         path: String,
@@ -204,29 +210,54 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.project.read(cx).has_live(ConversationKind::Archive) {
-            return self.start_archive(path, &title, cx);
-        }
+        self.converse("End it and archive", window, cx, move |project, cx| {
+            project.archive(path, &title, cx);
+        });
+    }
 
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "End the other conversation?",
-            Some("Nano is in another conversation about a specification. A draft that is not saved stays there as text."),
-            &["End it and archive", "Cancel"],
-            cx,
-        );
+    fn start_milestones(
+        &mut self,
+        start: &StartMilestones,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let StartMilestones { path, milestones } = start.clone();
+        self.converse("End it and start", window, cx, move |project, cx| {
+            project.start_milestones(path, &milestones, cx);
+        });
+    }
+
+    /// Two conversations about specifications cannot be live, so the user decides about the other.
+    fn converse(
+        &mut self,
+        agree: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start: impl FnOnce(&mut Project, &mut Context<Project>) + 'static,
+    ) {
+        let ends = self.project.read(cx).has_live(ConversationKind::Spec);
+        let answer = ends.then(|| {
+            window.prompt(
+                PromptLevel::Warning,
+                "End the other conversation?",
+                Some("Nano is in another conversation about a specification. A draft that is not saved stays there as text."),
+                &[agree, "Cancel"],
+                cx,
+            )
+        });
+        let begin = move |this: &mut Self, cx: &mut Context<Self>| {
+            this.project.update(cx, start);
+            this.show(Page::Chat, cx);
+        };
+        let Some(answer) = answer else {
+            return begin(self, cx);
+        };
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| this.start_archive(path, &title, cx));
+                let _ = this.update(cx, begin);
             }
         })
         .detach();
-    }
-
-    fn start_archive(&mut self, path: String, title: &str, cx: &mut Context<Self>) {
-        self.project
-            .update(cx, |project, cx| project.archive(path, title, cx));
-        self.show(Page::Chat, cx);
     }
 
     fn open_spec(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,6 +283,9 @@ impl Workspace {
             cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                 let ArchiveSpec { path, title } = event;
                 this.archive_spec(path.clone(), title.clone(), window, cx);
+            }),
+            cx.subscribe_in(&view, window, |this, _, start, window, cx| {
+                this.start_milestones(start, window, cx);
             }),
         ];
         self.spec = Some((path.into(), view, subscriptions));
@@ -338,6 +372,10 @@ impl Workspace {
                     ConversationKind::Archive => {
                         crumbs.push(("specifications".into(), Some(Page::Specs)));
                         crumbs.push(("archive".into(), None));
+                    }
+                    ConversationKind::Tasks => {
+                        crumbs.push(("specifications".into(), Some(Page::Specs)));
+                        crumbs.push(("new tasks".into(), None));
                     }
                 },
             },

@@ -1,6 +1,7 @@
 //! The project screen: the queue, questions waiting for an answer, and every task.
 
 use crate::{
+    milestones::{self, StartMilestones},
     project::{Project, ask},
     specs::{OpenSpec, progress},
     theme::{COLUMN_WIDTH, Colors},
@@ -34,6 +35,7 @@ pub struct OpenTask(pub String);
 
 impl EventEmitter<OpenTask> for Tasks {}
 impl EventEmitter<OpenSpec> for Tasks {}
+impl EventEmitter<StartMilestones> for Tasks {}
 
 impl Tasks {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -123,13 +125,8 @@ impl Tasks {
     }
 
     fn queue(&self, state: &ProjectState, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.colors();
         let running = state.queue_running;
-        let waiting = state
-            .tasks
-            .iter()
-            .filter(|task| !matches!(task.status.as_str(), "complete" | "failed"))
-            .count();
+        let waiting = state.tasks.iter().filter(|task| is_open(task)).count();
         let text = match (running, waiting) {
             (true, 0) => "Running. New tasks start by themselves.".into(),
             (true, count) => format!("Running. {count} to finish."),
@@ -152,7 +149,7 @@ impl Tasks {
                         Switch::new("queue")
                             .checked(running)
                             .accessibility_label("Run the queue")
-                            .disabled(!state.graph_enabled && !running)
+                            .disabled(!state.can_run_tasks() && !running)
                             .on_change(cx.listener(|this, running: &bool, _, cx| {
                                 let command = Command::SetQueue {
                                     running: *running,
@@ -167,24 +164,7 @@ impl Tasks {
                 "Nano works on each task in its own worktree, runs the checks, and reviews the result before it reaches your files.",
                 cx,
             ))
-            .when(!state.graph_enabled, |card| {
-                card.child(
-                    ui::callout(colors.amber, cx)
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .child(div().flex_1().min_w_0().text_size(px(12.5)).child(
-                            "Nano reviews the exact files a task submitted, and the repository graph keeps them. It is off in ferrus.toml.",
-                        ))
-                        .child(ui::small_button("graph", "Turn on").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.project.update(cx, |project, cx| {
-                                    project.order(Command::EnableGraph, cx);
-                                });
-                            },
-                        ))),
-                )
-            })
+            .children(milestones::setup(state, &self.project, cx))
             .into_any_element()
     }
 
@@ -265,6 +245,11 @@ impl Tasks {
     }
 }
 
+/// Whether there is still something to do in this task.
+pub fn is_open(task: &Task) -> bool {
+    !matches!(task.status.as_str(), "complete" | "failed" | "reset")
+}
+
 fn row(task: &Task, cx: &App) -> Vec<AnyElement> {
     let colors = cx.colors();
     let mut attempts = Vec::new();
@@ -301,7 +286,7 @@ fn row(task: &Task, cx: &App) -> Vec<AnyElement> {
 }
 
 /// The specification the project works on now.
-fn milestones(spec: &Spec, cx: &mut Context<Tasks>) -> AnyElement {
+fn current_spec(spec: &Spec, state: &ProjectState, cx: &mut Context<Tasks>) -> AnyElement {
     let done = spec.milestones.iter().filter(|m| m.completed).count();
     let path = spec.path.clone();
     ui::card(cx)
@@ -322,15 +307,7 @@ fn milestones(spec: &Spec, cx: &mut Context<Tasks>) -> AnyElement {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(path.clone())))),
                 ),
         )
-        .children(spec.milestones.iter().map(|milestone| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(px(13.))
-                .child(ui::milestone_state(milestone, cx))
-                .child(div().flex_1().min_w_0().child(milestone.title.clone()))
-        }))
+        .children(milestones::rows(&spec.path, &spec.milestones, state, cx))
         .into_any_element()
 }
 
@@ -349,7 +326,12 @@ impl Render for Tasks {
                 .children(self.questions(&state, cx))
                 .child(self.queue(&state, cx))
                 .child(self.new_task(cx))
-                .children(state.spec.as_ref().map(|spec| milestones(spec, cx)))
+                .children(
+                    state
+                        .spec
+                        .as_ref()
+                        .map(|spec| current_spec(spec, &state, cx)),
+                )
                 .child(ui::caption("Tasks", cx).pt_2())
                 .child(self.list(&state, cx)),
         };

@@ -138,6 +138,7 @@ impl Fixture {
                         .unwrap()
                         .selected_spec,
                     named: false,
+                    milestones: None,
                 },
                 goal: 1,
                 saved: 0,
@@ -342,6 +343,7 @@ async fn a_piped_session_saves_only_the_draft_whose_call_was_approved() {
         prompt: Some("Write it".into()),
         task_count: 1,
         spec: None,
+        milestones: Vec::new(),
     };
     let end = serve(
         definition,
@@ -505,6 +507,7 @@ async fn engine_journals_intent_before_approval_and_stops_after_confirmed_author
                 mode: DefinitionMode::Task,
                 archive_path: None,
                 named: false,
+                milestones: None,
             },
             approver: Approver::Terminal(sender),
         },
@@ -622,6 +625,7 @@ async fn specification_and_approved_archive_use_existing_selection_and_provenanc
         mode: DefinitionMode::Archive,
         archive_path: Some(path.clone()),
         named: false,
+        milestones: None,
     };
     let archive = SupervisorTools {
         operation_schema: definition_schema(DefinitionMode::Archive).unwrap(),
@@ -956,3 +960,6 @@ async fn supervisor_failure_keeps_private_diagnostics_beside_the_journal() {
     assert!(text.len() <= 8192);
     super::super::private::read_only_file(&path).unwrap();
 }
+
+#[path = "tests/milestones.rs"]
+mod milestones_tests;

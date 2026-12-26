@@ -11,6 +11,7 @@ mod history;
 mod icon;
 mod link;
 mod locate;
+mod milestones;
 mod project;
 mod settings;
 mod spec;

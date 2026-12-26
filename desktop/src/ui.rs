@@ -1,7 +1,7 @@
 //! Small elements that several screens share.
 
 use crate::theme::Colors;
-use ferrus::bridge::{Level, Milestone};
+use ferrus::bridge::Level;
 use gpui::{
     Animation, AnimationExt, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
@@ -125,15 +125,6 @@ pub fn status_color(status: &str, cx: &App) -> Hsla {
         "awaiting_human" | "consultation" | "paused" => colors.amber,
         "pending" => colors.dim,
         _ => colors.accent,
-    }
-}
-
-pub fn milestone_state(milestone: &Milestone, cx: &App) -> Div {
-    let colors = cx.colors();
-    match (milestone.completed, milestone.ready) {
-        (true, _) => badge("done", colors.green, cx),
-        (false, true) => badge("ready", colors.accent, cx),
-        (false, false) => badge("waiting", colors.dim, cx),
     }
 }
 

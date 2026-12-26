@@ -1,6 +1,6 @@
 //! The conversation on screen, built from transcript updates.
 
-use ferrus::bridge::{Activity, ConversationKind, DraftOutcome, Entry, TranscriptUpdate};
+use ferrus::bridge::{Activity, ConversationKind, DraftOutcome, Entry, Origin, TranscriptUpdate};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -27,6 +27,8 @@ pub struct Tool {
 pub struct Draft {
     pub id: String,
     pub text: String,
+    /// The milestone a task is for.
+    pub origin: Option<Origin>,
     pub outcome: Option<DraftOutcome>,
 }
 
@@ -46,8 +48,10 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Conversation {
     pub kind: ConversationKind,
-    /// The specification it is to archive.
+    /// The specification it is to archive or to prepare tasks for.
     pub spec: Option<String>,
+    /// The IDs of the milestones to prepare tasks for.
+    pub milestones: Vec<String>,
     pub run_id: Option<String>,
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,
@@ -123,9 +127,10 @@ impl Conversation {
                         first = first.min(index);
                     }
                 }
-                Entry::Draft { id, text } => self.items.push(Item::Draft(Draft {
+                Entry::Draft { id, text, origin } => self.items.push(Item::Draft(Draft {
                     id,
                     text,
+                    origin,
                     outcome: None,
                 })),
                 Entry::DraftResult { id, outcome } => {
@@ -203,6 +208,24 @@ impl Conversation {
             }) => Some(path.as_str()),
             _ => None,
         })
+    }
+
+    /// The tasks that were queued here, and the specification they are for.
+    pub fn queued(&self) -> (Vec<&str>, Option<&str>) {
+        let mut tasks = Vec::new();
+        let mut spec = None;
+        for item in &self.items {
+            if let Item::Draft(Draft {
+                outcome: Some(DraftOutcome::Queued { task_id }),
+                origin,
+                ..
+            }) = item
+            {
+                tasks.push(task_id.as_str());
+                spec = origin.as_ref().map(|origin| origin.spec_path.as_str());
+            }
+        }
+        (tasks, spec)
     }
 
     pub fn preview(&mut self, run_id: &str, turn: u64, text: String) {
@@ -318,6 +341,7 @@ mod tests {
     #[test]
     fn a_draft_waits_for_one_decision_and_keeps_its_outcome() {
         let draft = |id: &str| Entry::Draft {
+            origin: None,
             id: id.into(),
             text: format!("# {id}"),
         };
@@ -349,6 +373,40 @@ mod tests {
         chat.apply(update(vec![result("2", saved)], ended));
         assert_eq!(chat.saved_spec(), Some("docs/specs/two.md"));
         assert_eq!(chat.undecided(), None);
+    }
+
+    #[test]
+    fn queued_tasks_are_known_with_their_specification() {
+        let draft = |id: &str| Entry::Draft {
+            origin: Some(Origin {
+                spec_path: "docs/specs/a.md".into(),
+                milestone_id: format!("m{id}"),
+            }),
+            id: id.into(),
+            text: "Do it".into(),
+        };
+        let result = |id: &str, outcome| Entry::DraftResult {
+            id: id.into(),
+            outcome,
+        };
+        let queued = |task: &str| DraftOutcome::Queued {
+            task_id: task.into(),
+        };
+        let mut chat = Conversation::default();
+        chat.open("run".into());
+        assert_eq!(chat.queued(), (Vec::new(), None));
+        let entries = vec![
+            draft("1"),
+            result("1", DraftOutcome::Declined),
+            draft("2"),
+            result("2", queued("t-001")),
+            draft("3"),
+            result("3", queued("t-002")),
+        ];
+        chat.apply(update(entries, Activity::Working));
+        let expected = (vec!["t-001", "t-002"], Some("docs/specs/a.md"));
+        assert_eq!(chat.queued(), expected);
+        assert_eq!(chat.saved_spec(), None);
     }
 
     #[test]

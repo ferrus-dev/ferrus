@@ -41,12 +41,14 @@ IDs. Outcome content is accepted only by the archive profile through the existin
 workflow. Shell commands, arbitrary file writes, and external MCP peers are not exposed in
 these Supervisor profiles, so they cannot bypass confirmation.
 
-The [desktop application](../desktop.md) runs the `spec` and `archive` profiles without a terminal,
-through `ferrus nano supervisor --mode MODE --stdio` and the
-[JSONL protocol](ferrus-nano-launch.md). With `--spec PATH` an archive session is for that specification
-instead of the selected one, and the selection stays as it is. The proposed call in the journal is
-the draft, and only a `decide` command that names this call approves or declines it. A decision for
-any other call is refused, and closing the pipe confirms nothing.
+The [desktop application](../desktop.md) runs the `spec`, `archive`, and `task` profiles without a
+terminal, through `ferrus nano supervisor --mode MODE --stdio` and the [JSONL
+protocol](ferrus-nano-launch.md). With `--spec PATH` an archive session is for that specification
+instead of the selected one, and the selection stays as it is. A task session with `--spec PATH`
+and one `--milestone ID` for each task refuses a task with any other origin, or without one. The
+proposed call in the journal is the draft, and only a `decide` command that names this call
+approves or declines it. A decision for any other call is refused, and closing the pipe confirms
+nothing.
 
 Confirmed operations are journaled before execution, share the canonical approval lock,
 and finish before shutdown returns. Task/spec/archive sessions return to HQ after saving

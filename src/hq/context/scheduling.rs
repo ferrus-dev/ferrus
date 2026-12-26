@@ -433,7 +433,14 @@ impl HqContext {
     pub(super) fn running_supervisor_count(&self) -> usize {
         self.headless
             .iter()
-            .filter(|(name, handle)| name.starts_with(ROLE_SUPERVISOR) && handle.is_alive())
+            .filter(|(name, handle)| {
+                handle.is_alive()
+                    && takes_supervisor_slot(
+                        name,
+                        handle.native_control.is_some(),
+                        handle.task_id.as_deref(),
+                    )
+            })
             .count()
     }
 

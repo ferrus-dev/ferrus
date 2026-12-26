@@ -57,6 +57,22 @@ pub(crate) async fn run(
     spec_path: Option<String>,
     milestone_id: Option<String>,
 ) -> Result<String> {
+    let task = enqueue(description, spec_path, milestone_id).await?;
+    Ok(message(&task))
+}
+
+pub(crate) fn message(task: &project::TaskArtifact) -> String {
+    format!(
+        "Task {} enqueued. State: pending. Artifact: {}",
+        task.id, task.path
+    )
+}
+
+pub(crate) async fn enqueue(
+    description: String,
+    spec_path: Option<String>,
+    milestone_id: Option<String>,
+) -> Result<project::TaskArtifact> {
     if description.trim().is_empty() {
         anyhow::bail!("Cannot enqueue task: description is empty.");
     }
@@ -100,10 +116,7 @@ pub(crate) async fn run(
     .await;
 
     info!(task_id = artifact.id, "Task enqueued, DB task -> pending");
-    Ok(format!(
-        "Task {} enqueued. State: pending. Artifact: {}",
-        artifact.id, artifact.path
-    ))
+    Ok(artifact)
 }
 
 fn normalize_optional(value: Option<String>) -> Option<String> {

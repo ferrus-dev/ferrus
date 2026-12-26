@@ -134,7 +134,7 @@ fn tour() {
             "add" => cx
                 .update_window(window, |_, window, cx| {
                     desktop.update(cx, |desktop, cx| {
-                        desktop.reload(Some(rest.into()), window, cx);
+                        desktop.add(rest.into(), window, cx);
                     });
                 })
                 .unwrap(),

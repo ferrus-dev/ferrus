@@ -4,10 +4,13 @@ use crate::{
     conversation::{Change, Draft, Item, Tool},
     project::{Project, ProjectEvent},
     specs::OpenSpec,
+    tasks::{OpenTask, is_open},
     theme::{COLUMN_WIDTH, Colors},
     ui,
 };
-use ferrus::bridge::{Activity, Command, ConversationKind, DraftOutcome, MESSAGE_BYTES};
+use ferrus::bridge::{
+    Activity, Command, ConversationKind, DraftOutcome, MESSAGE_BYTES, ProjectState,
+};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FollowMode, FontWeight, Hsla, ListAlignment,
     ListState, SharedString, Subscription, Window, div, img, list, prelude::*, px,
@@ -36,6 +39,7 @@ pub struct Chat {
 }
 
 impl EventEmitter<OpenSpec> for Chat {}
+impl EventEmitter<OpenTask> for Chat {}
 
 /// What follows the entries of the journal.
 enum Extra {
@@ -89,7 +93,10 @@ impl Chat {
             ConversationKind::Archive if project.chat.undecided().is_some() => {
                 "What should change in the Outcome"
             }
-            ConversationKind::Archive => "Say more, or answer Nano",
+            ConversationKind::Tasks if project.chat.undecided().is_some() => {
+                "What should change in the task"
+            }
+            ConversationKind::Archive | ConversationKind::Tasks => "Say more, or answer Nano",
         };
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(placeholder, window, cx);
@@ -296,10 +303,12 @@ impl Chat {
         let chat = &self.project.read(cx).chat;
         let undecided = chat.undecided().is_some_and(|other| other.id == draft.id);
         let saving = chat.live && chat.saving.as_ref() == Some(&draft.id);
-        let archive = chat.kind == ConversationKind::Archive;
+        let kind = chat.kind;
+        let archive = kind == ConversationKind::Archive;
         let (state, color) = match &draft.outcome {
             Some(DraftOutcome::Saved { .. }) if archive => ("archived", colors.green),
             Some(DraftOutcome::Saved { .. }) => ("saved", colors.green),
+            Some(DraftOutcome::Queued { .. }) => ("queued", colors.green),
             Some(DraftOutcome::Declined | DraftOutcome::Undecided) => ("not saved", colors.dim),
             Some(DraftOutcome::Failed { .. }) => ("not accepted", colors.danger),
             None if undecided => ("your decision", colors.amber),
@@ -316,7 +325,11 @@ impl Chat {
             .text
             .lines()
             .find_map(|line| line.trim().strip_prefix("# "))
-            .unwrap_or(if archive { "Outcome" } else { "Specification" })
+            .unwrap_or(match kind {
+                ConversationKind::Archive => "Outcome",
+                ConversationKind::Tasks => "Task",
+                ConversationKind::Work | ConversationKind::Spec => "Specification",
+            })
             .to_owned();
         let head = div()
             .id(("draft", index))
@@ -337,7 +350,20 @@ impl Chat {
                 })
                 .xsmall(),
             )
-            .child(Icon::new(IconName::ScrollText).xsmall())
+            .child(
+                Icon::new(if kind == ConversationKind::Tasks {
+                    IconName::ListTodo
+                } else {
+                    IconName::ScrollText
+                })
+                .xsmall(),
+            )
+            .children(
+                draft
+                    .origin
+                    .as_ref()
+                    .map(|origin| ui::badge(origin.milestone_id.clone(), colors.dim, cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -355,64 +381,9 @@ impl Chat {
                 .border_t_1()
                 .border_color(colors.border_soft)
                 .line_height(px(23.))
-                .child(text_view(id, draft.text))
+                .child(text_view(id, draft.text.clone()))
         });
-        let foot = |content: gpui::Div| {
-            content
-                .flex()
-                .items_center()
-                .gap_3()
-                .px(px(14.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(colors.border_soft)
-        };
-        let foot =
-            match draft.outcome {
-                Some(DraftOutcome::Saved { path }) => Some(foot(
-                    div()
-                        .child(
-                            ui::mono(path.clone(), cx)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(colors.dim),
-                        )
-                        .child(ui::small_button(("open-draft", index), "Open").on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(path.clone()))),
-                        )),
-                )),
-                Some(DraftOutcome::Failed { text }) => {
-                    Some(foot(div().child(ui::hint(text, cx).flex_1().min_w_0())))
-                }
-                _ if undecided => Some(foot(
-                    div()
-                        .child(
-                            ui::hint(
-                                if archive {
-                                    "Archive the specification with this text, or write below what to change."
-                                } else {
-                                    "Save it, or write below what to change."
-                                },
-                                cx,
-                            )
-                            .flex_1()
-                            .min_w_0(),
-                        )
-                        .child(
-                            ui::main_button(
-                                ("save-draft", index),
-                                if archive {
-                                    "Archive specification"
-                                } else {
-                                    "Save specification"
-                                },
-                            )
-                                .on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
-                        ),
-                )),
-                _ => None,
-            };
+        let foot = self.draft_foot(index, &draft, undecided, cx);
         div().pl(px(39.)).child(
             div()
                 .rounded(px(10.))
@@ -430,9 +401,80 @@ impl Chat {
         )
     }
 
-    fn save_draft(&mut self, cx: &mut Context<Self>) {
-        self.project
-            .update(cx, |project, cx| project.save_draft(cx));
+    /// What became of the draft, or the buttons to decide.
+    fn draft_foot(
+        &self,
+        index: usize,
+        draft: &Draft,
+        undecided: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let content = match &draft.outcome {
+            Some(DraftOutcome::Saved { path }) => {
+                let open = path.clone();
+                saved_as(path, cx).child(
+                    ui::small_button(("open-draft", index), "Open")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(open.clone())))),
+                )
+            }
+            Some(DraftOutcome::Queued { task_id }) => {
+                let open = task_id.clone();
+                saved_as(task_id, cx).child(
+                    ui::small_button(("open-draft", index), "Open")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(open.clone())))),
+                )
+            }
+            Some(DraftOutcome::Failed { text }) => {
+                div().child(ui::hint(text.clone(), cx).flex_1().min_w_0())
+            }
+            _ if undecided => self.decision(index, cx),
+            _ => return None,
+        };
+        Some(
+            content
+                .flex()
+                .items_center()
+                .gap_3()
+                .px(px(14.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(cx.colors().border_soft),
+        )
+    }
+
+    fn decision(&self, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let project = self.project.read(cx);
+        let state = project.state.as_ref();
+        let stopped = state.filter(|state| !state.queue_running && state.can_run_tasks());
+        let (hint, save) = match project.chat.kind {
+            ConversationKind::Archive => (
+                "Archive the specification with this text, or write below what to change.".into(),
+                "Archive specification",
+            ),
+            ConversationKind::Tasks => (queue_hint(state), "Add to the queue"),
+            ConversationKind::Work | ConversationKind::Spec => (
+                "Save it, or write below what to change.".into(),
+                "Save specification",
+            ),
+        };
+        let starts = project.chat.kind == ConversationKind::Tasks && stopped.is_some();
+        let save_as = |id: &'static str, start: bool| {
+            let button = if start {
+                ui::main_button((id, index), "Add and start")
+            } else if starts {
+                ui::small_button((id, index), save)
+            } else {
+                ui::main_button((id, index), save)
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.project
+                    .update(cx, |project, cx| project.save_draft(start, cx));
+            }))
+        };
+        div()
+            .child(ui::hint(hint, cx).flex_1().min_w_0())
+            .child(save_as("save-draft", false))
+            .when(starts, |foot| foot.child(save_as("start-draft", true)))
     }
 
     fn welcome(&self, cx: &App) -> AnyElement {
@@ -453,6 +495,10 @@ impl Chat {
             ConversationKind::Archive => (
                 "Archiving a specification",
                 "Nano reads what its tasks delivered and sums it up. Nothing is archived until you approve the text.".into(),
+            ),
+            ConversationKind::Tasks => (
+                "Starting milestones",
+                "Nano writes a task for each milestone. Nothing is queued until you approve it.".into(),
             ),
         };
         div()
@@ -495,7 +541,7 @@ impl Chat {
         } else if replaces {
             let text = match kind {
                 ConversationKind::Work => "The first message ends the current chat.",
-                ConversationKind::Spec | ConversationKind::Archive => {
+                ConversationKind::Spec | ConversationKind::Archive | ConversationKind::Tasks => {
                     "The first message ends the other conversation about a specification."
                 }
             };
@@ -578,8 +624,16 @@ impl Chat {
         let project = self.project.read(cx);
         let kind = project.chat.kind;
         let archive = kind == ConversationKind::Archive;
-        let saved = project.chat.saved_spec().map(str::to_owned);
+        let (tasks, milestones_of) = project.chat.queued();
+        let saved = project
+            .chat
+            .saved_spec()
+            .or(milestones_of)
+            .map(str::to_owned);
         let text = match (&saved, project.activity()) {
+            (Some(_), _) if !tasks.is_empty() => {
+                format!("Queued: {}. This is its history.", tasks.join(", "))
+            }
             (Some(_), _) if archive => "The specification is archived. This is its history.".into(),
             (Some(_), _) => "The specification is saved. This is its history.".into(),
             (None, Some(Activity::Ended { reason })) => {
@@ -590,8 +644,8 @@ impl Chat {
         let again = match kind {
             ConversationKind::Work => Some("New chat"),
             ConversationKind::Spec => Some("New specification"),
-            // Archiving starts from the page of a specification.
-            ConversationKind::Archive => None,
+            // These start from the page of a specification.
+            ConversationKind::Archive | ConversationKind::Tasks => None,
         };
         let spec = saved.or_else(|| project.chat.spec.clone());
         div()
@@ -650,6 +704,35 @@ impl Render for Chat {
                     .pt_2()
                     .child(self.footer(cx).w_full().max_w(px(COLUMN_WIDTH))),
             )
+    }
+}
+
+/// The name a draft was saved under.
+fn saved_as(name: &str, cx: &App) -> gpui::Div {
+    div().child(
+        ui::mono(name.to_owned(), cx)
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(cx.colors().dim),
+    )
+}
+
+/// What happens to a task once it is approved.
+fn queue_hint(state: Option<&ProjectState>) -> String {
+    let Some(state) = state else {
+        return String::new();
+    };
+    if !state.queue_running && !state.can_run_tasks() {
+        return "The queue cannot run yet: the Tasks page says what it needs.".into();
+    }
+
+    let decide = "Approve it, or write below what to change.";
+    match state.tasks.iter().filter(|task| is_open(task)).count() {
+        _ if state.queue_running => format!("{decide} The queue is on, so it starts by itself."),
+        0 => decide.into(),
+        1 => format!("{decide} Starting the queue also starts the task that waits there."),
+        count => format!("{decide} Starting the queue also starts the {count} tasks there."),
     }
 }
 

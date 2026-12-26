@@ -5,7 +5,8 @@
 //! a conversation or runs the queue.
 
 use super::*;
-use crate::config::HqAgentConfig;
+use crate::{agents::DefinitionMode, config::HqAgentConfig};
+use agent_manager::NativeDefinition;
 use ferrus::bridge::{
     self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
     Request,
@@ -122,9 +123,12 @@ impl Bridge {
     /// Answer now, or return `None` for work that answers from its own task.
     async fn dispatch(&mut self, id: u64, action: Action) -> Option<Result<Answer>> {
         let result = match action {
-            Action::StartConversation { kind, spec, model } => {
-                self.start_conversation(kind, spec, model).await
-            }
+            Action::StartConversation {
+                kind,
+                spec,
+                milestones,
+                model,
+            } => self.start_conversation(kind, spec, milestones, model).await,
             Action::OpenConversation { run_id } => self.open_conversation(run_id),
             Action::CloseConversation => {
                 self.shown = None;
@@ -159,6 +163,7 @@ impl Bridge {
                 .await
                 .map(|()| Answer::Done),
             Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
+            Action::InitGit => project::init_repository().await.map(|()| Answer::Done),
             Action::SetQueue { running, model } => self.set_queue(running, model).await,
             Action::ReadProvider => provider::read().map(|provider| Answer::Provider { provider }),
             Action::SaveProvider { provider, key } => {
@@ -255,37 +260,51 @@ impl Bridge {
         &mut self,
         kind: ConversationKind,
         spec: Option<String>,
+        milestones: Vec<String>,
         model: Option<String>,
     ) -> Result<Answer> {
-        // A specification that cannot be archived must not end the conversation in its place.
-        let archive = match (kind, spec) {
-            (ConversationKind::Archive, Some(path)) => {
-                let prompt = specs::archive_prompt(&path).await?;
-                Some((path, prompt))
+        // A specification that is not ready for it must not end the conversation in its place.
+        let definition = match (kind, spec) {
+            (ConversationKind::Work, _) => None,
+            (ConversationKind::Spec, _) => Some(NativeDefinition {
+                mode: DefinitionMode::Spec,
+                prompt: agent_manager::supervisor_spec_prompt().into(),
+                spec: None,
+                milestones: Vec::new(),
+            }),
+            (ConversationKind::Archive, Some(path)) => Some(NativeDefinition {
+                mode: DefinitionMode::Archive,
+                prompt: specs::archive_prompt(&path).await?,
+                spec: Some(path),
+                milestones: Vec::new(),
+            }),
+            (ConversationKind::Tasks, Some(path)) => {
+                let (prompt, milestones) = specs::tasks_prompt(&path, &milestones).await?;
+                Some(NativeDefinition {
+                    mode: DefinitionMode::Task,
+                    prompt,
+                    spec: Some(path),
+                    milestones,
+                })
             }
-            (ConversationKind::Archive, None) => anyhow::bail!("Which specification to archive?"),
-            _ => None,
+            (ConversationKind::Archive | ConversationKind::Tasks, None) => {
+                anyhow::bail!("Which specification is it for?")
+            }
         };
-        let name = match kind {
-            ConversationKind::Work => self.ctx.executor_agent_id()?,
-            ConversationKind::Spec | ConversationKind::Archive => self.ctx.supervisor_agent_id()?,
+        let name = match definition {
+            None => self.ctx.executor_agent_id()?,
+            Some(_) => self.ctx.supervisor_agent_id()?,
         };
         self.end_conversation(&name).await?;
         // A bridge that crashed leaves a run holding the workspace slot until recovery.
         crate::project::recover_runtime_state().await?;
         self.use_nano(model);
         self.ctx.reap_exited_headless().await;
-        if let Some((path, prompt)) = archive {
-            let mode = crate::agents::DefinitionMode::Archive;
-            return self
-                .start_definition(name, mode, &prompt, Some(&path))
-                .await;
-        }
-        if kind == ConversationKind::Spec {
-            prepare_spec_session_files().await?;
-            let mode = crate::agents::DefinitionMode::Spec;
-            let prompt = agent_manager::supervisor_spec_prompt();
-            return self.start_definition(name, mode, prompt, None).await;
+        if let Some(definition) = definition {
+            if definition.mode == DefinitionMode::Spec {
+                prepare_spec_session_files().await?;
+            }
+            return self.start_definition(name, &definition).await;
         }
 
         self.ctx.executor_interactive().await?;
@@ -298,13 +317,12 @@ impl Bridge {
         self.open_conversation(view.run_id.clone())
     }
 
-    /// The same session as `/spec` or `/archive-spec` in HQ, with its confirmation in the frontend.
+    /// The same session as `/spec`, `/archive-spec`, or `/run` in HQ, with its confirmations in the
+    /// frontend.
     async fn start_definition(
         &mut self,
         name: String,
-        mode: crate::agents::DefinitionMode,
-        prompt: &str,
-        spec: Option<&str>,
+        definition: &NativeDefinition,
     ) -> Result<Answer> {
         let agent = self
             .ctx
@@ -313,9 +331,7 @@ impl Bridge {
             .context("Supervisor agent is not configured")?;
         let handle = agent_manager::spawn_native_definition(
             agent.as_ref(),
-            mode,
-            prompt,
-            spec,
+            definition,
             &name,
             self.ctx.debug,
             crate::project::canonical_project_root().await?,
@@ -426,6 +442,11 @@ impl Bridge {
 
     async fn set_queue(&mut self, running: bool, model: Option<String>) -> Result<Answer> {
         if running && !self.queue_running {
+            // Without worktrees Nano would edit the workspace, and could not review the result.
+            anyhow::ensure!(
+                project::has_repository().await,
+                "Tasks need a Git repository. Create one in this project first."
+            );
             anyhow::ensure!(
                 project::graph_enabled().await?,
                 "Nano reviews need the repository graph. Turn it on first."

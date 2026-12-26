@@ -13,9 +13,12 @@ pub(crate) enum Command {
         prompt: Option<String>,
         #[arg(long, default_value_t = 1)]
         task_count: usize,
-        /// Archive this specification instead of the selected one
+        /// Archive this specification, or prepare tasks for it, instead of the selected one
         #[arg(long)]
         spec: Option<String>,
+        /// Prepare tasks only for this milestone ID of --spec (repeatable)
+        #[arg(long, requires = "spec")]
+        milestone: Vec<String>,
         /// Serve HQ over the versioned event stream instead of opening the terminal view
         #[arg(long)]
         stdio: bool,
@@ -89,6 +92,7 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             prompt,
             task_count,
             spec,
+            milestone,
             stdio,
             config,
             model,
@@ -102,6 +106,7 @@ pub(crate) async fn run(command: Command) -> Result<()> {
                     prompt,
                     task_count,
                     spec,
+                    milestones: milestone,
                 };
                 return if stdio {
                     let profile = Profile::Definition(definition);
@@ -112,7 +117,9 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             }
             #[cfg(not(feature = "nano-openai"))]
             {
-                let _ = (mode, prompt, task_count, spec, stdio, config, model);
+                let _ = (
+                    mode, prompt, task_count, spec, milestone, stdio, config, model,
+                );
                 unreachable!("feature validated above");
             }
         }

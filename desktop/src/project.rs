@@ -6,7 +6,7 @@ use crate::{
     locate::Ferrus,
 };
 use ferrus::bridge::{
-    Activity, Answer, Command, ConversationKind, Event, Level, ProjectState, Run,
+    Activity, Answer, Command, ConversationKind, Event, Level, Milestone, ProjectState, Run,
 };
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
@@ -189,6 +189,24 @@ impl Project {
         );
     }
 
+    /// Have Nano write a task for each of these milestones, for the user to approve.
+    pub fn start_milestones(
+        &mut self,
+        path: String,
+        milestones: &[Milestone],
+        cx: &mut Context<Self>,
+    ) {
+        self.new_conversation(ConversationKind::Tasks, cx);
+        self.chat.spec = Some(path);
+        self.chat.milestones = milestones.iter().map(|item| item.id.clone()).collect();
+        let titles: Vec<_> = milestones
+            .iter()
+            .map(|milestone| format!("\"{}\"", milestone.title))
+            .collect();
+        let tasks = if titles.len() == 1 { "a task" } else { "tasks" };
+        self.say(format!("Prepare {tasks} for {}.", titles.join(", ")), cx);
+    }
+
     /// Send a message, starting a conversation for it when none is open.
     pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
         let id = message_id();
@@ -202,6 +220,7 @@ impl Project {
         let run_id = self.chat.run_id.clone();
         let kind = self.chat.kind;
         let spec = self.chat.spec.clone();
+        let milestones = self.chat.milestones.clone();
         cx.spawn(async move |this, cx| {
             let sent = async {
                 let run_id = match run_id {
@@ -210,6 +229,7 @@ impl Project {
                         let command = Command::StartConversation {
                             kind,
                             spec,
+                            milestones,
                             model: None,
                         };
                         let answer = this
@@ -255,21 +275,36 @@ impl Project {
         .detach();
     }
 
-    /// Save the draft on screen.
-    pub fn save_draft(&mut self, cx: &mut Context<Self>) {
+    /// Save the draft on screen, once the queue runs when a task is to start at once.
+    pub fn save_draft(&mut self, start: bool, cx: &mut Context<Self>) {
         let (Some(run_id), Some(draft)) = (&self.chat.run_id, self.chat.undecided()) else {
             return;
         };
         let draft_id = draft.id.clone();
-        let answer = self.request(Command::SaveDraft {
+        let save = Command::SaveDraft {
             run_id: run_id.clone(),
             draft_id: draft_id.clone(),
+        };
+        let queue = start.then(|| {
+            self.request(Command::SetQueue {
+                running: true,
+                model: None,
+            })
         });
         let change = self.chat.save(Some(draft_id));
         cx.emit(ProjectEvent::Chat(change));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = answer.await {
+            let saved = async {
+                // The user learns why the queue cannot run before anything is saved.
+                if let Some(queue) = queue {
+                    queue.await?;
+                }
+                this.update(cx, |this, _| this.request(save))
+                    .map_err(|_| GONE.to_owned())?
+                    .await
+            };
+            if let Err(error) = saved.await {
                 let _ = this.update(cx, |this, cx| {
                     let change = this.chat.save(None);
                     cx.emit(ProjectEvent::Chat(change));

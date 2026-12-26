@@ -35,8 +35,10 @@ pub(crate) struct Definition {
     pub mode: DefinitionMode,
     pub prompt: Option<String>,
     pub task_count: usize,
-    /// The specification to archive, in place of the selected one.
+    /// The specification to archive or to prepare tasks for, in place of the selected one.
     pub spec: Option<String>,
+    /// The milestones of `spec` to prepare tasks for, one task for each.
+    pub milestones: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -46,6 +48,31 @@ struct Scope {
     archive_path: Option<String>,
     /// The launch named the specification, so the selection may be another.
     named: bool,
+    /// The only milestones a task may be for, when the launch named them.
+    milestones: Option<Milestones>,
+}
+
+#[derive(Clone)]
+struct Milestones {
+    spec_path: String,
+    ids: Vec<String>,
+}
+
+impl Milestones {
+    /// A task without its origin would never complete the milestone the user started.
+    fn check(&self, input: &TaskInput) -> Result<()> {
+        ensure!(
+            input.spec_path.as_ref() == Some(&self.spec_path)
+                && input
+                    .milestone_id
+                    .as_ref()
+                    .is_some_and(|id| self.ids.contains(id)),
+            "This session is for spec_path {} and milestone_id {}",
+            self.spec_path,
+            self.ids.join(" or ")
+        );
+        Ok(())
+    }
 }
 
 impl Scope {
@@ -187,10 +214,16 @@ impl Operation {
         })
     }
 
-    async fn preflight(&self, root: &std::path::Path) -> Result<()> {
-        if let Self::Enqueue(input) = self
-            && let (Some(path), Some(id)) = (&input.spec_path, &input.milestone_id)
-        {
+    async fn preflight(&self, scope: &Scope) -> Result<()> {
+        let Self::Enqueue(input) = self else {
+            return Ok(());
+        };
+        if let Some(milestones) = &scope.milestones {
+            milestones.check(input)?;
+        }
+
+        if let (Some(path), Some(id)) = (&input.spec_path, &input.milestone_id) {
+            let root = scope.binding.project_root();
             super::workspace::instruction_target(path)?;
             let (markdown, _) = super::workspace::instruction_file(root, path, 96 * 1024)?
                 .context("Task origin specification is missing")?;
@@ -213,9 +246,14 @@ impl Operation {
     async fn run(self) -> Result<Value> {
         let saved = |message: String| json!({"status":"definition_saved", "message":message});
         Ok(match self {
-            Self::Enqueue(input) => saved(
-                enqueue_task::run(input.description, input.spec_path, input.milestone_id).await?,
-            ),
+            Self::Enqueue(input) => {
+                let task =
+                    enqueue_task::enqueue(input.description, input.spec_path, input.milestone_id)
+                        .await?;
+                let mut value = saved(enqueue_task::message(&task));
+                value["task_id"] = task.id.into();
+                value
+            }
             Self::Spec(markdown) => {
                 let spec = create_spec::create(markdown).await?;
                 let mut value = saved(spec.message());
@@ -276,8 +314,9 @@ impl SupervisorTools {
         let template = |path| -> Result<_> {
             Ok(super::workspace::instruction_file(root, path, 12 * 1024)?.map(|(text, _)| text))
         };
-        let selected = match self.scope.mode {
-            DefinitionMode::Archive => self.scope.archive_path.clone(),
+        let selected = match (self.scope.mode, &self.scope.milestones) {
+            (DefinitionMode::Archive, _) => self.scope.archive_path.clone(),
+            (_, Some(milestones)) => Some(milestones.spec_path.clone()),
             _ => project::read_project_selection().await?.selected_spec,
         };
         let mut tasks = if let Some(path) = &selected {
@@ -410,7 +449,7 @@ impl Tools for SupervisorTools {
                 Ok(operation) => operation,
                 Err(_) => return ToolOutcome::Failed(ToolError::InvalidArguments),
             };
-            if let Err(error) = operation.preflight(self.scope.binding.project_root()).await {
+            if let Err(error) = operation.preflight(&self.scope).await {
                 return ToolOutcome::Failed(ToolError::Lifecycle(
                     json!({"code":"invalid_definition", "message":error.to_string()}),
                 ));
@@ -505,14 +544,11 @@ impl Host for SupervisorHost {
         self.scope.check().await.map_err(|_| ToolError::Denied)?;
         if authoring_name(&call.name) {
             let operation = self.scope.operation(call).map_err(|_| ToolError::Denied)?;
-            operation
-                .preflight(self.scope.binding.project_root())
-                .await
-                .map_err(|error| {
-                    ToolError::Lifecycle(
-                        json!({"code":"invalid_definition", "message":error.to_string()}),
-                    )
-                })?;
+            operation.preflight(&self.scope).await.map_err(|error| {
+                ToolError::Lifecycle(
+                    json!({"code":"invalid_definition", "message":error.to_string()}),
+                )
+            })?;
             if !self.approver.confirms(call, operation.preview()).await {
                 return Err(ToolError::Denied);
             }
@@ -739,20 +775,36 @@ async fn prepare<P: Provider, J: Journal>(
         prompt,
         task_count,
         spec,
+        milestones,
     } = definition;
     ensure!(
         task_count > 0 && task_count <= 128,
         "Task count must be in 1..=128"
     );
     ensure!(
-        spec.is_none() || mode == DefinitionMode::Archive,
-        "Only an archive session is for one specification"
+        match mode {
+            DefinitionMode::Archive => milestones.is_empty(),
+            DefinitionMode::Task => spec.is_some() != milestones.is_empty(),
+            _ => spec.is_none() && milestones.is_empty(),
+        },
+        "Only an archive session, or a task session with its milestones, is for one specification"
+    );
+    ensure!(
+        milestones.is_empty() || milestones.len() == task_count,
+        "A task session prepares one task for each milestone"
     );
     let binding = native.binding().clone();
     let scope = Scope {
         binding: binding.clone(),
         mode,
         named: spec.is_some(),
+        milestones: spec
+            .clone()
+            .filter(|_| !milestones.is_empty())
+            .map(|spec_path| Milestones {
+                spec_path,
+                ids: milestones,
+            }),
         archive_path: match spec {
             Some(spec) => Some(spec),
             None => project::read_project_selection().await?.selected_spec,

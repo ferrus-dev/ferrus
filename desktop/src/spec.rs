@@ -1,13 +1,14 @@
 //! One specification: its text, its milestones, and the tasks that worked on them.
 
 use crate::{
+    milestones::{self, StartMilestones},
     project::{Project, ask},
     specs::{Seen, archived_badge, progress},
     tasks::OpenTask,
     theme::{COLUMN_WIDTH, Colors},
     ui,
 };
-use ferrus::bridge::{Answer, Command, Milestone, SpecDetails, Task};
+use ferrus::bridge::{Answer, Command, Milestone, SpecDetails};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
     px,
@@ -26,6 +27,7 @@ pub struct SpecView {
 }
 
 impl EventEmitter<OpenTask> for SpecView {}
+impl EventEmitter<StartMilestones> for SpecView {}
 
 /// The specification is to be archived.
 pub struct ArchiveSpec {
@@ -97,42 +99,16 @@ impl SpecView {
         }
     }
 
-    fn milestones(
-        &self,
-        milestones: &[Milestone],
-        tasks: &[Task],
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let colors = cx.colors();
-        let rows: Vec<_> = milestones
-            .iter()
-            .enumerate()
-            .map(|(index, milestone)| {
-                let tasks = tasks.iter().filter(|task| {
-                    task.spec_path.as_ref() == Some(&self.path)
-                        && task.milestone_id.as_ref() == Some(&milestone.id)
-                });
-                let tasks = tasks.map(|task| {
-                    let id = task.id.clone();
-                    ui::badge(task.id.clone(), ui::status_color(&task.status, cx), cx)
-                        .id(SharedString::from(format!("{index}-{id}")))
-                        .cursor_pointer()
-                        .hover(|badge| badge.bg(colors.hover))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(13.))
-                    .child(ui::milestone_state(milestone, cx))
-                    .child(div().flex_1().min_w_0().child(milestone.title.clone()))
-                    .children(tasks)
-            })
-            .collect();
+    fn milestones(&self, spec: &SpecDetails, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.project.read(cx).state.clone().unwrap_or_default();
+        let starts = spec.milestones.iter().any(Milestone::can_start);
+        let rows = milestones::rows(&spec.path, &spec.milestones, &state, cx);
         (!rows.is_empty()).then(|| {
             ui::card(cx)
                 .child(ui::caption("Milestones", cx))
+                .when(starts, |card| {
+                    card.children(milestones::setup(&state, &self.project, cx))
+                })
                 .children(rows)
                 .into_any_element()
         })
@@ -152,8 +128,6 @@ impl Render for SpecView {
             None => column.child(ui::hint("Reading the specification...", cx)),
             Some(Err(error)) => column.child(ui::callout(colors.danger, cx).child(error)),
             Some(Ok(spec)) => {
-                let state = self.project.read(cx).state.as_ref();
-                let tasks = state.map(|state| state.tasks.clone()).unwrap_or_default();
                 let completed = spec.milestones.iter().filter(|item| item.completed).count();
                 let head = div()
                     .flex()
@@ -177,7 +151,7 @@ impl Render for SpecView {
                 let file = ui::mono(spec.path.clone(), cx).text_color(colors.dim);
                 column
                     .child(div().child(head).child(file))
-                    .children(self.milestones(&spec.milestones, &tasks, cx))
+                    .children(self.milestones(&spec, cx))
                     .child(
                         ui::card(cx).p_5().child(
                             TextView::markdown(SharedString::from(spec.path), spec.text)

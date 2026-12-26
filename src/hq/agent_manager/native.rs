@@ -40,13 +40,22 @@ pub(in crate::hq) async fn spawn_native_interactive_executor_with_env(
     .await
 }
 
+/// What a session is to define.
+#[cfg(feature = "bridge")]
+pub(in crate::hq) struct NativeDefinition {
+    pub(in crate::hq) mode: crate::agents::DefinitionMode,
+    pub(in crate::hq) prompt: String,
+    /// The specification to archive or to prepare tasks for.
+    pub(in crate::hq) spec: Option<String>,
+    /// The milestones of `spec`, one task for each.
+    pub(in crate::hq) milestones: Vec<String>,
+}
+
 /// Start a session that proposes definitions and waits for the user's decision on each.
 #[cfg(feature = "bridge")]
 pub(in crate::hq) async fn spawn_native_definition(
     agent: &dyn SupervisorAgent,
-    mode: crate::agents::DefinitionMode,
-    prompt: &str,
-    spec: Option<&str>,
+    definition: &NativeDefinition,
     name: &str,
     debug: bool,
     root: PathBuf,
@@ -55,10 +64,17 @@ pub(in crate::hq) async fn spawn_native_definition(
         agent.native_definition(),
         "Native definition sessions are unavailable"
     );
-    let mut command = agent.spawn_definition(mode, Some(prompt), 1)?;
+    let mut command = agent.spawn_definition(
+        definition.mode,
+        Some(&definition.prompt),
+        definition.milestones.len(),
+    )?;
     command.arg("--stdio");
-    if let Some(spec) = spec {
+    if let Some(spec) = &definition.spec {
         command.arg("--spec").arg(spec);
+    }
+    for milestone in &definition.milestones {
+        command.arg("--milestone").arg(milestone);
     }
 
     spawn_headless(HeadlessSpawn {

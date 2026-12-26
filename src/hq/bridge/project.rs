@@ -48,11 +48,13 @@ impl Projector {
     ) -> Result<ProjectState> {
         let tasks = runtime::list_tasks().await?;
         let runs = runtime::list_runs(RUNS).await?;
+        let (git, branch) = repository().await;
         let mut state = ProjectState {
-            branch: branch().await,
+            git,
+            branch,
             queue_running,
             graph_enabled: graph_enabled().await?,
-            spec: selected_spec().await,
+            spec: selected_spec(&tasks).await,
             questions: runtime::list_human_questions()
                 .await?
                 .into_iter()
@@ -147,6 +149,9 @@ impl Projector {
             (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::Archive)) => {
                 ConversationKind::Archive
             }
+            (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::Task)) => {
+                ConversationKind::Tasks
+            }
             _ => return None,
         };
         // Closed before anything was said: there is nothing to go back to.
@@ -233,18 +238,52 @@ fn with_graph(text: &str) -> Result<String> {
     Ok(document.to_string())
 }
 
-async fn branch() -> Option<String> {
-    let output = tokio::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+/// Whether the workspace is in a Git repository, and its branch once that has a commit.
+async fn repository() -> (bool, Option<String>) {
+    let Ok(output) = git(&["rev-parse", "--is-inside-work-tree", "--abbrev-ref", "HEAD"]).await
+    else {
+        return (false, None);
+    };
+    // Without a commit the command fails, after it has answered the first question.
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines().map(str::trim);
+    let inside = lines.next() == Some("true");
+    let branch = lines
+        .next()
+        .filter(|name| output.status.success() && !name.is_empty() && *name != "HEAD");
+    (inside, branch.map(str::to_owned))
+}
+
+pub(super) async fn has_repository() -> bool {
+    repository().await.0
+}
+
+/// An existing repository around the workspace is used as it is.
+pub(super) async fn init_repository() -> Result<()> {
+    if has_repository().await {
+        return Ok(());
+    }
+
+    let output = git(&["init", "--quiet"])
+        .await
+        .context("Cannot run git. Is it installed?")?;
+    ensure!(
+        output.status.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+async fn git(arguments: &[&str]) -> std::io::Result<std::process::Output> {
+    tokio::process::Command::new("git")
+        .args(arguments)
         .stdin(std::process::Stdio::null())
         .output()
         .await
-        .ok()?;
-    let branch = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (output.status.success() && !branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
-async fn selected_spec() -> Option<Spec> {
+async fn selected_spec(tasks: &[TaskRecord]) -> Option<Spec> {
     let path = runtime::read_project_selection()
         .await
         .ok()?
@@ -254,7 +293,7 @@ async fn selected_spec() -> Option<Spec> {
     Some(Spec {
         title: super::specs::heading(text.as_deref(), &path),
         milestones: text
-            .map(|text| super::specs::milestones(&specs::parse_spec(&path, &text)))
+            .map(|text| super::specs::milestones(&specs::parse_spec(&path, &text), tasks))
             .unwrap_or_default(),
         path,
     })

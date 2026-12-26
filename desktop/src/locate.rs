@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
@@ -43,7 +43,11 @@ impl Ferrus {
 
     /// `ferrus` in `directory`, without the identity of a managed run this process may be in.
     pub fn command(&self, directory: &Path) -> Command {
-        let mut command = Command::new(&self.program);
+        self.program_in(directory, self.program.as_ref())
+    }
+
+    fn program_in(&self, directory: &Path, program: &OsStr) -> Command {
+        let mut command = Command::new(program);
         command.current_dir(directory).env("PATH", &self.path);
         for name in [
             "FERRUS_PROJECT_ROOT",
@@ -80,6 +84,31 @@ impl Ferrus {
         let projects = serde_json::from_slice(&output.stdout)
             .context("This ferrus is older than the desktop application. Update it.")?;
         Ok(arrange(projects))
+    }
+
+    /// Whether the directory is in a Git repository, its own or one around it.
+    pub fn has_repository(&self, directory: &Path) -> bool {
+        self.program_in(directory, "git".as_ref())
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
+    }
+
+    pub fn create_repository(&self, directory: &Path) -> Result<()> {
+        let output = self
+            .program_in(directory, "git".as_ref())
+            .args(["init", "--quiet"])
+            .stdin(Stdio::null())
+            .output()
+            .context("Cannot run git. Is it installed?")?;
+        if !output.status.success() {
+            bail!(
+                "git init failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
     }
 
     /// Set Ferrus up in a directory, or register one that is already set up.
@@ -221,6 +250,22 @@ mod tests {
             path.to_str().unwrap(),
             "/tools:/usr/bin:/bin:/home/me/.local/bin:/home/me/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
         );
+    }
+
+    #[test]
+    fn a_repository_is_found_from_the_folders_inside_it() {
+        let ferrus = Ferrus {
+            program: "ferrus".into(),
+            path: std::env::var_os("PATH").unwrap(),
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let inner = folder.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        assert!(!ferrus.has_repository(&inner));
+
+        ferrus.create_repository(folder.path()).unwrap();
+        assert!(ferrus.has_repository(folder.path()) && ferrus.has_repository(&inner));
+        assert!(!inner.join(".git").exists());
     }
 
     #[test]

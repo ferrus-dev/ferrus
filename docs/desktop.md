@@ -34,7 +34,8 @@ have the build requirements.
 ## Projects
 
 The left panel lists the projects registered on this computer. "Add a project" takes a folder, and
-offers to run `ferrus init` in one that Ferrus does not know yet.
+offers to set up what it lacks: `ferrus init` where Ferrus does not know it yet, and `git init` where it
+is not in a Git repository. You can go on without Git, and the page with the tasks then offers it again.
 
 Opening a project only reads it. Nothing calls a model until you send a message or turn on the queue.
 Projects stay connected after you switch to another one, and a dot marks those where Nano is working.
@@ -87,7 +88,19 @@ delivered and proposes the Outcome section. Nothing is archived until you press 
 and a message asks for another text, as with a draft. If another specification is the current one, it
 stays current.
 
-Running milestones is not in the window yet. Use HQ for it.
+### Starting milestones
+
+A milestone whose dependencies are done has a "Start" button, on the page of its specification and,
+for the current specification, on the page with the tasks. "Start all" takes every milestone that is
+ready. This is `/run` of HQ, for any specification that is not archived.
+
+- Nano reads the specification and proposes one task for each milestone. Nothing is queued until you
+  approve it, and a message asks for another text, as with a draft.
+- "Add and start" also turns the queue on. "Add to the queue" leaves it as it is.
+- Once the task is reviewed and integrated, its milestone is done, and those that depend on it can start.
+- A milestone with an unfinished task has no button. After a failed task it can be started again.
+- Preparing tasks uses the live conversation about specifications: starting ends another one, after a
+  question.
 
 ## Tasks
 
@@ -103,8 +116,8 @@ the first 4 MiB and says so.
 - Nano reviews frozen submissions, which needs the
   [repository graph](cli-and-runtime.md#repository-graph-and-project-memory). When it is off, the
   window offers to turn it on in `ferrus.toml`.
-- Tasks need a Git repository, with or without commits. In a folder that has none, Nano edits the folder
-  itself and its submission cannot be reviewed: run `git init` there first.
+- Tasks need a Git repository, with or without commits, since each has a worktree. In a folder that is in
+  none, the queue does not start, and the window offers to run `git init`.
 - The queue is off each time a project is opened. The agents registered for HQ are not changed.
 - Closing the window stops the agents it started, after a question if any is working. Unfinished
   tasks stay in the queue.

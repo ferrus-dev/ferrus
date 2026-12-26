@@ -8,7 +8,7 @@ use crate::nano::{
     wire::{self, ObservedEvents},
 };
 use anyhow::Result;
-use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, TranscriptUpdate};
+use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, Origin, TranscriptUpdate};
 use std::path::PathBuf;
 
 const ENTRY_BYTES: usize = 256 * 1024;
@@ -219,10 +219,13 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
                 None => format!("{error:?}"),
             },
         },
-        SessionEvent::ToolIntent { call_id, call, .. } if let Some(text) = proposal(call) => {
+        SessionEvent::ToolIntent { call_id, call, .. }
+            if let Some((text, origin)) = proposal(call) =>
+        {
             Entry::Draft {
                 id: call_id.clone(),
                 text,
+                origin,
             }
         }
         SessionEvent::ToolIntent { call_id, call, .. } => Entry::ToolCall {
@@ -239,21 +242,39 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
     })
 }
 
-/// The text a call proposes to save. Nano shows it whole: its size is limited.
-fn proposal(call: &ToolCall) -> Option<String> {
+/// The text a call proposes to save, and the milestone it is for when it is a task. Nano shows it
+/// whole: its size is limited.
+fn proposal(call: &ToolCall) -> Option<(String, Option<Origin>)> {
     let field = match call.name.as_str() {
         "create_spec" => "/markdown",
         "archive_spec" => "/input/outcome",
+        "enqueue_task" => "/input/description",
         _ => return None,
     };
     let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
-    arguments.pointer(field)?.as_str().map(str::to_owned)
+    let text = |field: &str| Some(arguments.pointer(field)?.as_str()?.to_owned());
+    let origin = match call.name.as_str() {
+        "enqueue_task" => text("/input/spec_path").zip(text("/input/milestone_id")),
+        _ => None,
+    };
+    Some((
+        text(field)?,
+        origin.map(|(spec_path, milestone_id)| Origin {
+            spec_path,
+            milestone_id,
+        }),
+    ))
 }
 
 fn decided(outcome: &ToolOutcome) -> DraftOutcome {
     match outcome {
-        ToolOutcome::Success(value) => DraftOutcome::Saved {
-            path: value["path"].as_str().unwrap_or_default().to_owned(),
+        ToolOutcome::Success(value) => match value["task_id"].as_str() {
+            Some(task_id) => DraftOutcome::Queued {
+                task_id: task_id.to_owned(),
+            },
+            None => DraftOutcome::Saved {
+                path: value["path"].as_str().unwrap_or_default().to_owned(),
+            },
         },
         ToolOutcome::Failed(ToolError::Denied) => DraftOutcome::Declined,
         ToolOutcome::Failed(ToolError::Interrupted) => DraftOutcome::Undecided,
@@ -265,7 +286,7 @@ fn decided(outcome: &ToolOutcome) -> DraftOutcome {
         },
         ToolOutcome::Unknown(_) => DraftOutcome::Failed {
             text:
-                "Ferrus could not confirm that this was saved. Look at the list of specifications."
+                "Ferrus could not confirm that this was saved. Look at the specifications and tasks."
                     .into(),
         },
     }
