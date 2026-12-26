@@ -134,11 +134,7 @@ impl HqContext {
     }
 
     pub(in crate::hq) async fn has_pending_human_question(&self) -> Result<bool> {
-        if self.has_scoped_human_question().await? {
-            return Ok(true);
-        }
-
-        Ok(false)
+        self.has_scoped_human_question().await
     }
 
     pub(in crate::hq) async fn has_scoped_human_question(&self) -> Result<bool> {
