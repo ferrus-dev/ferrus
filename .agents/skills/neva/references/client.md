@@ -54,6 +54,13 @@ seconds if the flow opens a browser.
 read from `_meta["io.modelcontextprotocol/serverInfo"]`, which every result
 carries.
 
+`client.server_instructions()` (0.8.2) is the server's `instructions` — what
+it says about when and how to use it — from the `server/discover` result, or
+from `initialize` against a legacy server. It is an `Option<&str>`: `None`
+before `connect()`, and `None` from a server that gave none, which is every
+neva server before 0.8.2. The text is written for a model; handing it to one
+is `svir.md`.
+
 `disconnect()` is **local** — it shuts down the transport and sends
 nothing. There is no goodbye message in the protocol.
 
@@ -214,6 +221,85 @@ one call per type.
 returns the raw `Response`, error responses included, and sends the params'
 own `_meta` (a `traceparent`, say) as given — only the progress token is
 replaced by the client's.
+
+### When a call fails
+
+Two shapes. A tool that ran and failed is a **tool error**: `Ok`, with
+`result.is_error` set and the failure in `content`, meant for the model. A
+request the server refused — unknown tool, bad arguments, a missing scope —
+is `Err(Error)` carrying the server's code. Branch on `err.code()` (0.8.1)
+and read the payload with `err.data()`:
+
+```rust
+use neva::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let mut client = Client::new().with_options(|opt| opt.with_default_http());
+    client.connect().await?;
+
+    match client.tools().call("forget", ("id", "42")).await {
+        Ok(result) if result.is_error => eprintln!("tool failed: {:?}", result.content),
+        Ok(result) => println!("{:?}", result.content),
+        Err(err) => match err.code() {
+            ErrorCode::InsufficientScope => {
+                let missing = err.data().map(|data| &data["missingScopes"]);
+                eprintln!("token lacks {missing:?}");
+            }
+            ErrorCode::Timeout => eprintln!("no answer in time"),
+            _ => return Err(err),
+        },
+    }
+
+    client.disconnect().await
+}
+```
+
+* `Timeout` and `RequestCancelled` are neva's **internal** codes, raised on
+  the caller's side; they never travel on the wire.
+* An unknown tool or prompt is `InvalidParams` (-32602), not `MethodNotFound`.
+* A server's own code is kept as `ErrorCode::Other(code)`, with its message
+  and `data` (0.9). `ErrorCode` is `#[non_exhaustive]`, so a `match` on it
+  needs a wildcard arm; convert with `ErrorCode::from(n)` and `i32::from(code)`.
+  On 0.8 such a response failed to parse.
+* On 0.8.0 there is no `code()` and the field is private; `to_string()` is
+  the message alone. Tell errors apart by `err.data()` there — a
+  `missingScopes` key is `InsufficientScope` — or upgrade.
+
+### Handlers never hold up answers
+
+The receive loop does not wait for handlers (0.10). Notifications go to their
+`subscribe` / `on_*` handlers one at a time, in arrival order, on a task of
+their own; each server request (elicitation, sampling, roots) runs on a task
+of its own. So a call can return **before** a notification that arrived ahead
+of its answer was handled. To act on what a handler saw, send it down a
+channel and wait there; do not read shared state right after the call.
+
+```rust
+use neva::prelude::*;
+use neva::types::notification::Notification;
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let mut client = Client::new().with_options(|opt| opt.with_default_http());
+    client.connect().await?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    client.on_tools_changed(move |_: Notification| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(());
+        }
+    });
+
+    client.tools().call("install_plugin", ("name", "weather")).await?;
+    rx.recv().await; // the handler has seen the change
+    let tools = client.tools().list_all().await?;
+    println!("{} tools", tools.len());
+
+    client.disconnect().await
+}
+```
 
 ### Structured results
 

@@ -20,6 +20,15 @@ Runtime workflow is defined by the initial prompt and exposed Ferrus tools.
 - Trace dependencies before changing behavior
 - Inspect surrounding code before modifying shared logic
 
+## Repository and project context
+
+When these read-only tools are exposed, use them before broad file reads:
+
+- `repository_graph_status`, then `repository_search` and `repository_context` for code structure
+- `project_memory_status`, then `project_context_search` and `project_context` for past decisions
+
+A missing relationship is unknown, not absent. An unavailable index is not an error: read the files.
+
 ## Common pitfalls
 
 - Hidden side effects

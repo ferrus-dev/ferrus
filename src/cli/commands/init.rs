@@ -52,6 +52,15 @@ Runtime workflow is defined by the initial prompt and exposed Ferrus tools.
 - Keep task scope explicit and bounded
 - Draft task text that the user can review directly
 
+## Repository and project context
+
+When these read-only tools are exposed, use them before broad file reads:
+
+- `repository_graph_status`, then `repository_search` and `repository_context` for code structure
+- `project_memory_status`, then `project_context_search` and `project_context` for approved Outcomes and past decisions
+
+A missing relationship is unknown, not absent. An unavailable index is not an error: read the files.
+
 ## Review quality
 
 - Judge correctness against the task, not personal preference
@@ -159,6 +168,15 @@ Runtime workflow is defined by the initial prompt and exposed Ferrus tools.
 - Start from entrypoints and public interfaces
 - Trace dependencies before changing behavior
 - Inspect surrounding code before modifying shared logic
+
+## Repository and project context
+
+When these read-only tools are exposed, use them before broad file reads:
+
+- `repository_graph_status`, then `repository_search` and `repository_context` for code structure
+- `project_memory_status`, then `project_context_search` and `project_context` for past decisions
+
+A missing relationship is unknown, not absent. An unavailable index is not an error: read the files.
 
 ## Common pitfalls
 
@@ -269,6 +287,9 @@ If this file conflicts with them, follow the prompt and tools.
 | Supervisor | Writes tasks, reviews Executor submissions, approves or rejects |
 | Executor | Implements tasks, runs checks during development, and submits when ready |
 
+Either role can run on `claude-code`, `codex`, `qwen-code`, `goose`, or the native `nano`;
+`opencode` is reliable only for the Supervisor and Reviewer.
+
 Managed sessions coordinate through SQLite runtime rows plus scoped artifacts under
 `.ferrus/tasks/` and `.ferrus/runs/`. Nano also keeps durable session journals.
 
@@ -358,7 +379,7 @@ ferrus graph memory index [--full] [--json]  # build or refresh curated project 
 ferrus graph memory status [--json]  # inspect memory availability, revision, and freshness
 ferrus graph search <query> [--domain repository|memory|all] [--kind <kind>] [--path <prefix>] [--limit N] [--json]  # search repository structure, project memory, or both
 ferrus graph show (--node <id> | --symbol <key> | --path <path>) [--json]  # look up graph nodes by ID, symbol, or evidence path
-ferrus graph neighbors <node-id> [--direction incoming|outgoing|both] [--depth N] [--limit N] [--json]  # follow bounded incoming or outgoing graph relationships
+ferrus graph neighbors <node-id> [--direction incoming|outgoing|both] [--kind <kind>] [--depth N] [--limit N] [--json]  # follow bounded incoming or outgoing graph relationships
 ferrus graph context (--node <id> | --symbol <key> | --path <path> | --memory-entity <id> | --milestone <id> | --task <id> | --run <id>) [--domain repository|memory|all] [--depth N] [--max-results N] [--max-bytes N] [--json]  # assemble bounded context from explicit repository or memory seeds
 ```
 
@@ -391,10 +412,12 @@ HQ writes tracing logs to `.ferrus/hq.log` instead of the terminal.
 | `/runs [--limit N]` | List SQLite run attempts |
 | `/events [--limit N] [--run <id>]` | List SQLite runtime events |
 | `/attach <name>` | Open a live/historical Nano conversation or show an external agent log path |
+| `/detach` | Return from a Nano conversation to the dashboard without stopping it |
+| `/cancel` | Cancel the attached Nano attempt; `/resume` continues paused managed work |
 | `/stop` | Stop all running agent sessions |
 | `/reset` | Force-reset resettable tasks and clear their scoped artifacts |
 | `/init [--agents-path <path>]` | Initialize ferrus in the current directory |
-| `/register` | Register agent configs |
+| `/register [--supervisor <agent>] [--executor <agent>]` | Register agent configs; takes the same flags as `ferrus register` |
 | `/model ROLE <model>` | Set the role model override |
 | `/model ROLE --clear` | Clear the role model override |
 | `/help` | List HQ commands |
@@ -505,12 +528,21 @@ wait_timeout_secs = 60   # max duration of one wait_* tool call; agents should c
 max_parallel_tasks = 1   # max concurrent executor sessions
 max_executor_dispatches = 6 # max launches per work phase; 0 disables the guard
 
+[agents]
+path = ".agents"         # root directory for agent skill files
+
+[agents.claude]
+mcp_isolation = "merge-user" # or "ferrus-only" to hide the user's other MCP servers
+
 [lease]
 ttl_secs = 90            # lease validity without renewal
 heartbeat_interval_secs = 30  # how often to call /heartbeat
 
 [spec]
 directory = "docs/specs" # where /create_spec writes approved specs
+
+[repository_graph]
+enabled = true           # default false; needed to index and query the repository graph
 
 [hq.supervisor]
 agent = "claude-code"
@@ -752,4 +784,29 @@ async fn update_gitignore() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The skills committed to this repository are the ones `ferrus init` installs.
+    #[test]
+    fn committed_skills_match_the_installed_templates() {
+        let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join(".agents/skills");
+        for (file, template) in [
+            ("ferrus/SKILL.md", FERRUS_SKILL),
+            ("ferrus-supervisor/SKILL.md", SUPERVISOR_SKILL),
+            ("ferrus-supervisor/ROLE.md", SUPERVISOR_ROLE),
+            ("ferrus-executor/SKILL.md", EXECUTOR_SKILL),
+            ("ferrus-executor/ROLE.md", EXECUTOR_ROLE),
+        ] {
+            let committed = std::fs::read_to_string(skills.join(file)).unwrap();
+            assert_eq!(
+                committed.replace("\r\n", "\n"),
+                template,
+                "{file} differs from its template in init.rs"
+            );
+        }
+    }
 }

@@ -52,7 +52,12 @@ fn request(command: &str) -> ExecRequest {
 }
 
 async fn launch(f: &mut Fixture, mode: &str) -> Snapshot {
-    fs::write(f.workspace.join("fixture-mode"), mode).unwrap();
+    // Rewriting the file would truncate it under an earlier child that is still reading it.
+    let mode_file = f.workspace.join("fixture-mode");
+    if !fs::read(&mode_file).is_ok_and(|current| current == mode.as_bytes()) {
+        fs::write(mode_file, mode).unwrap();
+    }
+
     f.commands
         .exec(request(&child_command()), &Cancellation::default())
         .await

@@ -28,25 +28,14 @@ regarding a Corporate Contributor License Agreement.
 - Keep changes focused. Small, reviewable pull requests are much easier to merge than broad refactors.
 - If the change is architectural or likely to affect orchestration semantics, open an issue or discussion first.
 
-## Development setup
+## Development
 
-You need a working Rust toolchain.
-
-Build the project:
-
-```sh
-cargo build
-```
-
-Run the full local verification suite before submitting changes:
-
-```sh
-cargo fmt --check
-cargo clippy -- -D warnings
-cargo test
-```
-
-All three checks are expected to pass.
+- [Development](docs/contributing/development.md): build, lint, and test commands, Cargo features,
+  what CI runs. The checks listed there are expected to pass before you submit.
+- [Code style](docs/contributing/code-style.md) and
+  [documentation](docs/contributing/documentation.md).
+- [Architecture](docs/architecture.md) and [design](docs/design/README.md): where the code lives, and
+  the rules each part keeps.
 
 ## What to contribute
 
@@ -66,11 +55,9 @@ Contributions are less likely to be accepted when they:
 
 ## Coding expectations
 
-- Follow the existing code style and structure.
-- Prefer explicit, boring solutions over clever ones in orchestration code.
+- Follow the [code style](docs/contributing/code-style.md) and the existing structure.
 - Preserve backwards-compatible behavior where practical, or document intentional breakage clearly.
 - Add or update tests when changing behavior.
-- Keep logs, errors, and state transitions understandable to a human operator.
 
 ## Pull requests
 

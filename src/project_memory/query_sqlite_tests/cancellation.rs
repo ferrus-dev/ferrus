@@ -1,6 +1,7 @@
 //! Tests for cancellation.
 
 use super::*;
+use rusqlite::Connection;
 
 #[test]
 fn search_candidate_ranking_stops_when_the_deadline_expires() {

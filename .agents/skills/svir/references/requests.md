@@ -32,14 +32,17 @@ returns it.
 | `tool_choice(choice)` | Whether the model may or must call a tool; see `tools.md` |
 | `response_format(format)` | The answer as JSON, or as JSON that matches a schema; see [Structured output](#structured-output) |
 | `reasoning(effort)` | How much the model should reason |
-| `max_tokens(n)` | The most tokens to generate. On most servers reasoning counts toward it |
+| `max_tokens(n)` | The most tokens to generate. On most servers reasoning counts toward it. **The Messages API requires it** |
 | `temperature(t)` | Sampling temperature |
-| `include_usage(bool)` | Overrides the client's default (on) of asking for token counts |
-| `send_reasoning(bool)` | Sends reasoning from earlier answers back (off by default) |
+| `include_usage(bool)` | Overrides the client's default (on) of asking for token counts. Chat Completions only |
+| `send_reasoning(bool)` | Sends Chat Completions reasoning from earlier answers back (off by default). The Responses and Messages APIs always get their own back |
 
 Nothing is sent unless it is set: a request without `max_tokens` or
 `temperature` leaves them to the server, and a tool choice or a response
-format left at its default is not sent either.
+format left at its default is not sent either. The exception is `max_tokens`
+for the Messages API: a request without it is `Unsupported` before anything
+is sent. On hosted Claude models, `temperature` is rejected with a 400 (API
+version `2026-10-21`); leave it unset there.
 
 ```rust
 use svir::prelude::*;
@@ -155,16 +158,23 @@ fn attach(path: &str, escaped: u64) -> TextFile {
 (`Minimal` and `Max`: svir 0.1.7). `Max` is as much as the model offers,
 and `XHigh` the level below it. Unset sends nothing and leaves the choice to
 the server. `Off` asks for no reasoning; whether the model obeys is the
-model's business. A level is sent as set, by its Chat Completions name, and
-never moved to one the server takes: which levels a model takes is the
-model's.
+model's business. A level is sent as set and never moved to one the server
+takes: which levels a model takes is the model's.
 
-A server that rejects the field is handled by the client: the request is sent
-again without it, once, and the server is remembered. No code is needed for
+| `Effort` | Chat Completions | Responses API (svir 0.2.2) | Messages API (svir 0.2) |
+|---|---|---|---|
+| unset | nothing | nothing | nothing |
+| `Off` | `reasoning_effort: "none"` | `reasoning.effort: "none"` | `thinking: {type: "disabled"}`; a model that cannot turn thinking off answers 400 |
+| `Minimal` | `"minimal"` | `"minimal"` | `Unsupported` before sending |
+| `Low` to `Max` | `"low"` ... `"max"` | the same names; no summary asked for | adaptive thinking with a summarized display, at `output_config.effort` |
+
+A Chat Completions server that rejects the field is handled by the client: the request is sent
+again without it, and the refusal is remembered. No code is needed for
 that. vLLM hands the effort to the model's chat template, which may name only
-some values (Qwen3.8's rejects `High` with a 400); the client then stops
-sending the optional fields to that server, usage included. Use an effort the
-template names. Code that records the effort it asked with turns the retry
+some values (Qwen3.8's rejects `High` with a 400); the answer then comes at the
+template's default effort, `done.left_out.reasoning` is `true`, and the client
+stops sending `High` to that model (svir 0.2.5; before, every optional field
+to that server). Use an effort the template names. Code that records the effort it asked with turns the retry
 off with `ClientBuilder::lean_retry(false)` (svir 0.1.7): the rejection is
 then `Unsupported`, and `server_message()` names the levels the template
 takes. See `client.md`.
@@ -205,11 +215,11 @@ async fn river(client: &Client) -> Result<River, Box<dyn std::error::Error>> {
 }
 ```
 
-| `response_format(..)` | Sent as | The answer |
-|---|---|---|
-| `ResponseFormat::Text` | Nothing | Text of any shape. The default |
-| `ResponseFormat::Json` | `{"type": "json_object"}` | A JSON object of any shape |
-| `Schema::new(name, schema)`, `Schema::of::<T>()` | `{"type": "json_schema", ...}` | JSON that matches the schema |
+| `response_format(..)` | Chat Completions | Responses API | Messages API | The answer |
+|---|---|---|---|---|
+| `ResponseFormat::Text` | Nothing | Nothing | Nothing | Text of any shape. The default |
+| `ResponseFormat::Json` | `{"type": "json_object"}` | `text.format: {"type": "json_object"}` | `Unsupported` | A JSON object of any shape |
+| `Schema::new(name, schema)`, `Schema::of::<T>()` | `{"type": "json_schema", ...}` | `text.format: {"type": "json_schema", name, schema}` | `output_config.format`, without the name or `strict` | JSON that matches the schema |
 
 A schema written by hand:
 
@@ -242,7 +252,8 @@ fn weather(city: &str) -> Request {
   struct has `#[serde(deny_unknown_fields)]` and no `Option` fields (schemars
   leaves an `Option` out of `required`). Local servers constrain sampling to
   the schema, strict or not, except mlx-lm, which reads no response format.
-  svir never rewrites a schema to fit.
+  svir never rewrites a schema to fit. A tool's arguments are held to their
+  schema with `Tool::strict`; see `tools.md`.
 * **`ResponseFormat::Json`**: OpenAI rejects it unless the messages contain
   the word "JSON"; LM Studio rejects it with a 400 and wants a schema.
 * **`done.parse::<T>()`** reads the text with serde. Only an answer that
@@ -256,6 +267,9 @@ fn weather(city: &str) -> Request {
 * **A model may refuse**, OpenAI's above all when asked for a format: the
   finish is `FinishReason::Refusal` and the text is the refusal. `parse`
   fails on it. See `streaming.md`.
+* **The newest Claude models can give up on a schema**: the finish is
+  `FinishReason::SchemaMismatch` (svir 0.2.4), and `parse` fails on it. Send
+  the request again, or simplify the schema.
 * **`parse` reads the text, never the reasoning.** LM Studio with reasoning
   on (effort unset, `Low`, `Medium`) holds the reasoning to the schema and
   sends the whole JSON as reasoning, with no text. Ask it for
@@ -325,8 +339,8 @@ as base64. A stored path has to exist again when the request is sent.
 
 ## What a request cannot say
 
-svir 0.1 has no stop sequences, and asks for one choice. The response is
-always a stream; `complete` collects it. Do not reach for a field that is not
-in the table above: say that svir 0.1 does not carry it. `tool_choice` and
+svir has no stop sequences, and asks for one choice. The response is always a
+stream; `complete` collects it. Do not reach for a field that is not in the
+table above: say that svir does not carry it. `tool_choice` and
 `response_format` need svir 0.1.5; on an earlier lock file, say so rather
 than writing the JSON by hand.

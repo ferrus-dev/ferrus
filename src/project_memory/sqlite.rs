@@ -12,7 +12,10 @@ use rusqlite::{
 };
 use thiserror::Error;
 
-use crate::repository_graph::domain::{Digest, RepositoryRef, SnapshotId};
+use crate::{
+    repository_graph::domain::{Digest, RepositoryRef, SnapshotId},
+    sqlite_deadline::DeadlineConnection,
+};
 
 use super::{
     diagnostics::MemoryDiagnostic,
@@ -30,30 +33,25 @@ use super::{
 pub const MEMORY_SIDECAR_FILE_NAME: &str = "project-memory.db";
 pub const MEMORY_SIDECAR_SCHEMA_VERSION: u32 = 2;
 const MEMORY_APPLICATION_ID: u32 = 0x4650_4d31; // "FPM1"
-const MEMORY_QUERY_PROGRESS_OPS: i32 = 100;
 
 struct MemoryReadDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> MemoryReadDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         started: Instant,
         max_duration_ms: u64,
-    ) -> Result<Self, MemoryStoreError> {
-        let duration = Duration::from_millis(max_duration_ms);
-        connection.progress_handler(
-            MEMORY_QUERY_PROGRESS_OPS,
-            Some(move || started.elapsed() >= duration),
-        )?;
-        Ok(Self { connection })
+    ) -> Self {
+        connection.interrupt_after(started, Duration::from_millis(max_duration_ms));
+        Self { connection }
     }
 }
 
 impl Drop for MemoryReadDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
     }
 }
 
@@ -85,7 +83,7 @@ pub enum MemoryStoreError {
 
 pub struct MemorySidecar {
     path: PathBuf,
-    connection: Connection,
+    connection: DeadlineConnection,
 }
 
 pub enum OpenMemoryQuerySidecarResult {
@@ -127,7 +125,7 @@ pub fn open_for_query_at(path: &Path) -> Result<OpenMemoryQuerySidecarResult, Me
     Ok(OpenMemoryQuerySidecarResult::Ready(Box::new(
         MemorySidecar {
             path: path.to_path_buf(),
-            connection,
+            connection: DeadlineConnection::new(connection)?,
         },
     )))
 }
@@ -142,14 +140,17 @@ impl MemorySidecar {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         initialize_schema(&mut connection)?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        Ok(Self { path, connection })
+        Ok(Self {
+            path,
+            connection: DeadlineConnection::new(connection)?,
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub(crate) fn connection(&self) -> &Connection {
+    pub(crate) fn connection(&self) -> &DeadlineConnection {
         &self.connection
     }
 
@@ -634,7 +635,7 @@ impl MemoryLinkStore for MemorySidecar {
     ) -> Result<BoundedMemoryLinks, Self::Error> {
         let started = Instant::now();
         let deadline =
-            MemoryReadDeadline::install(&self.connection, started, max_duration_ms.max(1))?;
+            MemoryReadDeadline::install(&self.connection, started, max_duration_ms.max(1));
         let mut relationships = Vec::new();
         let mut duration_exceeded = false;
         {

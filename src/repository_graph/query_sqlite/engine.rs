@@ -180,7 +180,7 @@ impl<'a> SqliteGraphQuery<'a> {
             ));
         }
 
-        let deadline = QueryDeadline::install(self.sidecar.connection(), started, duration)?;
+        let deadline = QueryDeadline::install(self.sidecar.connection(), started, duration);
         let latest_build = match self.latest_build(&resolved.repository) {
             Ok(build) => build,
             Err(error) if error.code == QueryErrorCode::BudgetExceeded => {
@@ -326,7 +326,7 @@ impl<'a> SqliteGraphQuery<'a> {
             return Ok((truncated_diagnostics(), true));
         }
 
-        let deadline = QueryDeadline::install(self.sidecar.connection(), started, duration)?;
+        let deadline = QueryDeadline::install(self.sidecar.connection(), started, duration);
         let diagnostics = self.diagnostics(&scope.snapshot.id, scope.budget.max_diagnostics);
         drop(deadline);
         match diagnostics {
@@ -418,7 +418,7 @@ impl<'a> SqliteGraphQuery<'a> {
             connection,
             started,
             Duration::from_millis(scope.budget.max_duration_ms),
-        )?;
+        );
         let mut statement = match connection.prepare(&sql) {
             Ok(statement) => statement,
             Err(error) if sqlite_deadline_exceeded(&error) => {
@@ -484,7 +484,7 @@ impl<'a> SqliteGraphQuery<'a> {
             connection,
             started,
             Duration::from_millis(scope.budget.max_duration_ms),
-        )?;
+        );
         let mut statement = match connection.prepare(&sql) {
             Ok(statement) => statement,
             Err(error) if sqlite_deadline_exceeded(&error) => {

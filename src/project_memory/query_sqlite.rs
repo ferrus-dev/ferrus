@@ -6,11 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension, params};
+use rusqlite::{Error as SqliteError, ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::repository_graph::{config::QueryLimitsConfig, query::EdgeDirection};
+use crate::{
+    repository_graph::{config::QueryLimitsConfig, query::EdgeDirection},
+    sqlite_deadline::DeadlineConnection,
+};
 
 use super::{
     MEMORY_QUERY_WIRE_VERSION,
@@ -37,7 +40,6 @@ use super::{
 const MAX_FILTERS: usize = 32;
 const MAX_CONTEXT_CANDIDATES: usize = 4_096;
 const MAX_CONTEXT_RELATIONSHIPS: usize = 4_096;
-const SQLITE_PROGRESS_OPS: i32 = 100;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CURSOR_VERSION: u32 = 1;
 
@@ -103,12 +105,12 @@ pub fn default_budget(limits: &QueryLimitsConfig) -> Result<MemoryQueryBudget, M
 }
 
 struct QueryDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> QueryDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         started: Instant,
         duration: Duration,
     ) -> Result<Self, MemoryQueryError> {
@@ -119,22 +121,14 @@ impl<'connection> QueryDeadline<'connection> {
         connection
             .busy_timeout(duration.saturating_sub(started.elapsed()))
             .map_err(sqlite_error)?;
-        connection
-            .progress_handler(
-                SQLITE_PROGRESS_OPS,
-                Some(move || started.elapsed() >= duration),
-            )
-            .map_err(|error| {
-                let _ = connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
-                sqlite_error(error)
-            })?;
+        connection.interrupt_after(started, duration);
         Ok(Self { connection })
     }
 }
 
 impl Drop for QueryDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
         let _ = self.connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
     }
 }

@@ -171,20 +171,20 @@ Implemented foundation:
 - native typed claim, status, and heartbeat, with exact run validation at transaction boundaries;
 - sequential provider/tool/host boundaries, persisted budgets, cancellation, a private single-writer journal, and pure recorded replay;
 - an opt-in Chat Completions adapter targeting LM Studio, with private credential-file references, bounded streaming, and shared retry accounting;
-- bounded native workspace read/search and exact digest-checked patch tools, with protected runtime paths and explicit partial-edit results ([contract](ferrus-nano-workspace.md));
-- trusted-local command sessions with tree cancellation, environment isolation, output cursors/quotas, and engine shutdown cleanup ([contract](ferrus-nano-commands.md));
-- scoped instructions and selected skills with digests/caps, native graph/memory retrieval, and labeled workspace fallback ([contract](ferrus-nano-context.md));
-- managed claim/heartbeat, native check/submit, host-owned consultation/human waits, and distinct session outcomes ([contract](ferrus-nano-lifecycle.md));
-- headless backend registration, private provider configuration, versioned JSONL launch/events, and HQ process supervision ([contract](ferrus-nano-launch.md));
-- revision-aware evidence selection, bounded query reuse, explicit prefetch, and debounced overlay refresh ([contract](ferrus-nano-working-set.md));
+- bounded native workspace read/search and exact digest-checked patch tools, with protected runtime paths and explicit partial-edit results ([contract](ferrus-nano/ferrus-nano-workspace.md));
+- trusted-local command sessions with tree cancellation, environment isolation, output cursors/quotas, and engine shutdown cleanup ([contract](ferrus-nano/ferrus-nano-commands.md));
+- scoped instructions and selected skills with digests/caps, native graph/memory retrieval, and labeled workspace fallback ([contract](ferrus-nano/ferrus-nano-context.md));
+- managed claim/heartbeat, native check/submit, host-owned consultation/human waits, and distinct session outcomes ([contract](ferrus-nano/ferrus-nano-lifecycle.md));
+- headless backend registration, private provider configuration, versioned JSONL launch/events, and HQ process supervision ([contract](ferrus-nano/ferrus-nano-launch.md));
+- revision-aware evidence selection, bounded query reuse, explicit prefetch, and debounced overlay refresh ([contract](ferrus-nano/ferrus-nano-working-set.md));
 - external stdio MCP through neva and guarded crash resume with effect reconciliation;
 - native HQ conversation with queued steering, cancellation, scoped questions, bounded previews,
-  and reconnect from the durable journal ([contract](ferrus-nano-interactive.md));
-- standalone headless host/binary without registration or orchestration state, explicit local context, and guarded continuation ([contract](ferrus-nano-standalone.md));
+  and reconnect from the durable journal ([contract](ferrus-nano/ferrus-nano-interactive.md));
+- standalone headless host/binary without registration or orchestration state, explicit local context, and guarded continuation ([contract](ferrus-nano/ferrus-nano-standalone.md));
 - regression coverage for bindings, lease ownership, MCP parity, engine limits, effect ordering, journal recovery, and offline provider protocols. The live provider smoke test remains opt-in.
 
 Delivery is tracked in [Ferrus nano-agents](https://github.com/ferrus-dev/ferrus/milestone/6).
-The [architecture and complete PR index](ferrus-nano-architecture.md#planned-prs-and-github-issues)
+The [architecture and complete PR index](ferrus-nano/ferrus-nano-architecture.md#planned-prs-and-github-issues)
 contains one issue per planned PR, dependencies, and acceptance criteria:
 
 | Stage | Issues | Remaining scope |
@@ -203,7 +203,7 @@ Definition of done for the first headless release:
 - a fixed task suite measures quality, token use, cost, and elapsed time against external integrations.
 
 Lower cost, higher determinism, and better throughput are hypotheses until evaluated. Interactive
-HQ, both standalone modes, and [Supervisor authoring](ferrus-nano-supervisor.md) are implemented.
+HQ, both standalone modes, and [Supervisor authoring](ferrus-nano/ferrus-nano-supervisor.md) are implemented.
 
 ## Supporting Tracks
 

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
+use crate::sqlite_deadline::DeadlineConnection;
+
 pub const SIDECAR_FILE_NAME: &str = "repo-graph.db";
 pub const SIDECAR_SCHEMA_VERSION: u32 = 6;
 const SIDECAR_APPLICATION_ID: u32 = 0x4652_4731; // "FRG1"
@@ -37,7 +39,7 @@ pub enum OpenQuerySidecarResult {
 
 pub struct Sidecar {
     path: PathBuf,
-    connection: Connection,
+    connection: DeadlineConnection,
 }
 
 impl Sidecar {
@@ -45,7 +47,7 @@ impl Sidecar {
         &self.path
     }
 
-    pub(crate) fn connection(&self) -> &Connection {
+    pub(crate) fn connection(&self) -> &DeadlineConnection {
         &self.connection
     }
 
@@ -488,7 +490,7 @@ pub fn open_for_build_at(path: &Path) -> Result<OpenSidecarResult> {
 
     Ok(OpenSidecarResult::Ready(Sidecar {
         path: path.to_path_buf(),
-        connection,
+        connection: DeadlineConnection::new(connection)?,
     }))
 }
 
@@ -515,7 +517,7 @@ pub fn open_for_query_at(path: &Path) -> Result<OpenQuerySidecarResult> {
     connection.pragma_update(None, "query_only", "ON")?;
     Ok(OpenQuerySidecarResult::Ready(Sidecar {
         path: path.to_path_buf(),
-        connection,
+        connection: DeadlineConnection::new(connection)?,
     }))
 }
 

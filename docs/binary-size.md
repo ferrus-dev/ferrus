@@ -65,7 +65,7 @@ operations remain available. This option does not disable networking performed b
 cargo install ferrus --locked --profile dist --no-default-features
 ```
 
-CI runs clippy and tests with both default features and `--no-default-features` on Linux, macOS, and Windows.
+CI lints both the default features and `--no-default-features`.
 
 ## SHA-256 dependency consolidation
 
