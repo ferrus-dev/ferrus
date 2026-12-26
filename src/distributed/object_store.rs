@@ -19,7 +19,7 @@ use rusqlite::{
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use crate::repository_graph::domain::Digest;
+use crate::{repository_graph::domain::Digest, sqlite_deadline::DeadlineConnection};
 
 use super::identity::{ObjectId, RemoteProjectRef, TenantObjectRef};
 
@@ -27,37 +27,28 @@ const OBJECT_SCHEMA_VERSION: u32 = 1;
 const ENVELOPE_MAGIC: &[u8; 8] = b"FERROBJ1";
 const NONCE_BYTES: usize = 12;
 const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const SQLITE_PROGRESS_OPS: i32 = 100;
 
 struct ReadDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> ReadDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         deadline: Instant,
     ) -> Result<Option<Self>, ObjectStoreError> {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Ok(None);
         };
         connection.busy_timeout(remaining)?;
-        connection
-            .progress_handler(
-                SQLITE_PROGRESS_OPS,
-                Some(move || Instant::now() >= deadline),
-            )
-            .map_err(|error| {
-                let _ = connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
-                ObjectStoreError::Database(error)
-            })?;
+        connection.interrupt_at(deadline);
         Ok(Some(Self { connection }))
     }
 }
 
 impl Drop for ReadDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
         let _ = self.connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
     }
 }
@@ -188,7 +179,7 @@ impl From<std::io::Error> for ObjectStoreError {
 /// checks and idempotent metadata updates; object payloads remain immutable.
 pub struct EncryptedFilesystemObjectStore {
     root: PathBuf,
-    database: Connection,
+    database: DeadlineConnection,
     key: LessSafeKey,
     quota: ObjectStoreQuota,
     protection: ObjectStoreProtection,
@@ -216,7 +207,7 @@ impl EncryptedFilesystemObjectStore {
         );
         Ok(Self {
             root,
-            database,
+            database: DeadlineConnection::new(database)?,
             key,
             quota,
             protection: ObjectStoreProtection {

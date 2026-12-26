@@ -17,8 +17,7 @@ fn context_assembly_observes_an_expired_deadline() {
         sidecar.connection(),
         started,
         Duration::from_millis(config.query_limits.max_duration_ms),
-    )
-    .unwrap();
+    );
 
     let assembly = query
         .assemble_context(&resolved, &request, started)

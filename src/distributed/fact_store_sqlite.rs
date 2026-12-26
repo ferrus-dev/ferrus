@@ -16,6 +16,8 @@ use rusqlite::{
 };
 use thiserror::Error;
 
+use crate::sqlite_deadline::DeadlineConnection;
+
 use super::{
     coordinator_sqlite::COORDINATOR_SCHEMA_VERSION,
     fact_store::{
@@ -28,7 +30,6 @@ use super::{
 const FACT_STORE_SCHEMA_VERSION: u32 = 1;
 const NONCE_BYTES: usize = 12;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const SQLITE_PROGRESS_OPS: i32 = 100;
 type EncryptedBatchRow = (String, Vec<u8>, Vec<u8>);
 
 fn sqlite_timed_out<T>(result: &Result<T, FactStoreError>) -> bool {
@@ -88,7 +89,7 @@ impl From<rusqlite::Error> for FactStoreError {
 }
 
 pub struct SqliteFactBatchStore {
-    database: Connection,
+    database: DeadlineConnection,
     key: LessSafeKey,
     quota: FactStoreQuota,
     protection: FactStoreProtection,
@@ -168,7 +169,7 @@ impl SqliteFactBatchStore {
                 .map_err(|_| FactStoreError::Encryption)?,
         );
         Ok(Self {
-            database,
+            database: DeadlineConnection::new(database)?,
             key,
             quota,
             protection: FactStoreProtection {
@@ -529,17 +530,11 @@ impl FactBatchStore for SqliteFactBatchStore {
             return Ok(PutFactBatchOutcome::DeadlineExceeded);
         };
         self.database.busy_timeout(remaining)?;
-        if let Err(error) = self.database.progress_handler(
-            SQLITE_PROGRESS_OPS,
-            Some(move || Instant::now() >= deadline),
-        ) {
-            let _ = self.database.busy_timeout(SQLITE_BUSY_TIMEOUT);
-            return Err(error.into());
-        }
+        self.database.interrupt_at(deadline);
 
         let result = self.put_inner(batch, authority, deadline);
         let timed_out = Instant::now() >= deadline || sqlite_timed_out(&result);
-        let _ = self.database.progress_handler(0, None::<fn() -> bool>);
+        self.database.clear_deadline();
         let _ = self.database.busy_timeout(SQLITE_BUSY_TIMEOUT);
         if timed_out {
             Ok(PutFactBatchOutcome::DeadlineExceeded)
@@ -557,17 +552,11 @@ impl FactBatchStore for SqliteFactBatchStore {
             return Ok(FactBatchProgressOutcome::DeadlineExceeded);
         };
         self.database.busy_timeout(remaining)?;
-        if let Err(error) = self.database.progress_handler(
-            SQLITE_PROGRESS_OPS,
-            Some(move || Instant::now() >= deadline),
-        ) {
-            let _ = self.database.busy_timeout(SQLITE_BUSY_TIMEOUT);
-            return Err(error.into());
-        }
+        self.database.interrupt_at(deadline);
 
         let result = self.progress_inner(job, deadline);
         let timed_out = Instant::now() >= deadline || sqlite_timed_out(&result);
-        let _ = self.database.progress_handler(0, None::<fn() -> bool>);
+        self.database.clear_deadline();
         let _ = self.database.busy_timeout(SQLITE_BUSY_TIMEOUT);
         if timed_out {
             Ok(FactBatchProgressOutcome::DeadlineExceeded)

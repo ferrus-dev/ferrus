@@ -6,9 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension, Row, params};
+use rusqlite::{Error as SqliteError, ErrorCode, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+
+use crate::sqlite_deadline::DeadlineConnection;
 
 use super::{
     QUERY_WIRE_VERSION,
@@ -47,31 +49,25 @@ const EDGE_COLUMNS: &str = "snapshot_id, id, kind, source_node_id, target_node_i
 const MAX_FILTERS: usize = 32;
 const MAX_QUERY_TEXT_BYTES: usize = 512;
 const MAX_CONTEXT_CANDIDATES: usize = 4_096;
-const SQLITE_PROGRESS_OPS: i32 = 100;
 
 struct QueryDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> QueryDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         started: Instant,
         budget: Duration,
-    ) -> Result<Self, QueryError> {
-        connection
-            .progress_handler(
-                SQLITE_PROGRESS_OPS,
-                Some(move || started.elapsed() >= budget),
-            )
-            .map_err(|_| backend_error())?;
-        Ok(Self { connection })
+    ) -> Self {
+        connection.interrupt_after(started, budget);
+        Self { connection }
     }
 }
 
 impl Drop for QueryDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
     }
 }
 

@@ -28,7 +28,7 @@ use super::super::{
 use super::{deterministic_edge_id, deterministic_node_id};
 
 const EXTRACTOR_ID: &str = "builtin.rust-syntax";
-const EXTRACTOR_VERSION: &str = "1.0.0+tree-sitter-0.26.11.rust-0.24.2";
+const EXTRACTOR_VERSION: &str = "1.0.0+tree-sitter-0.27.3.rust-0.24.2";
 const MAX_SIGNATURE_BYTES: usize = 4 * 1024;
 const MAX_SOURCE_VALUE_BYTES: usize = 16 * 1024;
 

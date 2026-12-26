@@ -171,7 +171,7 @@ impl GraphQuery for SqliteGraphQuery<'_> {
             self.sidecar.connection(),
             started,
             Duration::from_millis(scope.budget.max_duration_ms),
-        )?;
+        );
 
         let mut nodes = BTreeMap::new();
         let mut edges = BTreeMap::new();
@@ -370,7 +370,7 @@ impl GraphQuery for SqliteGraphQuery<'_> {
             self.sidecar.connection(),
             started,
             Duration::from_millis(scope.budget.max_duration_ms),
-        )?;
+        );
         let assembly = self.assemble_context(&scope, request, started)?;
         drop(deadline);
 

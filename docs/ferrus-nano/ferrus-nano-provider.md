@@ -5,7 +5,7 @@ The first inference adapter targets **LM Studio's OpenAI-compatible
 Cargo feature. This implements #75; [CLI/HQ launch](ferrus-nano-launch.md) is implemented in #80.
 An OpenAI-compatible label alone does not establish endpoint or model compatibility.
 
-svir 0.1.7 encodes requests, classifies provider statuses, and decodes streaming
+svir encodes requests, classifies provider statuses, and decodes streaming
 answers. A reqwest transport retains Nano's HTTP policy, bounded error-body reads,
 and typed diagnostics. Engine retries and journal formats stay under Nano's control.
 
@@ -53,14 +53,15 @@ The adapter neither reads API keys from environment variables nor exports them t
 tool/MCP child environments. It never stores key contents or credential paths in
 session records. Unknown settings, including inline `api_key`, fail explicitly.
 
-HTTP is permitted only on loopback; other hosts require HTTPS. The base URL must
+HTTP is permitted only on loopback; other hosts require HTTPS, with certificates verified
+against the operating system's trust store. The base URL must
 use `/v1` and cannot contain userinfo, a query, or a fragment. Redirects, automatic
 HTTP retries, and environment proxy discovery are disabled. Authentication and
 unsupported endpoint errors do not trigger protocol fallback.
 
 Registration creates only `base_url`, `model`, and `reasoning_effort = "none"`.
 Existing settings files are preserved. `temperature` is optional and is absent from
-the request when omitted. The svir 0.1.7 adapter uses `f32` sampling precision;
+the request when omitted. The svir adapter uses `f32` sampling precision;
 when set, the journal and settings digest record the decimal value actually sent.
 Existing journal fields and records remain unchanged and readable.
 `context_tokens` is also optional: without it Nano does not impose a model context

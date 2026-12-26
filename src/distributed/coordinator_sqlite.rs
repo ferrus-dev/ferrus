@@ -13,6 +13,8 @@ use rusqlite::{
 };
 use thiserror::Error;
 
+use crate::sqlite_deadline::DeadlineConnection;
+
 use super::{
     coordinator::{
         AdvanceIndexJobRequest, ClaimIndexJobRequest, FailIndexJobRequest, IndexJobCoordinator,
@@ -27,37 +29,28 @@ use super::{
 
 pub(crate) const COORDINATOR_SCHEMA_VERSION: u32 = 1;
 const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const SQLITE_PROGRESS_OPS: i32 = 100;
 
 struct ReadDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> ReadDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         deadline: Instant,
     ) -> Result<Self, CoordinatorError> {
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or(CoordinatorError::ReadBudgetExceeded)?;
         connection.busy_timeout(remaining)?;
-        connection
-            .progress_handler(
-                SQLITE_PROGRESS_OPS,
-                Some(move || Instant::now() >= deadline),
-            )
-            .map_err(|error| {
-                let _ = connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
-                CoordinatorError::Database(error)
-            })?;
+        connection.interrupt_at(deadline);
         Ok(Self { connection })
     }
 }
 
 impl Drop for ReadDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
         let _ = self.connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
     }
 }
@@ -100,7 +93,7 @@ impl From<rusqlite::Error> for CoordinatorError {
 }
 
 pub struct SqliteIndexJobCoordinator {
-    connection: Connection,
+    connection: DeadlineConnection,
     limits: CoordinatorLimits,
 }
 
@@ -112,7 +105,10 @@ impl SqliteIndexJobCoordinator {
         let connection = Connection::open(path)?;
         connection.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
         initialize_schema(&connection)?;
-        Ok(Self { connection, limits })
+        Ok(Self {
+            connection: DeadlineConnection::new(connection)?,
+            limits,
+        })
     }
 
     fn lease_expiry(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, CoordinatorError> {

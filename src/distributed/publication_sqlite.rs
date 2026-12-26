@@ -29,6 +29,7 @@ use crate::{
         BuildId, Digest, EdgeId, EdgeTarget, GraphDiagnostic, GraphEdge, GraphNode, NodeId,
         PublishedViewName, RepoPath, SemanticKey, SnapshotId,
     },
+    sqlite_deadline::DeadlineConnection,
 };
 
 use super::{
@@ -53,16 +54,15 @@ use super::{
 
 pub(super) const STORAGE_SCHEMA_VERSION: u32 = 3;
 const NONCE_BYTES: usize = 12;
-const SQLITE_PROGRESS_OPS: i32 = 100;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct ReadDeadline<'connection> {
-    connection: &'connection Connection,
+    connection: &'connection DeadlineConnection,
 }
 
 impl<'connection> ReadDeadline<'connection> {
     fn install(
-        connection: &'connection Connection,
+        connection: &'connection DeadlineConnection,
         started: Instant,
         duration: Duration,
     ) -> Result<Self, RemoteStoreError> {
@@ -71,22 +71,14 @@ impl<'connection> ReadDeadline<'connection> {
         connection
             .busy_timeout(remaining)
             .map_err(RemoteStoreError::Database)?;
-        connection
-            .progress_handler(
-                SQLITE_PROGRESS_OPS,
-                Some(move || started.elapsed() >= duration),
-            )
-            .map_err(|error| {
-                let _ = connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
-                RemoteStoreError::Database(error)
-            })?;
+        connection.interrupt_after(started, duration);
         Ok(Self { connection })
     }
 }
 
 impl Drop for ReadDeadline<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+        self.connection.clear_deadline();
         let _ = self.connection.busy_timeout(SQLITE_BUSY_TIMEOUT);
     }
 }
@@ -173,7 +165,7 @@ struct EncryptedFact {
 }
 
 pub struct SqliteRemotePublicationStore {
-    connection: Connection,
+    connection: DeadlineConnection,
     key: LessSafeKey,
     limits: RemoteStoreLimits,
 }
@@ -201,7 +193,7 @@ impl SqliteRemotePublicationStore {
                 .map_err(|_| RemoteStoreError::Encryption)?,
         );
         Ok(Self {
-            connection,
+            connection: DeadlineConnection::new(connection)?,
             key,
             limits,
         })

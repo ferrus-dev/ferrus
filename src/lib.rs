@@ -19,5 +19,6 @@ pub mod project_memory;
 pub mod repository_graph;
 #[cfg(feature = "nano-openai")]
 mod shared;
+mod sqlite_deadline;
 #[cfg(feature = "nano-openai")]
 mod user_paths;
