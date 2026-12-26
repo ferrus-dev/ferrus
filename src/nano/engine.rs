@@ -127,9 +127,15 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         ensure!(self.started.is_none(), "Session already started");
 
         let start = Instant::now();
-        let deadline = start
-            .checked_add(Duration::from_millis(self.limits.elapsed_ms))
-            .ok_or_else(|| anyhow::anyhow!("Session deadline overflow"))?;
+        let deadline = self
+            .limits
+            .elapsed_ms
+            .map(|limit| {
+                start
+                    .checked_add(Duration::from_millis(limit))
+                    .ok_or_else(|| anyhow::anyhow!("Session deadline overflow"))
+            })
+            .transpose()?;
 
         self.started = Some(start);
         let input = match command {
@@ -295,7 +301,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
     async fn wait_for_input(
         &mut self,
         cancellation: &Cancellation,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<(), EndReason> {
         loop {
             let Some(commands) = self.commands.as_mut() else {
@@ -313,7 +319,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         }
     }
 
-    async fn drive(&mut self, cancellation: &Cancellation, deadline: Instant) -> EndReason {
+    async fn drive(&mut self, cancellation: &Cancellation, deadline: Option<Instant>) -> EndReason {
         loop {
             if let Some(reason) = self.stop(cancellation, deadline) {
                 return reason;
@@ -923,10 +929,10 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         committed
     }
 
-    fn stop(&self, cancellation: &Cancellation, deadline: Instant) -> Option<EndReason> {
+    fn stop(&self, cancellation: &Cancellation, deadline: Option<Instant>) -> Option<EndReason> {
         if cancellation.is_cancelled() {
             Some(EndReason::Cancelled)
-        } else if Instant::now() >= deadline {
+        } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             Some(EndReason::Limit(LimitKind::Elapsed))
         } else if self.budget.tokens() >= self.limits.tokens {
             Some(EndReason::Limit(LimitKind::Tokens))
@@ -967,15 +973,22 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
     }
 }
 
+async fn reached(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn interrupt<T>(
     future: impl std::future::Future<Output = T>,
     cancellation: &Cancellation,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<T, EndReason> {
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(EndReason::Cancelled),
-        _ = tokio::time::sleep_until(deadline) => Err(EndReason::Limit(LimitKind::Elapsed)),
+        _ = reached(deadline) => Err(EndReason::Limit(LimitKind::Elapsed)),
         output = future => Ok(output),
     }
 }

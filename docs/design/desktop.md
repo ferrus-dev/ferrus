@@ -27,6 +27,10 @@ in [Desktop application](../desktop.md).
 - An answer too large for one line becomes an error answer, so nothing waits for it forever.
 - The patch of a task is for reading, not for applying: the bridge leaves out the contents of binary
   files and ends the patch at a whole line within `PATCH_BYTES`.
+- A proposed specification or Outcome is an entry of its conversation. A decision names the draft it is
+  for, so one that arrives late cannot save another draft.
+- Conversations have two slots: one for work, one for writing and archiving specifications. A new
+  conversation ends the live one in its slot, and the window tells the user before it does.
 - When stdin closes, the bridge stops the agents it started and exits. An orphaned bridge must not
   keep working.
 
@@ -35,8 +39,20 @@ in [Desktop application](../desktop.md).
 - Opening a project reads it. A command of the user starts a conversation, turns on the queue, and
   changes `ferrus.toml`.
 - The bridge selects Nano for both roles in memory. It never writes the agents registered for HQ.
+- Only a save command of the user writes or archives a specification. A message sent while a draft waits
+  declines that draft, and Nano reads the message in the same turn.
+- A specification written by hand passes the same check as one from Nano, `check_new_spec` in
+  `src/specs.rs`, and always becomes a new file.
+- An archive conversation is for the specification it was started from, whatever is selected. The rules
+  of the archive are `archive_blocker` in the project registry: the page shows the reason, and the
+  operation itself checks again.
+- A specification is read only by a path that the bridge listed. It counts as archived when an archive
+  record exists and its file is gone or has no open milestone, and is then read from the archive.
 - Secrets do not leave the bridge: environment values of MCP servers are read back empty, and an empty
-  value keeps the saved one. Provider keys stay in their file.
+  value keeps the saved one. A provider key only goes in: the window learns whether there is one.
+- A provider key belongs to one address. It is a new owner-only file each time, and the settings file
+  names it, so the address and its key change in one step. Another address without a key of its own drops
+  the saved one. A key file the user made is neither changed nor deleted.
 - MCP servers of a project are machine-local, in `nano-mcp.toml` of its data directory. A repository
   cannot bring a server with it, since a stdio server is a program that runs as the user.
 - A skill is untrusted text until the user has seen it. Installation names the digest of the version

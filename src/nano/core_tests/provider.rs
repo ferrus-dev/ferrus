@@ -85,7 +85,7 @@ async fn turn_tool_token_retry_and_context_limits_are_enforced() {
 #[tokio::test(start_paused = true)]
 async fn stalled_provider_cannot_hide_elapsed_budget() {
     let mut budget = limits();
-    budget.elapsed_ms = 20;
+    budget.elapsed_ms = Some(20);
     let provider = ScriptedProvider {
         turns: VecDeque::from([Ok(VecDeque::new())]),
         stall: true,

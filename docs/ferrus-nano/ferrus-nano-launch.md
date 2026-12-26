@@ -94,13 +94,15 @@ They wait for the user's first message and never claim a managed task.
 Stdin stays open for UTF-8 JSONL commands. Each newline-terminated frame, including its newline,
 is at most 4,096 bytes. Unknown versions, fields, commands, malformed JSON, oversized frames,
 and incomplete final frames fail explicitly. One start is accepted; subsequent input can activate
-interaction, queue steering, or cancel.
+interaction, queue steering, or cancel. `decide` answers a proposed write of a
+[definition session](ferrus-nano-supervisor.md) and is refused everywhere else.
 EOF after start also cancels. Closing stdin immediately after start is not a batch-run interface.
 
 ```json
 {"version":1,"command":"start"}
 {"version":1,"command":"interact"}
 {"version":1,"command":{"steer":{"text":"Keep the public API stable."}}}
+{"version":1,"command":{"decide":{"call_id":"call-3","approved":true}}}
 {"version":1,"command":"cancel"}
 ```
 

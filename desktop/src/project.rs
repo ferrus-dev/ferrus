@@ -5,7 +5,9 @@ use crate::{
     link::{Incoming, Link, Reply},
     locate::Ferrus,
 };
-use ferrus::bridge::{Activity, Answer, Command, Event, Level, ProjectState, Run};
+use ferrus::bridge::{
+    Activity, Answer, Command, ConversationKind, Event, Level, ProjectState, Run,
+};
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
 use std::{path::Path, sync::atomic::AtomicU64};
@@ -151,18 +153,40 @@ impl Project {
             return;
         }
         self.chat.pending.clear();
+        self.chat.kind = self.kind_of(&run_id);
+        self.chat.spec = None;
         self.chat.open(run_id.clone());
         self.order(Command::OpenConversation { run_id }, cx);
         cx.emit(ProjectEvent::Chat(Change::Reset));
         cx.notify();
     }
 
+    /// The runs of tasks are not among the conversations, and are not for specifications.
+    fn kind_of(&self, run_id: &str) -> ConversationKind {
+        self.state
+            .iter()
+            .flat_map(|state| &state.conversations)
+            .find(|conversation| conversation.run_id == run_id)
+            .map(|conversation| conversation.kind)
+            .unwrap_or_default()
+    }
+
     /// Clear the screen for a new conversation. Nothing starts until the first message.
-    pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
-        self.chat = Conversation::default();
+    pub fn new_conversation(&mut self, kind: ConversationKind, cx: &mut Context<Self>) {
+        self.chat = Conversation::new(kind);
         self.order(Command::CloseConversation, cx);
         cx.emit(ProjectEvent::Chat(Change::Reset));
         cx.notify();
+    }
+
+    /// Have Nano sum up a completed specification, to be archived with what it writes.
+    pub fn archive(&mut self, path: String, title: &str, cx: &mut Context<Self>) {
+        self.new_conversation(ConversationKind::Archive, cx);
+        self.chat.spec = Some(path);
+        self.say(
+            format!("Archive \"{title}\": sum up what was delivered."),
+            cx,
+        );
     }
 
     /// Send a message, starting a conversation for it when none is open.
@@ -176,12 +200,18 @@ impl Project {
         cx.notify();
 
         let run_id = self.chat.run_id.clone();
+        let kind = self.chat.kind;
+        let spec = self.chat.spec.clone();
         cx.spawn(async move |this, cx| {
             let sent = async {
                 let run_id = match run_id {
                     Some(run_id) => run_id,
                     None => {
-                        let command = Command::StartConversation { model: None };
+                        let command = Command::StartConversation {
+                            kind,
+                            spec,
+                            model: None,
+                        };
                         let answer = this
                             .update(cx, |this, _| this.request(command))
                             .map_err(|_| GONE.to_owned())?
@@ -225,6 +255,32 @@ impl Project {
         .detach();
     }
 
+    /// Save the draft on screen.
+    pub fn save_draft(&mut self, cx: &mut Context<Self>) {
+        let (Some(run_id), Some(draft)) = (&self.chat.run_id, self.chat.undecided()) else {
+            return;
+        };
+        let draft_id = draft.id.clone();
+        let answer = self.request(Command::SaveDraft {
+            run_id: run_id.clone(),
+            draft_id: draft_id.clone(),
+        });
+        let change = self.chat.save(Some(draft_id));
+        cx.emit(ProjectEvent::Chat(change));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = answer.await {
+                let _ = this.update(cx, |this, cx| {
+                    let change = this.chat.save(None);
+                    cx.emit(ProjectEvent::Chat(change));
+                    cx.emit(ProjectEvent::Notice(Level::Error, error.into()));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Whether closing the application would stop an agent in the middle of its work.
     pub fn is_working(&self) -> bool {
         self.link.is_some()
@@ -235,13 +291,14 @@ impl Project {
                     .is_some_and(|state| state.runs.iter().any(is_active)))
     }
 
-    pub fn live_conversation(&self) -> Option<&str> {
-        self.state
-            .as_ref()?
-            .conversations
-            .iter()
-            .find(|conversation| conversation.live)
-            .map(|conversation| conversation.run_id.as_str())
+    /// Whether starting a conversation of this kind would end another.
+    pub fn has_live(&self, kind: ConversationKind) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            state
+                .conversations
+                .iter()
+                .any(|conversation| conversation.live && conversation.kind.slot() == kind.slot())
+        })
     }
 
     pub fn activity(&self) -> Option<&Activity> {

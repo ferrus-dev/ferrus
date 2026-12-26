@@ -3,12 +3,12 @@
 use super::io::Output;
 use crate::nano::{
     conversation::{Records, outcome_text},
-    session::{EndReason, SessionEvent},
-    tools::ToolOutcome,
+    session::{EndReason, LimitKind, SessionEvent},
+    tools::{ToolCall, ToolError, ToolOutcome},
     wire::{self, ObservedEvents},
 };
 use anyhow::Result;
-use ferrus::bridge::{Activity, Entry, Event, TranscriptUpdate};
+use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, TranscriptUpdate};
 use std::path::PathBuf;
 
 const ENTRY_BYTES: usize = 256 * 1024;
@@ -20,11 +20,55 @@ pub(super) struct Shown {
     pub(super) run_id: String,
     records: Records,
     reset: bool,
-    activity: Activity,
+    progress: Progress,
     tokens: u64,
     live: bool,
     rejected: Option<String>,
     seen_rejection: Option<String>,
+}
+
+/// What the session does now, as its records tell.
+struct Progress {
+    activity: Activity,
+    /// The proposal without a result yet.
+    draft: Option<String>,
+}
+
+impl Progress {
+    fn follow(&mut self, event: &SessionEvent) -> Option<Entry> {
+        if let Some(next) = activity_of(event) {
+            self.activity = next;
+        }
+
+        let is_draft = |id: &String| self.draft.as_ref() == Some(id);
+        match event {
+            SessionEvent::ToolIntent { call_id, call, .. } if proposal(call).is_some() => {
+                self.draft = Some(call_id.clone());
+                self.activity = Activity::Deciding;
+            }
+            // The user approved it, and Ferrus saves it now.
+            SessionEvent::ToolStarted { call_id } if is_draft(call_id) => {
+                self.activity = Activity::Working;
+            }
+            SessionEvent::ToolResult { call_id, outcome } if is_draft(call_id) => {
+                self.draft = None;
+                return Some(Entry::DraftResult {
+                    id: call_id.clone(),
+                    outcome: decided(outcome),
+                });
+            }
+            _ => {}
+        }
+
+        entry_of(event)
+    }
+
+    /// The draft on screen that waits for the user's decision.
+    fn undecided(&self) -> Option<&str> {
+        self.draft
+            .as_deref()
+            .filter(|_| self.activity == Activity::Deciding)
+    }
 }
 
 impl Shown {
@@ -33,7 +77,10 @@ impl Shown {
             records: Records::new(path, run_id.clone()),
             run_id,
             reset: true,
-            activity: Activity::Starting,
+            progress: Progress {
+                activity: Activity::Starting,
+                draft: None,
+            },
             tokens: 0,
             live: false,
             rejected: None,
@@ -56,11 +103,15 @@ impl Shown {
         }
     }
 
+    pub(super) fn undecided(&self) -> Option<&str> {
+        self.progress.undecided()
+    }
+
     /// `live` says whether it takes messages, `running` whether its process is alive at all.
     pub(super) fn poll(&mut self, live: bool, running: bool) -> Result<Option<TranscriptUpdate>> {
         let mut entries = Vec::new();
         let mut accepted = Vec::new();
-        let (activity, tokens) = (&mut self.activity, &mut self.tokens);
+        let (progress, tokens) = (&mut self.progress, &mut self.tokens);
         let mut changed = self.reset;
         for _ in 0..BATCHES {
             let more = self.records.poll(|record| {
@@ -72,11 +123,7 @@ impl Shown {
                     accepted.push(id.clone());
                 }
 
-                if let Some(next) = activity_of(&record.event) {
-                    *activity = next;
-                }
-
-                entries.extend(entry_of(&record.event));
+                entries.extend(progress.follow(&record.event));
             })?;
             changed |= more;
             if !more {
@@ -84,14 +131,14 @@ impl Shown {
             }
         }
 
-        if !running && !matches!(self.activity, Activity::Ended { .. }) {
-            self.activity = Activity::Ended {
+        if !running && !matches!(self.progress.activity, Activity::Ended { .. }) {
+            self.progress.activity = Activity::Ended {
                 reason: "Interrupted".into(),
             };
             changed = true;
         }
 
-        let live = live && !matches!(self.activity, Activity::Ended { .. });
+        let live = live && !matches!(self.progress.activity, Activity::Ended { .. });
         changed |= live != self.live || self.rejected.is_some();
         self.live = live;
         if !changed {
@@ -104,7 +151,7 @@ impl Shown {
             entries,
             accepted,
             rejected: self.rejected.take(),
-            activity: self.activity.clone(),
+            activity: self.progress.activity.clone(),
             tokens: self.tokens,
             live,
         }))
@@ -132,10 +179,12 @@ fn activity_of(event: &SessionEvent) -> Option<Activity> {
 fn ending(reason: &EndReason) -> String {
     match reason {
         EndReason::Cancelled => "Stopped".into(),
+        EndReason::Interrupted => "Interrupted".into(),
         EndReason::Submitted => "Submitted for review".into(),
         EndReason::ReviewCompleted => "Review finished".into(),
         EndReason::ConsultationResponded => "Consultation answered".into(),
         EndReason::ModelFinished | EndReason::DefinitionCompleted => "Finished".into(),
+        EndReason::Limit(LimitKind::Elapsed) => "Reached the session time limit".into(),
         EndReason::Limit(kind) => format!("Reached the session limit: {kind:?}"),
         EndReason::ProviderFailed => "The model server failed".into(),
         EndReason::ProviderProtocol => "The model server sent something Nano cannot read".into(),
@@ -170,6 +219,12 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
                 None => format!("{error:?}"),
             },
         },
+        SessionEvent::ToolIntent { call_id, call, .. } if let Some(text) = proposal(call) => {
+            Entry::Draft {
+                id: call_id.clone(),
+                text,
+            }
+        }
         SessionEvent::ToolIntent { call_id, call, .. } => Entry::ToolCall {
             id: call_id.clone(),
             name: call.name.clone(),
@@ -182,6 +237,38 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
         },
         _ => return None,
     })
+}
+
+/// The text a call proposes to save. Nano shows it whole: its size is limited.
+fn proposal(call: &ToolCall) -> Option<String> {
+    let field = match call.name.as_str() {
+        "create_spec" => "/markdown",
+        "archive_spec" => "/input/outcome",
+        _ => return None,
+    };
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    arguments.pointer(field)?.as_str().map(str::to_owned)
+}
+
+fn decided(outcome: &ToolOutcome) -> DraftOutcome {
+    match outcome {
+        ToolOutcome::Success(value) => DraftOutcome::Saved {
+            path: value["path"].as_str().unwrap_or_default().to_owned(),
+        },
+        ToolOutcome::Failed(ToolError::Denied) => DraftOutcome::Declined,
+        ToolOutcome::Failed(ToolError::Interrupted) => DraftOutcome::Undecided,
+        ToolOutcome::Failed(ToolError::Arguments { message }) => DraftOutcome::Failed {
+            text: message.clone(),
+        },
+        ToolOutcome::Failed(_) => DraftOutcome::Failed {
+            text: result_text(outcome),
+        },
+        ToolOutcome::Unknown(_) => DraftOutcome::Failed {
+            text:
+                "Ferrus could not confirm that this was saved. Look at the list of specifications."
+                    .into(),
+        },
+    }
 }
 
 /// The model writes its arguments on one line, and not always as valid JSON.
@@ -344,6 +431,80 @@ mod tests {
         let image = serde_json::json!({"content":[{"type":"image","data":"AA"}]});
         assert!(result(image).contains("image"));
         assert_eq!(result(serde_json::json!("plain")), "plain");
+    }
+
+    #[test]
+    fn a_draft_waits_for_the_user_and_says_what_became_of_it() {
+        let mut progress = Progress {
+            activity: Activity::Starting,
+            draft: None,
+        };
+        let mut turn = |id: &str, arguments: &str, outcome: ToolOutcome| {
+            let call = ToolCall {
+                provider_call_id: id.into(),
+                name: "create_spec".into(),
+                arguments: arguments.into(),
+            };
+            let proposed = progress.follow(&SessionEvent::ToolIntent {
+                call_id: id.into(),
+                call,
+                effect_plan: None,
+                start_recorded: true,
+            });
+            let undecided = progress.undecided().map(str::to_owned);
+            let settled = progress.follow(&SessionEvent::ToolResult {
+                call_id: id.into(),
+                outcome,
+            });
+            assert_eq!(progress.undecided(), None);
+            (proposed, undecided, settled)
+        };
+
+        let draft = r##"{"markdown":"# Quiet hours"}"##;
+        for (id, outcome, expected) in [
+            (
+                "call-1",
+                ToolOutcome::Failed(ToolError::Denied),
+                DraftOutcome::Declined,
+            ),
+            (
+                "call-2",
+                ToolOutcome::Failed(ToolError::arguments("No milestones")),
+                DraftOutcome::Failed {
+                    text: "No milestones".into(),
+                },
+            ),
+            (
+                "call-3",
+                ToolOutcome::Success(serde_json::json!({"path":"docs/specs/a.md"})),
+                DraftOutcome::Saved {
+                    path: "docs/specs/a.md".into(),
+                },
+            ),
+            (
+                "call-4",
+                ToolOutcome::Failed(ToolError::Interrupted),
+                DraftOutcome::Undecided,
+            ),
+        ] {
+            let id = id.to_owned();
+            let (proposed, undecided, settled) = turn(&id, draft, outcome);
+            assert!(matches!(proposed, Some(Entry::Draft { text, .. }) if text == "# Quiet hours"));
+            assert_eq!(undecided.as_ref(), Some(&id));
+            let outcome = expected;
+            assert_eq!(settled, Some(Entry::DraftResult { id, outcome }));
+        }
+
+        // Nothing to decide on: the call has nothing to read.
+        for arguments in ["{", "[1]", "{}"] {
+            let failed = ToolOutcome::Failed(ToolError::InvalidArguments);
+            let (proposed, undecided, settled) = turn("call-5", arguments, failed);
+            assert!(matches!(proposed, Some(Entry::ToolCall { .. })) && undecided.is_none());
+            assert!(matches!(
+                settled,
+                Some(Entry::ToolResult { failed: true, .. })
+            ));
+        }
     }
 
     #[test]

@@ -193,7 +193,7 @@ impl FileJournal {
     }
 
     /// Repair only an unterminated final line. Complete corrupt records fail closed.
-    /// Charge the remaining elapsed budget and end any interrupted attempt durably.
+    /// Charge the remaining elapsed budget, if there is one, and end any interrupted attempt durably.
     /// Opening a journal never executes or resumes recorded effects.
     pub(crate) fn recover(directory: &Path, quotas: Quotas) -> Result<(Self, Vec<Record>)> {
         let (mut journal, mut records) = Self::recover_open(directory, quotas)?;
@@ -289,7 +289,13 @@ impl FileJournal {
     }
 
     pub(crate) fn seal_interrupted(&mut self, records: &mut Vec<Record>) -> Result<()> {
-        self.seal_with(records, EndReason::Limit(LimitKind::Elapsed))
+        let reason = match records.first().map(|record| &record.event) {
+            Some(SessionEvent::Started { limits, .. }) if limits.elapsed_ms.is_none() => {
+                EndReason::Interrupted
+            }
+            _ => EndReason::Limit(LimitKind::Elapsed),
+        };
+        self.seal_with(records, reason)
     }
 
     pub(crate) fn seal_with(&mut self, records: &mut Vec<Record>, reason: EndReason) -> Result<()> {
@@ -303,7 +309,7 @@ impl FileJournal {
             // Exhaust the remaining allowance even at a complete checkpoint;
             // keep pending effects and token reservations for reconciliation.
             let mut budget = self.state.budget.clone();
-            budget.elapsed_ms = budget.elapsed_ms.max(limits.elapsed_ms);
+            budget.elapsed_ms = budget.elapsed_ms.max(limits.elapsed_ms.unwrap_or_default());
 
             records.push(self.append(SessionEvent::Ended { reason }, &budget)?);
         }

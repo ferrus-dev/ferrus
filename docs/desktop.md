@@ -1,8 +1,9 @@
 # Desktop application
 
-A window over your Ferrus projects: pick one on the left, talk to Nano about it, and queue tasks that
-Nano implements and reviews. The application is experimental, is built from source, and works with
-[Nano](ferrus-nano/ferrus-nano-launch.md) only. External agents stay in [HQ](cli-and-runtime.md).
+A window over your Ferrus projects: pick one on the left, talk to Nano about it, write and archive
+specifications, and queue tasks that Nano implements and reviews. The application is experimental, is
+built from source, and works with [Nano](ferrus-nano/ferrus-nano-launch.md) only. External agents stay
+in [HQ](cli-and-runtime.md).
 
 ## Build and run
 
@@ -56,6 +57,38 @@ A chat is a [direct conversation](ferrus-nano/ferrus-nano-interactive.md) in the
 Nano reads and edits your files, not a worktree. A project has one live chat. Starting another ends
 it, and ended chats stay readable. The stop button ends the chat as well, as `/cancel` does in HQ.
 
+## Specifications
+
+The page lists the specifications in the spec directory of the project, and below them the archive.
+An archived one is marked with the date, and is shown as it was archived, with its Outcome. Open a
+specification to see its milestones, the tasks of each, and the whole text.
+
+There are two ways to write one. Both save a new file in the spec directory and select it, and neither
+replaces a specification you have.
+
+**Write by hand** opens an editor with the outline from `.ferrus/SPEC_TEMPLATE.md`, and a preview.
+
+- Saving checks what tasks need: a title, and milestones that each have a title and an ID of its own. It
+  says what is missing.
+- An unsaved text stays while you look at other pages, and the application asks before it quits. It is
+  not kept after that.
+
+**Write with Nano** starts a conversation in which Nano reads the project, asks what is unclear, and
+proposes a draft. It cannot edit files or run commands there.
+
+- Nothing is written until you press "Save specification". Words in the conversation do not save it.
+- To change the draft, write what should be different. Nano then proposes another one.
+- Saving ends the conversation, which stays readable.
+- A project has one live conversation about specifications, beside its live chat.
+
+**Archive** on the page of a specification closes it once its milestones are done and its tasks are
+finished. Until then the button is off, and its tooltip says what is missing. Nano reads what the tasks
+delivered and proposes the Outcome section. Nothing is archived until you press "Archive specification",
+and a message asks for another text, as with a draft. If another specification is the current one, it
+stays current.
+
+Running milestones is not in the window yet. Use HQ for it.
+
 ## Tasks
 
 Describe a task and add it to the queue. While the queue is on, Nano works on each task in its own
@@ -70,16 +103,25 @@ the first 4 MiB and says so.
 - Nano reviews frozen submissions, which needs the
   [repository graph](cli-and-runtime.md#repository-graph-and-project-memory). When it is off, the
   window offers to turn it on in `ferrus.toml`.
+- Tasks need a Git repository, with or without commits. In a folder that has none, Nano edits the folder
+  itself and its submission cannot be reviewed: run `git init` there first.
 - The queue is off each time a project is opened. The agents registered for HQ are not changed.
 - Closing the window stops the agents it started, after a question if any is working. Unfinished
   tasks stay in the queue.
-- Planning, specifications, and milestones are not in the window yet. Use HQ for them.
 
 ## Settings
 
-**Model.** The server, model, and reasoning effort Nano uses, shared by every project on this
-computer. This is Nano's [provider file](ferrus-nano/ferrus-nano-provider.md); the window keeps the
-settings in it that it does not show, such as the key file.
+**Model.** The server, its API key, the model, reasoning effort, and session time limit Nano uses,
+shared by every project on this computer. This is Nano's [provider
+file](ferrus-nano/ferrus-nano-provider.md); the window keeps the settings in it that it does not show.
+
+- The list of models comes from the server when you open the page. The button beside it asks again, for
+  example after you changed the address. A model the server does not list can be entered by its ID.
+- An API key goes into a file of its own beside the provider file, readable only by you. The window shows
+  that there is one, never the key, and it is not sent before you save or refresh the list of models. A
+  key is for one server: saving another address without a new key removes it.
+- There is no session time limit unless you set one. The time Nano waits for you counts as well. The
+  [other limits of a session](ferrus-nano/ferrus-nano-sessions.md#budgets) stay.
 
 **MCP servers.** Servers for this project, over HTTP or as a program on this computer. "Check"
 connects and lists the tools, and you choose which of them Nano may call. The

@@ -9,7 +9,7 @@ use crate::{
     ui,
     workspace::{Page, Workspace},
 };
-use ferrus::bridge::Project;
+use ferrus::bridge::{ConversationKind, Project};
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FontWeight, KeyBinding,
     Menu, MenuItem, PathPromptOptions, PromptLevel, SharedString, Stateful, Subscription, Window,
@@ -121,7 +121,9 @@ impl Desktop {
         });
         shortcut(window, cx, |this, _: &NewChat, window, cx| {
             if let Some(workspace) = this.workspace().cloned() {
-                workspace.update(cx, |workspace, cx| workspace.new_chat(window, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.new_chat(ConversationKind::Work, window, cx);
+                });
             }
         });
         shortcut(window, cx, |this, _: &ToggleSidebar, _, cx| {
@@ -221,9 +223,10 @@ impl Desktop {
         if !self.opened.contains_key(&id) {
             let project = cx.new(|cx| project::Project::open(info, ferrus, cx));
             let of = id.clone();
-            cx.subscribe(&project, move |this, _, event, _| {
+            cx.subscribe(&project, move |this, project, event, cx| {
                 if let ProjectEvent::Started(run_id) = event {
-                    this.history.name_chat(&of, run_id);
+                    let kind = project.read(cx).chat.kind;
+                    this.history.name_chat(&of, kind, run_id);
                 }
             })
             .detach();
@@ -314,7 +317,14 @@ impl Desktop {
             .filter(|project| project.is_working())
             .map(|project| project.info.name.clone())
             .collect();
-        if working.is_empty() {
+        let unsaved: Vec<_> = self
+            .opened
+            .values()
+            .map(|workspace| workspace.read(cx))
+            .filter(|workspace| workspace.has_unsaved_text(cx))
+            .map(|workspace| workspace.project.read(cx).info.name.clone())
+            .collect();
+        if working.is_empty() && unsaved.is_empty() {
             cx.quit();
             return true;
         }
@@ -323,13 +333,28 @@ impl Desktop {
             return false;
         }
 
+        let mut losses = Vec::new();
+        if !working.is_empty() {
+            losses.push(format!(
+                "Quitting stops Nano in: {}. Unfinished tasks stay in the queue.",
+                working.join(", ")
+            ));
+        }
+        if !unsaved.is_empty() {
+            losses.push(format!(
+                "A specification written by hand is not saved in: {}.",
+                unsaved.join(", ")
+            ));
+        }
+
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Nano is still working",
-            Some(&format!(
-                "Quitting stops it in: {}. Unfinished tasks stay in the queue.",
-                working.join(", ")
-            )),
+            if working.is_empty() {
+                "Quit without saving?"
+            } else {
+                "Nano is still working"
+            },
+            Some(&losses.join("\n\n")),
             &["Quit", "Cancel"],
             cx,
         );
@@ -465,6 +490,7 @@ impl Desktop {
         let page = view.page;
         let project = view.project.read(cx);
         let shown = project.chat.run_id.clone();
+        let kind = project.chat.kind;
         let state = project.state.as_ref();
         let conversations: Vec<_> = state
             .iter()
@@ -498,27 +524,52 @@ impl Desktop {
         })
         .on_click(move |_, _, cx| target.update(cx, |view, cx| view.show(Page::Tasks, cx)));
         let target = workspace.clone();
+        let new_spec = page == Page::Chat && shown.is_none() && kind != ConversationKind::Work;
+        let specs = go(
+            "specs",
+            IconName::ScrollText,
+            "Specifications",
+            matches!(page, Page::Specs | Page::Spec | Page::WriteSpec) || new_spec,
+        )
+        .on_click(move |_, window, cx| target.update(cx, |view, cx| view.open_specs(window, cx)));
+        let target = workspace.clone();
         let settings = go(
             "settings",
             IconName::Settings,
             "Settings",
             page == Page::Settings,
         )
-        .on_click(move |_, _, cx| target.update(cx, |view, cx| view.show(Page::Settings, cx)));
+        .on_click(move |_, window, cx| {
+            target.update(cx, |view, cx| view.open_settings(window, cx));
+        });
         let target = workspace.clone();
         let fresh = go(
             "new-chat",
             IconName::SquarePen,
             "New chat",
-            page == Page::Chat && !is_history && shown.is_none(),
+            page == Page::Chat && !is_history && shown.is_none() && !new_spec,
         )
-        .on_click(move |_, window, cx| target.update(cx, |view, cx| view.new_chat(window, cx)));
+        .on_click(move |_, window, cx| {
+            target.update(cx, |view, cx| {
+                view.new_chat(ConversationKind::Work, window, cx)
+            });
+        });
 
         let chats = conversations.into_iter().enumerate().map(|(index, chat)| {
             let active = page == Page::Chat && shown.as_ref() == Some(&chat.run_id);
             let target = workspace.clone();
-            let title = chat.title.unwrap_or_else(|| "New chat".into());
+            let title = chat.title.unwrap_or_else(|| match chat.kind {
+                ConversationKind::Work => "New chat".into(),
+                ConversationKind::Spec => "New specification".into(),
+                ConversationKind::Archive => "Archiving".into(),
+            });
+            let icon = match chat.kind {
+                ConversationKind::Work => None,
+                ConversationKind::Spec => Some(IconName::ScrollText),
+                ConversationKind::Archive => Some(IconName::Archive),
+            };
             entry(("chat", index), active, cx)
+                .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(colors.dim)))
                 .child(
                     div()
                         .flex_1()
@@ -546,6 +597,7 @@ impl Desktop {
             .gap(px(1.))
             .pl(px(10.))
             .pb_2()
+            .child(specs)
             .child(tasks)
             .child(settings)
             .child(fresh)

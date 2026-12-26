@@ -96,6 +96,16 @@ pub(crate) enum CommandKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
     },
+    Decide(Decision),
+}
+
+/// The user's answer to a proposed definition. It names the call whose content was on screen, so
+/// a late answer cannot confirm another draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    pub call_id: String,
+    pub approved: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -570,6 +580,15 @@ mod tests {
         assert_eq!(
             read_command(&mut Cursor::new(bytes)).unwrap(),
             Some(CommandKind::Start)
+        );
+        let decide =
+            b"{\"version\":1,\"command\":{\"decide\":{\"call_id\":\"call-3\",\"approved\":true}}}\n";
+        assert_eq!(
+            read_command(&mut Cursor::new(decide)).unwrap(),
+            Some(CommandKind::Decide(Decision {
+                call_id: "call-3".into(),
+                approved: true
+            }))
         );
         for invalid in [
             b"{\"version\":2,\"command\":\"start\"}\n".to_vec(),

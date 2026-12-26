@@ -176,6 +176,14 @@ impl InputWriter {
             .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
     }
 
+    #[cfg(feature = "bridge")]
+    pub(crate) fn decide(&self, call_id: String, approved: bool) -> Result<()> {
+        let decision = wire::Decision { call_id, approved };
+        self.sender
+            .try_send(CommandKind::Decide(decision))
+            .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }

@@ -467,44 +467,6 @@ pub async fn spawn_headless_executor_with_env(
     .await
 }
 
-pub(super) async fn spawn_native_interactive_executor_with_env(
-    agent: &dyn ExecutorAgent,
-    name: &str,
-    index: u32,
-    debug: bool,
-    env: Vec<(&'static str, String)>,
-    workspace: Option<HeadlessWorkspace>,
-) -> Result<HeadlessHandle> {
-    anyhow::ensure!(
-        agent.capabilities().native && agent.capabilities().interactive,
-        "Native interactive Executor is unavailable"
-    );
-    agent.validate_interactive_launch(ROLE_EXECUTOR, index)?;
-    let mut command = agent.spawn_with_index(AgentRunMode::Interactive { prompt: None }, index)?;
-    if !env
-        .iter()
-        .any(|(key, value)| *key == ENV_TASK_ID && !value.is_empty())
-    {
-        command.arg("--taskless");
-        command
-            .env_remove(ENV_TASK_ID)
-            .env_remove(ENV_BASELINE_TREE);
-    }
-
-    spawn_headless(HeadlessSpawn {
-        agent_type: agent.name(),
-        command,
-        prompt_transport: HeadlessPromptTransport::Jsonl,
-        role: ROLE_EXECUTOR,
-        name,
-        prompt: "",
-        debug,
-        env,
-        workspace,
-    })
-    .await
-}
-
 #[derive(Debug, Clone)]
 pub struct HeadlessWorkspace {
     pub workspace_dir: PathBuf,
@@ -729,7 +691,7 @@ async fn spawn_headless(mut request: HeadlessSpawn<'_>) -> Result<HeadlessHandle
         request.role,
         request.name,
         pid,
-        if executor_reservation.is_some() && task_id.is_none() {
+        if native && task_id.is_none() {
             Some("current")
         } else {
             task_id.as_deref()
@@ -969,6 +931,9 @@ impl Drop for SetupChild {
 
 mod logging;
 use logging::*;
+
+mod native;
+pub(super) use native::*;
 
 #[cfg(test)]
 #[path = "agent_manager_tests.rs"]

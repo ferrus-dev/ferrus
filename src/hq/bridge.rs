@@ -7,7 +7,8 @@
 use super::*;
 use crate::config::HqAgentConfig;
 use ferrus::bridge::{
-    self as protocol, Answer, Command as Action, Event, Level, ProjectState, Request,
+    self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
+    Request,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,6 +18,7 @@ mod io;
 mod project;
 mod provider;
 mod servers;
+mod specs;
 mod transcript;
 
 const TRANSCRIPT_TICK: Duration = Duration::from_millis(100);
@@ -120,7 +122,9 @@ impl Bridge {
     /// Answer now, or return `None` for work that answers from its own task.
     async fn dispatch(&mut self, id: u64, action: Action) -> Option<Result<Answer>> {
         let result = match action {
-            Action::StartConversation { model } => self.start_conversation(model).await,
+            Action::StartConversation { kind, spec, model } => {
+                self.start_conversation(kind, spec, model).await
+            }
             Action::OpenConversation { run_id } => self.open_conversation(run_id),
             Action::CloseConversation => {
                 self.shown = None;
@@ -132,6 +136,15 @@ impl Bridge {
                 text,
             } => self.send_message(&run_id, input_id, text),
             Action::CancelConversation { run_id } => self.cancel_conversation(&run_id),
+            Action::SaveDraft { run_id, draft_id } => self.save_draft(&run_id, draft_id),
+            Action::ListSpecs => specs::list().await.map(|specs| Answer::Specs { specs }),
+            Action::ReadSpec { path } => specs::read(&path).await.map(|spec| Answer::Spec { spec }),
+            Action::ReadSpecTemplate => specs::template()
+                .await
+                .map(|text| Answer::SpecTemplate { text }),
+            Action::CreateSpec { markdown } => specs::create(markdown)
+                .await
+                .map(|path| Answer::SpecCreated { path }),
             Action::EnqueueTask { description } => {
                 crate::server::tools::enqueue_task::run(description, None, None)
                     .await
@@ -148,12 +161,12 @@ impl Bridge {
             Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
             Action::SetQueue { running, model } => self.set_queue(running, model).await,
             Action::ReadProvider => provider::read().map(|provider| Answer::Provider { provider }),
-            Action::SaveProvider { provider } => {
-                provider::save(&provider).map(|provider| Answer::Provider { provider })
+            Action::SaveProvider { provider, key } => {
+                provider::save(&provider, &key).map(|provider| Answer::Provider { provider })
             }
-            Action::ListModels { base_url } => {
+            Action::ListModels { base_url, key } => {
                 return self.spawn(id, async move {
-                    let models = provider::models(base_url.as_deref()).await?;
+                    let models = provider::models(base_url.as_deref(), key.as_ref()).await?;
                     Ok(Answer::Models { models })
                 });
             }
@@ -238,12 +251,43 @@ impl Bridge {
         None
     }
 
-    async fn start_conversation(&mut self, model: Option<String>) -> Result<Answer> {
-        self.end_conversation().await?;
+    async fn start_conversation(
+        &mut self,
+        kind: ConversationKind,
+        spec: Option<String>,
+        model: Option<String>,
+    ) -> Result<Answer> {
+        // A specification that cannot be archived must not end the conversation in its place.
+        let archive = match (kind, spec) {
+            (ConversationKind::Archive, Some(path)) => {
+                let prompt = specs::archive_prompt(&path).await?;
+                Some((path, prompt))
+            }
+            (ConversationKind::Archive, None) => anyhow::bail!("Which specification to archive?"),
+            _ => None,
+        };
+        let name = match kind {
+            ConversationKind::Work => self.ctx.executor_agent_id()?,
+            ConversationKind::Spec | ConversationKind::Archive => self.ctx.supervisor_agent_id()?,
+        };
+        self.end_conversation(&name).await?;
         // A bridge that crashed leaves a run holding the workspace slot until recovery.
         crate::project::recover_runtime_state().await?;
         self.use_nano(model);
         self.ctx.reap_exited_headless().await;
+        if let Some((path, prompt)) = archive {
+            let mode = crate::agents::DefinitionMode::Archive;
+            return self
+                .start_definition(name, mode, &prompt, Some(&path))
+                .await;
+        }
+        if kind == ConversationKind::Spec {
+            prepare_spec_session_files().await?;
+            let mode = crate::agents::DefinitionMode::Spec;
+            let prompt = agent_manager::supervisor_spec_prompt();
+            return self.start_definition(name, mode, prompt, None).await;
+        }
+
         self.ctx.executor_interactive().await?;
         // The bridge reads the journal itself, with typed entries.
         let view = self
@@ -254,14 +298,38 @@ impl Bridge {
         self.open_conversation(view.run_id.clone())
     }
 
-    /// The workspace has one conversation slot, and starting again would return to the live one.
-    async fn end_conversation(&mut self) -> Result<()> {
-        let live = self
+    /// The same session as `/spec` or `/archive-spec` in HQ, with its confirmation in the frontend.
+    async fn start_definition(
+        &mut self,
+        name: String,
+        mode: crate::agents::DefinitionMode,
+        prompt: &str,
+        spec: Option<&str>,
+    ) -> Result<Answer> {
+        let agent = self
             .ctx
-            .headless
-            .values()
-            .find(|handle| handle.task_id.is_none() && handle.is_alive());
-        let Some(handle) = live else {
+            .supervisor
+            .clone()
+            .context("Supervisor agent is not configured")?;
+        let handle = agent_manager::spawn_native_definition(
+            agent.as_ref(),
+            mode,
+            prompt,
+            spec,
+            &name,
+            self.ctx.debug,
+            crate::project::canonical_project_root().await?,
+        )
+        .await?;
+        let run_id = handle.run_id.clone();
+        self.ctx.store_headless_handle(&name, handle);
+        self.open_conversation(run_id.context("Nano did not open a conversation")?)
+    }
+
+    /// Each slot has one agent, and starting again would return to the live conversation.
+    async fn end_conversation(&mut self, name: &str) -> Result<()> {
+        let live = self.ctx.headless.get(name);
+        let Some(handle) = live.filter(|handle| handle.is_alive()) else {
             return Ok(());
         };
         if let Some(control) = &handle.native_control {
@@ -299,13 +367,41 @@ impl Bridge {
             text.len().div_ceil(1024),
             protocol::MESSAGE_BYTES / 1024
         );
+        let control = self.live_control(run_id)?;
+        control.steer(text, Some(input_id))?;
+        // Nano reads the message first, so it answers it in the turn that learns of the refusal.
+        if let Some(draft) = self.waiting_draft(run_id) {
+            control.decide(draft.to_owned(), false)?;
+        }
+
+        Ok(Answer::Done)
+    }
+
+    fn save_draft(&self, run_id: &str, draft_id: String) -> Result<Answer> {
+        let control = self.live_control(run_id)?;
+        // A session that has just ended may still be alive for a moment.
+        anyhow::ensure!(
+            self.waiting_draft(run_id) == Some(draft_id.as_str()),
+            "This draft no longer waits for a decision"
+        );
+        control.decide(draft_id, true)?;
+        Ok(Answer::Done)
+    }
+
+    /// The proposal in this conversation that the user has not decided on.
+    fn waiting_draft(&self, run_id: &str) -> Option<&str> {
+        self.shown
+            .as_ref()
+            .filter(|shown| shown.run_id == run_id)
+            .and_then(transcript::Shown::undecided)
+    }
+
+    fn live_control(&self, run_id: &str) -> Result<&crate::nano::conversation::InputWriter> {
         self.live_direct(run_id)
             .context("This conversation has ended. Start a new one.")?
             .native_control
             .as_ref()
-            .context("This conversation is read-only")?
-            .steer(text, Some(input_id))?;
-        Ok(Answer::Done)
+            .context("This conversation is read-only")
     }
 
     fn cancel_conversation(&mut self, run_id: &str) -> Result<Answer> {

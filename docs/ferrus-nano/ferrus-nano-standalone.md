@@ -153,7 +153,7 @@ ferrus-nano --workspace /absolute/path/to/repository --resume PREVIOUS_ID \
 Continuation creates a new journal. It imports a bounded previous transcript as
 untrusted historical user content, not as replayed tool calls or live provider state.
 It retains cumulative token, model-turn, tool-call, and retry accounting; the explicit
-new request resets no-progress tracking and gets a fresh per-attempt elapsed deadline.
+new request resets no-progress tracking and gets a fresh time limit, if one is set.
 An interrupted provider reservation is conservatively charged. Current settings and
 scoped guidance are loaded again. Oversized history fails closed rather than being
 silently dropped.

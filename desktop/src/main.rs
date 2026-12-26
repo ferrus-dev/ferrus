@@ -13,6 +13,8 @@ mod link;
 mod locate;
 mod project;
 mod settings;
+mod spec;
+mod specs;
 mod task;
 mod tasks;
 mod theme;
@@ -20,6 +22,7 @@ mod theme;
 mod tour;
 mod ui;
 mod workspace;
+mod write;
 
 fn main() {
     gpui_platform::application()

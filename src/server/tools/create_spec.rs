@@ -31,6 +31,21 @@ pub async fn handler(markdown: String) -> Result<String, Error> {
 }
 
 pub(crate) async fn run(markdown: String) -> Result<String> {
+    Ok(create(markdown).await?.message())
+}
+
+pub(crate) struct Created {
+    pub(crate) path: String,
+    selection: String,
+}
+
+impl Created {
+    pub(crate) fn message(&self) -> String {
+        format!("Spec created at {}.{}", self.path, self.selection)
+    }
+}
+
+pub(crate) async fn create(markdown: String) -> Result<Created> {
     project::clear_last_spec_path().await?;
 
     if markdown.trim().is_empty() {
@@ -67,7 +82,10 @@ pub(crate) async fn run(markdown: String) -> Result<String> {
         .as_deref()
         .map(|id| format!(" First incomplete milestone: {id}."))
         .unwrap_or_else(|| " No incomplete milestone found.".to_string());
-    Ok(format!("Spec created at {display_path}.{selection}"))
+    Ok(Created {
+        path: display_path,
+        selection,
+    })
 }
 
 fn extract_title(markdown: &str) -> Option<&str> {

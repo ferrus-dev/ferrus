@@ -13,6 +13,12 @@ pub(crate) enum Command {
         prompt: Option<String>,
         #[arg(long, default_value_t = 1)]
         task_count: usize,
+        /// Archive this specification instead of the selected one
+        #[arg(long)]
+        spec: Option<String>,
+        /// Serve HQ over the versioned event stream instead of opening the terminal view
+        #[arg(long)]
+        stdio: bool,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
@@ -82,22 +88,31 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             mode,
             prompt,
             task_count,
+            spec,
+            stdio,
             config,
             model,
         } => {
             super::agent::validate_config(config.as_deref(), model.as_deref())?;
             #[cfg(feature = "nano-openai")]
-            return Box::pin(super::supervisor::launch(
-                mode,
-                prompt,
-                task_count,
-                super::agent::config_path(config.as_deref())?,
-                model,
-            ))
-            .await;
+            {
+                let config = super::agent::config_path(config.as_deref())?;
+                let definition = super::supervisor::Definition {
+                    mode,
+                    prompt,
+                    task_count,
+                    spec,
+                };
+                return if stdio {
+                    let profile = Profile::Definition(definition);
+                    Box::pin(launch(config, model, true, true, Vec::new(), true, profile)).await
+                } else {
+                    Box::pin(super::supervisor::launch(definition, config, model)).await
+                };
+            }
             #[cfg(not(feature = "nano-openai"))]
             {
-                let _ = (mode, prompt, task_count, config, model);
+                let _ = (mode, prompt, task_count, spec, stdio, config, model);
                 unreachable!("feature validated above");
             }
         }
@@ -175,11 +190,11 @@ pub(crate) async fn run(command: Command) -> Result<()> {
 }
 
 #[cfg(feature = "nano-openai")]
-#[derive(Clone, Copy)]
 enum Profile {
     Executor,
     Taskless,
     Supervisor,
+    Definition(super::supervisor::Definition),
 }
 
 #[cfg(feature = "nano-openai")]
@@ -192,8 +207,12 @@ async fn launch(
     interactive: bool,
     profile: Profile,
 ) -> Result<()> {
-    let taskless = matches!(profile, Profile::Taskless);
+    let taskless = matches!(profile, Profile::Taskless | Profile::Definition(_));
     let supervise = matches!(profile, Profile::Supervisor);
+    let definition = match profile {
+        Profile::Definition(definition) => Some(definition),
+        _ => None,
+    };
     use super::{
         coding::CodingTools,
         commands,
@@ -202,7 +221,7 @@ async fn launch(
         journal::{FileJournal, Quotas},
         native::NativeTools,
         providers::openai::OpenAi,
-        session::{EndReason, Limits, SessionIdentity},
+        session::{EndReason, SessionIdentity},
         tools::Cancellation,
         wire::{self, CommandKind, Event, ObservedJournal, Output},
         workspace,
@@ -213,10 +232,7 @@ async fn launch(
         time::Duration,
     };
     let settings = super::agent::load_config(&config, model.as_deref())?;
-    let limits = Limits {
-        tokens: settings.session_tokens,
-        ..Default::default()
-    };
+    let limits = settings.limits();
     let token_limit = limits.tokens;
     let working_set = working_set && settings.working_set_enabled;
     let native_context = native_context && settings.native_context_enabled;
@@ -238,6 +254,9 @@ async fn launch(
     let preview_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(interactive));
     let input_preview = preview_enabled.clone();
     let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(8);
+    let (decisions_tx, decisions_rx) = tokio::sync::mpsc::channel(8);
+    // Only a session that proposes definitions listens for decisions.
+    let definition = definition.map(|definition| (definition, decisions_rx));
     let (output, drained) = Output::spawn(wire::stdout_file()?);
     let input_output = output.clone();
     let input_stop = stop.clone();
@@ -287,6 +306,13 @@ async fn launch(
                         input_output.publish(Event::Error { code: rejection });
                     }
                 }
+                Ok(Some(CommandKind::Decide(decision))) => {
+                    if decisions_tx.try_send(decision).is_err() {
+                        input_output.publish(Event::Error {
+                            code: "decision_refused".into(),
+                        });
+                    }
+                }
                 _ => {
                     *input_error
                         .lock()
@@ -306,7 +332,10 @@ async fn launch(
         let binding = match launch {
             Some(launch) if supervise => super::binding::Binding::Supervisor(super::review::Session::bind(launch).await?),
             Some(launch) => super::binding::Binding::from(FerrusSession::bind(launch).await?),
-            None => super::binding::Binding::interactive_from_env().await?,
+            None => {
+                let mode = definition.as_ref().map(|(definition, _)| definition.mode);
+                super::binding::Binding::interactive_from_env(mode).await?
+            }
         };
         let session_id = binding.run_id().to_owned();
         let journal = FileJournal::create(binding.data_dir(), &session_id, Quotas::default())?;
@@ -325,7 +354,7 @@ async fn launch(
         let mut native =
             NativeTools::new(binding.clone(), coding, instructions::Limits::default())?;
         #[cfg(feature = "nano-mcp")]
-        {
+        if definition.is_none() {
             native.mcp_config = super::mcp::config::sources(mcp_config, Some(binding.data_dir()));
         }
         native.working_set_enabled = working_set;
@@ -340,7 +369,9 @@ async fn launch(
             interactive,
             preview_enabled,
         };
-        let end = if let super::binding::Binding::Supervisor(session) = &binding {
+        let end = if let Some((definition, decisions)) = definition {
+            Box::pin(super::supervisor::serve(definition, limits, provider, native, journal, decisions, &stop)).await?
+        } else if let super::binding::Binding::Supervisor(session) = &binding {
             Box::pin(super::review::run(session.clone(), limits, provider, native, journal, &stop)).await?
         } else if let Some(session) = binding.managed() {
             let identity = SessionIdentity {

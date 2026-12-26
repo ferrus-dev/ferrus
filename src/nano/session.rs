@@ -38,7 +38,9 @@ pub(crate) struct Limits {
     pub tool_calls: u64,
     pub retries: u64,
     pub no_progress: u64,
-    pub elapsed_ms: u64,
+    /// How long a session may take, its waits for the user included. Without it, time is not limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     pub context_bytes: usize,
     pub response_bytes: usize,
     pub tool_output_bytes: usize,
@@ -52,7 +54,7 @@ impl Default for Limits {
             tool_calls: 256,
             retries: 3,
             no_progress: 3,
-            elapsed_ms: 30 * 60 * 1000,
+            elapsed_ms: None,
             context_bytes: 256 * 1024,
             response_bytes: 64 * 1024,
             tool_output_bytes: 32 * 1024,
@@ -67,7 +69,7 @@ impl Limits {
                 && self.tokens > 0
                 && self.tool_calls > 0
                 && self.no_progress > 0
-                && self.elapsed_ms > 0
+                && self.elapsed_ms.is_none_or(|limit| limit > 0)
                 && self.context_bytes > 0
                 && self.response_bytes > 0
                 && self.tool_output_bytes > 0,
@@ -229,6 +231,8 @@ pub(crate) enum EndReason {
     Paused,
     AuthorityLost,
     Cancelled,
+    /// The process ended first, and the session had no time limit to charge for it.
+    Interrupted,
     Limit(LimitKind),
     ProviderFailed,
     ProviderProtocol,

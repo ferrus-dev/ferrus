@@ -16,6 +16,19 @@ fn work_phase_token_budget_is_independent_of_provider_context_and_output() {
     assert_eq!(configured.session_tokens, 3_000_000);
 }
 
+#[test]
+fn a_session_has_no_time_limit_until_one_is_configured() {
+    let mut settings = config("http://127.0.0.1:1234/v1");
+    assert_eq!(settings.limits().elapsed_ms, None);
+    settings.session_minutes = Some(45);
+    assert!(settings.validate().is_ok());
+    assert_eq!(settings.limits().elapsed_ms, Some(45 * 60 * 1000));
+    for minutes in [0, u64::MAX] {
+        settings.session_minutes = Some(minutes);
+        assert!(settings.validate().is_err());
+    }
+}
+
 #[tokio::test]
 async fn context_overflow_ends_the_session_without_retrying_or_executing_tools() {
     let (url, server) = server(vec![Reply::failure(400, "context_length_exceeded")]).await;
@@ -114,7 +127,7 @@ async fn active_stream_still_consumes_the_engine_elapsed_budget() {
         OpenAi::new(cfg).unwrap(),
         &directory,
         Limits {
-            elapsed_ms: 1000,
+            elapsed_ms: Some(1000),
             ..Default::default()
         },
     );

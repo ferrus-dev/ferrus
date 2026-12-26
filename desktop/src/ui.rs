@@ -1,7 +1,7 @@
 //! Small elements that several screens share.
 
 use crate::theme::Colors;
-use ferrus::bridge::Level;
+use ferrus::bridge::{Level, Milestone};
 use gpui::{
     Animation, AnimationExt, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
@@ -128,13 +128,30 @@ pub fn status_color(status: &str, cx: &App) -> Hsla {
     }
 }
 
+pub fn milestone_state(milestone: &Milestone, cx: &App) -> Div {
+    let colors = cx.colors();
+    match (milestone.completed, milestone.ready) {
+        (true, _) => badge("done", colors.green, cx),
+        (false, true) => badge("ready", colors.accent, cx),
+        (false, false) => badge("waiting", colors.dim, cx),
+    }
+}
+
 /// A stored UTC time as the user's clock shows it.
 pub fn short_time(timestamp: &str) -> String {
+    local_time(timestamp, "%d %b, %H:%M")
+}
+
+pub fn short_date(timestamp: &str) -> String {
+    local_time(timestamp, "%d %b %Y")
+}
+
+fn local_time(timestamp: &str, format: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(timestamp).map_or_else(
         |_| timestamp.into(),
         |time| {
             time.with_timezone(&chrono::Local)
-                .format("%d %b, %H:%M")
+                .format(format)
                 .to_string()
         },
     )
@@ -167,5 +184,6 @@ mod tests {
     fn a_time_is_short_and_an_unreadable_one_is_kept() {
         assert!(short_time("2026-12-26T08:36:38Z").contains("Dec, "));
         assert_eq!(short_time("soon"), "soon");
+        assert!(short_date("2026-10-24T15:43:30Z").ends_with(" Oct 2026"));
     }
 }

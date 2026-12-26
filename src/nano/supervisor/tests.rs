@@ -137,6 +137,7 @@ impl Fixture {
                         .await
                         .unwrap()
                         .selected_spec,
+                    named: false,
                 },
                 goal: 1,
                 saved: 0,
@@ -259,7 +260,7 @@ async fn task_authorization_requires_a_fresh_exact_human_confirmation() {
     let (sender, mut receiver) = mpsc::channel(1);
     let mut host = SupervisorHost {
         scope: tools.scope.clone(),
-        approvals: sender,
+        approver: Approver::Terminal(sender),
     };
     let call = call(
         "enqueue_task",
@@ -306,7 +307,7 @@ async fn duplicate_and_unknown_milestones_are_denied_before_approval() {
     let (sender, mut receiver) = mpsc::channel(1);
     let mut host = SupervisorHost {
         scope: tools.scope.clone(),
-        approvals: sender,
+        approver: Approver::Terminal(sender),
     };
     assert!(host.authorize(&valid).await.is_err());
     let unknown = call(
@@ -316,6 +317,131 @@ async fn duplicate_and_unknown_milestones_are_denied_before_approval() {
     assert!(host.authorize(&unknown).await.is_err());
     assert!(receiver.try_recv().is_err());
     assert_eq!(fixture.count_tasks(), 1);
+}
+
+#[tokio::test]
+async fn a_piped_session_saves_only_the_draft_whose_call_was_approved() {
+    let _guard = crate::test_support::cwd_lock().lock().unwrap();
+    let fixture = Fixture::new(DefinitionMode::Spec).await;
+    let (tools, journal) = fixture.tools(DefinitionMode::Spec).await;
+    let path = journal.directory().join("events.jsonl");
+    let provider = Drafts(
+        ["# First", "# Second"]
+            .map(|title| SPEC.replace("# Feature", title))
+            .into_iter()
+            .collect(),
+    );
+    let (sender, decisions) = mpsc::channel(8);
+    for (call_id, approved) in [("call-9", true), ("call-1", false), ("call-2", true)] {
+        let call_id = call_id.into();
+        sender.send(Decision { call_id, approved }).await.unwrap();
+    }
+
+    let definition = Definition {
+        mode: DefinitionMode::Spec,
+        prompt: Some("Write it".into()),
+        task_count: 1,
+        spec: None,
+    };
+    let end = serve(
+        definition,
+        Limits::default(),
+        provider,
+        tools.native,
+        journal,
+        decisions,
+        &Cancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(end.reason, EndReason::DefinitionCompleted);
+
+    let records: Vec<Record> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let SessionEvent::Started { input, .. } = &records[0].event else {
+        panic!("a journal starts with its input");
+    };
+    assert!(input.starts_with("Supervisor profile: spec.\nLaunch request:\nWrite it"));
+    #[cfg(feature = "bridge")]
+    for (input, profile) in [
+        (input.as_str(), Some(DefinitionMode::Spec)),
+        (
+            "Supervisor profile: plan.\nspec.",
+            Some(DefinitionMode::Plan),
+        ),
+        ("Workspace constraints", None),
+    ] {
+        assert_eq!(profile_of(input), profile);
+    }
+
+    let outcomes: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolResult { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        outcomes[0],
+        ToolOutcome::Failed(ToolError::Denied)
+    ));
+    let ToolOutcome::Success(saved) = outcomes[1] else {
+        panic!("the second draft was approved: {:?}", outcomes[1]);
+    };
+    let files: Vec<_> = std::fs::read_dir(fixture.root.join("docs/specs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files, [fixture.root.join(saved["path"].as_str().unwrap())]);
+    assert!(
+        std::fs::read_to_string(&files[0])
+            .unwrap()
+            .starts_with("# Second")
+    );
+}
+
+#[tokio::test]
+async fn a_closed_pipe_confirms_nothing() {
+    let (sender, decisions) = mpsc::channel(1);
+    let call_id = "call-7".into();
+    let approved = true;
+    sender.send(Decision { call_id, approved }).await.unwrap();
+    drop(sender);
+    let call = call("create_spec", json!({"markdown":SPEC}));
+    let mut approver = Approver::Piped(decisions);
+    assert!(!approver.confirms(&call, SPEC.into()).await);
+}
+
+/// Proposes one specification in each turn.
+struct Drafts(std::collections::VecDeque<String>);
+
+impl Provider for Drafts {
+    async fn start(&mut self, _: ModelRequest) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    async fn next_event(&mut self) -> Result<Option<ProviderEvent>, ProviderError> {
+        Ok(self.0.pop_front().map(|markdown| ProviderEvent::Completed {
+            response: ModelResponse {
+                finish: FinishReason::ToolCalls,
+                text: String::new(),
+                calls: vec![ToolCall {
+                    provider_call_id: "provider-call".into(),
+                    name: "create_spec".into(),
+                    arguments: json!({"markdown":markdown}).to_string(),
+                }],
+                continuation: None,
+            },
+            usage: Some(Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+                reported: true,
+            }),
+        }))
+    }
 }
 
 struct OneCall {
@@ -378,8 +504,9 @@ async fn engine_journals_intent_before_approval_and_stops_after_confirmed_author
                 binding: fixture.binding.clone(),
                 mode: DefinitionMode::Task,
                 archive_path: None,
+                named: false,
             },
-            approvals: sender,
+            approver: Approver::Terminal(sender),
         },
         journal,
     )
@@ -494,6 +621,7 @@ async fn specification_and_approved_archive_use_existing_selection_and_provenanc
         binding: fixture.binding.clone(),
         mode: DefinitionMode::Archive,
         archive_path: Some(path.clone()),
+        named: false,
     };
     let archive = SupervisorTools {
         operation_schema: definition_schema(DefinitionMode::Archive).unwrap(),
@@ -558,7 +686,7 @@ async fn specification_and_approved_archive_use_existing_selection_and_provenanc
     let (approvals, mut requests) = mpsc::channel(1);
     let host = SupervisorHost {
         scope: archive.scope.clone(),
-        approvals,
+        approver: Approver::Terminal(approvals),
     };
     let identity = SessionIdentity {
         session_id: "archive-tools".into(),

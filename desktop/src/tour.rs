@@ -30,6 +30,8 @@ fn tour() {
     );
     cx.allow_parking();
     cx.update(app::prepare);
+    // Questions are drawn in the window, where the script can answer them.
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
     let mut desktop = None;
     let window = cx
         .open_window(size(px(1240.), px(820.)), |window, cx| {

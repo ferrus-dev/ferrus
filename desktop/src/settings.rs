@@ -33,6 +33,12 @@ impl Settings {
             skills: cx.new(|cx| skills::SkillSettings::new(project, window, cx)),
         }
     }
+
+    /// The page is about to be shown.
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.provider
+            .update(cx, |provider, cx| provider.open(window, cx));
+    }
 }
 
 impl Render for Settings {

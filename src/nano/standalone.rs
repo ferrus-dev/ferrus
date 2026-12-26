@@ -204,10 +204,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .context("Load private Nano settings; use --config or ~/.ferrus/nano.toml")?;
     context.set_enabled(config.native_context_enabled);
     let working_set_enabled = config.working_set_enabled;
-    let limits = Limits {
-        tokens: config.session_tokens,
-        ..Limits::default()
-    };
+    let limits = config.limits();
     let mut input = match cli.prompt {
         _ if cli.interactive => String::new(),
         Some(prompt) => prompt,

@@ -221,7 +221,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         capacity: Capacity,
         limit: LimitKind,
         cancellation: &Cancellation,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<Summary, EndReason> {
         let CompactionPlan {
             mut summary,

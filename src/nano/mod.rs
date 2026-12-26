@@ -33,7 +33,7 @@ pub(crate) mod review;
 #[cfg(feature = "nano-openai")]
 pub(crate) mod skills;
 #[cfg(feature = "nano-openai")]
-mod supervisor;
+pub(crate) mod supervisor;
 pub(crate) mod wire;
 pub(crate) use eval::capture_launch as capture_evaluation_launch;
 

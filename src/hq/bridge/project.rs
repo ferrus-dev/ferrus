@@ -1,15 +1,17 @@
 //! The project state a frontend shows, read from SQLite and the scoped artifacts.
 
 use crate::{
-    nano::{conversation::Records, session::SessionEvent},
+    agents::DefinitionMode,
+    nano::{conversation::Records, session::SessionEvent, supervisor},
     project::{self as runtime, RunRecord, TaskRecord},
     repository_graph::config::RepositoryGraphConfig,
-    specs::{self, MilestoneReadiness},
+    specs,
     state::store,
 };
 use anyhow::{Context, Result, ensure};
 use ferrus::bridge::{
-    Conversation, Milestone, PATCH_BYTES, ProjectState, Question, Run, Spec, Task, TaskDetails,
+    Conversation, ConversationKind, PATCH_BYTES, ProjectState, Question, Run, Spec, Task,
+    TaskDetails,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +27,16 @@ const TASKLESS: &str = "current";
 #[derive(Default)]
 pub(super) struct Projector {
     task_titles: HashMap<String, String>,
-    conversation_titles: HashMap<String, Option<String>>,
+    conversations: HashMap<String, Outline>,
+}
+
+/// What a journal says about its conversation.
+#[derive(Clone, Default)]
+struct Outline {
+    /// The first message, when there is one.
+    title: Option<String>,
+    /// What it is for, when it is not for work in the project files.
+    profile: Option<DefinitionMode>,
 }
 
 impl Projector {
@@ -69,12 +80,10 @@ impl Projector {
                     status: run.status,
                     started_at: run.started_at,
                 });
-            } else if run.role == crate::agent_id::ROLE_EXECUTOR && has_transcript {
-                let conversation = self.conversation(run, journal, live);
-                // Closed before anything was said: there is nothing to go back to.
-                if conversation.live || conversation.title.is_some() {
-                    state.conversations.push(conversation);
-                }
+            } else if has_transcript
+                && let Some(conversation) = self.conversation(run, journal, live)
+            {
+                state.conversations.push(conversation);
             }
         }
 
@@ -103,6 +112,7 @@ impl Projector {
             title,
             id: task.id,
             status: task.status,
+            spec_path: task.spec_path,
             milestone_id: task.milestone_id,
             check_retries: task.check_retries,
             review_cycles: task.review_cycles,
@@ -115,27 +125,38 @@ impl Projector {
         run: RunRecord,
         journal: PathBuf,
         live: &HashSet<String>,
-    ) -> Conversation {
+    ) -> Option<Conversation> {
         let live = live.contains(&run.id);
-        let title = match self.conversation_titles.get(&run.id) {
-            Some(title) => title.clone(),
+        let outline = match self.conversations.get(&run.id) {
+            Some(outline) => outline.clone(),
             None => {
-                let title = first_message(journal, &run.id);
+                let outline = outline(journal, &run.id);
                 // A live conversation may still get its first message.
-                if title.is_some() || !live {
-                    self.conversation_titles
-                        .insert(run.id.clone(), title.clone());
+                if outline.title.is_some() || !live {
+                    self.conversations.insert(run.id.clone(), outline.clone());
                 }
 
-                title
+                outline
             }
         };
-        Conversation {
+        let kind = match (run.role.as_str(), outline.profile) {
+            (crate::agent_id::ROLE_EXECUTOR, _) => ConversationKind::Work,
+            (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::Spec)) => {
+                ConversationKind::Spec
+            }
+            (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::Archive)) => {
+                ConversationKind::Archive
+            }
+            _ => return None,
+        };
+        // Closed before anything was said: there is nothing to go back to.
+        (live || outline.title.is_some()).then_some(Conversation {
             run_id: run.id,
-            title,
+            kind,
+            title: outline.title,
             started_at: run.started_at,
             live,
-        }
+        })
     }
 }
 
@@ -158,21 +179,24 @@ pub(super) fn journal(data_dir: &Path, run_id: &str) -> Result<PathBuf> {
         .join("events.jsonl"))
 }
 
-fn first_message(journal: PathBuf, run_id: &str) -> Option<String> {
-    let mut message = None;
-    Records::new(journal, run_id.into())
-        .poll(|record| {
-            if message.is_none()
-                && let SessionEvent::UserInput { text, .. } = &record.event
-            {
-                message = title(text);
-            }
-        })
-        .ok()?;
-    message
+fn outline(journal: PathBuf, run_id: &str) -> Outline {
+    let mut outline = Outline::default();
+    // What was read before a damaged record still counts.
+    let _ = Records::new(journal, run_id.into()).poll(|record| match &record.event {
+        SessionEvent::Started { input, .. } => {
+            outline.profile = supervisor::profile_of(input);
+        }
+        SessionEvent::UserInput { text, .. }
+            if outline.title.is_none() && text != supervisor::BEGIN =>
+        {
+            outline.title = title(text);
+        }
+        _ => {}
+    });
+    outline
 }
 
-fn title(text: &str) -> Option<String> {
+pub(super) fn title(text: &str) -> Option<String> {
     text.lines()
         .map(|line| line.trim().trim_start_matches('#').trim())
         .find(|line| !line.is_empty())
@@ -226,21 +250,13 @@ async fn selected_spec() -> Option<Spec> {
         .ok()?
         .selected_spec
         .filter(|path| !path.trim().is_empty())?;
-    let milestones = match specs::load_spec(&path).await {
-        Ok(spec) => spec
-            .milestone_plan()
-            .into_iter()
-            .map(|item| Milestone {
-                title: item.milestone.title,
-                completed: item.milestone.completed,
-                ready: matches!(item.readiness, MilestoneReadiness::Ready),
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let text = tokio::fs::read_to_string(&path).await.ok();
     Some(Spec {
-        title: specs::compact_spec_display_name(&specs::spec_display_name(&path)),
-        milestones,
+        title: super::specs::heading(text.as_deref(), &path),
+        milestones: text
+            .map(|text| super::specs::milestones(&specs::parse_spec(&path, &text)))
+            .unwrap_or_default(),
+        path,
     })
 }
 

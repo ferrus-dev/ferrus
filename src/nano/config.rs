@@ -3,6 +3,7 @@
 use super::{
     private,
     provider::{ProviderSettings, ReasoningEffort},
+    session::Limits,
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, header::HeaderValue};
@@ -27,6 +28,8 @@ pub(crate) struct Config {
     /// Cumulative input/output allowance for a work phase, not the context window.
     #[serde(default = "default_session_tokens")]
     pub session_tokens: u64,
+    /// How many minutes a session may take, its waits for the user included. Omit for no limit.
+    pub session_minutes: Option<u64>,
     pub temperature: Option<f64>,
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default = "default_timeout")]
@@ -46,12 +49,18 @@ pub(crate) struct Config {
     pub working_set_enabled: bool,
 }
 
+/// The longest credential file.
+const KEY_BYTES: usize = 4096;
+
+/// Thirty days: enough for any session, and far from overflowing a deadline.
+const MAX_SESSION_MINUTES: u64 = 30 * 24 * 60;
+
 fn default_enabled() -> bool {
     true
 }
 
 fn default_session_tokens() -> u64 {
-    super::session::Limits::default().tokens
+    Limits::default().tokens
 }
 
 fn default_timeout() -> u64 {
@@ -75,6 +84,17 @@ fn default_usage() -> bool {
 }
 
 impl Config {
+    /// The limits of a session with these settings.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            tokens: self.session_tokens,
+            elapsed_ms: self
+                .session_minutes
+                .map(|minutes| minutes.saturating_mul(60_000)),
+            ..Limits::default()
+        }
+    }
+
     /// The native launcher calls this explicitly; normal Ferrus config never reads it.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let bytes = read_private(path, 16 * 1024)?;
@@ -132,6 +152,12 @@ impl Config {
         ensure!(self.session_tokens > 0, "Invalid session token budget");
 
         ensure!(
+            self.session_minutes
+                .is_none_or(|minutes| (1..=MAX_SESSION_MINUTES).contains(&minutes)),
+            "Invalid session time limit"
+        );
+
+        ensure!(
             (1..=3_600_000).contains(&self.request_timeout_ms)
                 && (1024..=64 * 1024 * 1024).contains(&self.wire_bytes)
                 && (256..=1024 * 1024).contains(&self.event_bytes)
@@ -172,22 +198,25 @@ impl Config {
             "Credential file must be an absolute host-local path"
         );
 
-        let bytes = read_private(path, 4096)?;
+        let bytes = read_private(path, KEY_BYTES)?;
         let key = std::str::from_utf8(&bytes)
-            .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?
-            .trim();
-
-        ensure!(
-            !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
-            "Invalid provider credential"
-        );
-
-        let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?;
-
-        header.set_sensitive(true);
-        Ok(Some(header))
+        bearer(key).map(Some)
     }
+}
+
+/// The header that carries an API key. Errors never quote the key.
+pub(crate) fn bearer(key: &str) -> Result<HeaderValue> {
+    let key = key.trim();
+    ensure!(
+        !key.is_empty() && key.len() <= KEY_BYTES && key.bytes().all(|b| b.is_ascii_graphic()),
+        "Invalid provider credential"
+    );
+
+    let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 fn read_private(path: &Path, limit: usize) -> Result<Vec<u8>> {

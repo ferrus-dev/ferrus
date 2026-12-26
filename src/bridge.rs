@@ -17,6 +17,8 @@ pub const EVENT_BYTES: usize = 32 * 1024 * 1024;
 pub const PATCH_BYTES: usize = 4 * 1024 * 1024;
 /// The longest message one conversation turn accepts, in UTF-8 bytes.
 pub const MESSAGE_BYTES: usize = 24 * 1024;
+/// The longest specification written by hand. Nano reads one whole up to this size.
+pub const SPEC_BYTES: usize = 96 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -28,9 +30,14 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    /// Start a direct Nano conversation in the project workspace. Only one can be live, so the
-    /// previous one ends.
+    /// Start a direct Nano conversation in the project workspace. Only one in each
+    /// [`ConversationKind::slot`] can be live, so the previous one ends.
     StartConversation {
+        #[serde(default)]
+        kind: ConversationKind,
+        /// The specification an [`ConversationKind::Archive`] conversation is for.
+        #[serde(default)]
+        spec: Option<String>,
         model: Option<String>,
     },
     /// Show a conversation, live or ended, from its beginning.
@@ -39,6 +46,7 @@ pub enum Command {
     },
     /// Stop following the shown conversation. It keeps running.
     CloseConversation,
+    /// While a draft waits for a decision, a message asks to change it, and so declines it.
     SendMessage {
         run_id: String,
         input_id: String,
@@ -46,6 +54,23 @@ pub enum Command {
     },
     CancelConversation {
         run_id: String,
+    },
+    /// Save the draft that is on screen, which ends its conversation.
+    SaveDraft {
+        run_id: String,
+        /// The ID of its [`Entry::Draft`].
+        draft_id: String,
+    },
+    /// The specifications of the project, the archived ones included.
+    ListSpecs,
+    ReadSpec {
+        path: String,
+    },
+    /// The outline a new specification starts from.
+    ReadSpecTemplate,
+    /// Save a specification written by the user, and select it.
+    CreateSpec {
+        markdown: String,
     },
     /// Queue a task written by the user. It starts once the queue runs.
     EnqueueTask {
@@ -68,10 +93,15 @@ pub enum Command {
     ReadProvider,
     SaveProvider {
         provider: Provider,
+        #[serde(default)]
+        key: KeyChange,
     },
     /// The chat models of the configured provider, or of the one being configured.
     ListModels {
         base_url: Option<String>,
+        /// A key that is not saved yet. Without one, the configured server gets the saved key.
+        #[serde(default)]
+        key: Option<Secret>,
     },
     ListServers,
     /// Connect to a server that is not saved yet and list its tools.
@@ -142,14 +172,43 @@ pub enum Event {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Answer {
     Done,
-    Conversation { run_id: String },
-    Task { task: TaskDetails },
-    Provider { provider: Provider },
-    Models { models: Vec<String> },
-    Servers { servers: Vec<McpServer> },
-    Tools { tools: Vec<McpTool> },
-    Skills { skills: Vec<Skill> },
-    SkillPackage { package: SkillPackage },
+    Conversation {
+        run_id: String,
+    },
+    Specs {
+        specs: Vec<SpecSummary>,
+    },
+    Spec {
+        spec: SpecDetails,
+    },
+    SpecTemplate {
+        text: String,
+    },
+    /// Where a new specification was saved.
+    SpecCreated {
+        path: String,
+    },
+    Task {
+        task: TaskDetails,
+    },
+    Provider {
+        provider: Provider,
+    },
+    Models {
+        models: Vec<String>,
+    },
+    Servers {
+        servers: Vec<McpServer>,
+    },
+    Tools {
+        tools: Vec<McpTool>,
+    },
+    Skills {
+        skills: Vec<Skill>,
+    },
+    SkillPackage {
+        package: SkillPackage,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +225,7 @@ pub struct ProjectState {
     pub queue_running: bool,
     /// Nano reviews the tree that the repository graph freezes, so the queue needs it.
     pub graph_enabled: bool,
+    /// The specification HQ works on now.
     pub spec: Option<Spec>,
     pub tasks: Vec<Task>,
     pub runs: Vec<Run>,
@@ -175,12 +235,37 @@ pub struct ProjectState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
+    pub path: String,
     pub title: String,
     pub milestones: Vec<Milestone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpecSummary {
+    /// Its file, relative to the workspace. It also names the specification.
+    pub path: String,
+    pub title: String,
+    pub milestones: usize,
+    pub completed: usize,
+    /// When it was archived, if it was.
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpecDetails {
+    pub path: String,
+    pub title: String,
+    /// The whole document. An archived one reads as it was archived.
+    pub text: String,
+    pub milestones: Vec<Milestone>,
+    pub archived_at: Option<String>,
+    /// Why it cannot be archived now, if it cannot.
+    pub archive_blocker: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Milestone {
+    pub id: String,
     pub title: String,
     pub completed: bool,
     pub ready: bool,
@@ -191,6 +276,8 @@ pub struct Task {
     pub id: String,
     pub title: String,
     pub status: String,
+    /// The specification and the milestone it came from.
+    pub spec_path: Option<String>,
     pub milestone_id: Option<String>,
     pub check_retries: u32,
     pub review_cycles: u32,
@@ -215,10 +302,34 @@ pub struct Question {
     pub text: String,
 }
 
+/// What a direct conversation is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    /// Any work in the project files.
+    #[default]
+    Work,
+    /// Write one specification. Nano only reads the project, and saves the draft the user approves.
+    Spec,
+    /// Sum up a completed specification, and archive it with the summary the user approves.
+    Archive,
+}
+
+impl ConversationKind {
+    /// Conversations with the same slot take turns.
+    pub fn slot(self) -> usize {
+        match self {
+            Self::Work => 0,
+            Self::Spec | Self::Archive => 1,
+        }
+    }
+}
+
 /// A direct workspace conversation, not bound to a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     pub run_id: String,
+    pub kind: ConversationKind,
     /// The first message, when there is one.
     pub title: Option<String>,
     pub started_at: String,
@@ -259,11 +370,19 @@ pub struct TranscriptUpdate {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Activity {
     Starting,
-    Generating { turn: u64 },
-    Tool { name: String },
+    Generating {
+        turn: u64,
+    },
+    Tool {
+        name: String,
+    },
     Working,
     Waiting,
-    Ended { reason: String },
+    /// The last [`Entry::Draft`] waits for the user's decision.
+    Deciding,
+    Ended {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,9 +408,33 @@ pub enum Entry {
         failed: bool,
         text: String,
     },
+    /// What Nano proposes to save: a specification, or the Outcome to archive one with.
+    Draft {
+        id: String,
+        text: String,
+    },
+    DraftResult {
+        id: String,
+        outcome: DraftOutcome,
+    },
     Failure {
         text: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DraftOutcome {
+    Saved {
+        /// The specification that was written or archived.
+        path: String,
+    },
+    /// The user asked to change it.
+    Declined,
+    /// The conversation ended before a decision.
+    Undecided,
+    /// Ferrus did not take it, and Nano was told why.
+    Failed { text: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -300,9 +443,44 @@ pub struct Provider {
     pub model: String,
     /// One of [`REASONING_LEVELS`], or the server's default.
     pub reasoning_effort: Option<String>,
+    /// How many minutes a session may take, its waits for the user included. None is no limit.
+    #[serde(default)]
+    pub session_minutes: Option<u64>,
     /// Whether the settings file exists. Ignored when saving.
     #[serde(default)]
     pub configured: bool,
+    /// Whether there is an API key for this server. The key itself never comes back. Ignored when
+    /// saving.
+    #[serde(default)]
+    pub has_key: bool,
+}
+
+/// What saving the provider does with its API key.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyChange {
+    /// Keep the saved key, unless the server is another one: a key is only for its own server.
+    #[default]
+    Keep,
+    Set(Secret),
+    Remove,
+}
+
+/// A credential on its way to the bridge. It stays out of debug output.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// Whether two addresses are the same model server, and so may share a key.
+pub fn same_server(a: &str, b: &str) -> bool {
+    let bare = |url: &str| url.trim().trim_end_matches('/').to_owned();
+    bare(a) == bare(b)
 }
 
 pub const REASONING_LEVELS: [&str; 7] =

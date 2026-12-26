@@ -78,7 +78,7 @@ async fn prepared_context_precedes_compaction_and_survives_final_projection_fail
         FileJournal::recover(&root.join("nano/sessions/session-1"), Quotas::default()).unwrap();
     let replay = Replay::from_records(&recovered).unwrap();
     assert!(replay.summary.is_some());
-    assert_eq!(replay.end, Some(EndReason::Limit(LimitKind::Elapsed)));
+    assert_eq!(replay.end, Some(EndReason::Interrupted));
 }
 
 #[tokio::test]

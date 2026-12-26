@@ -2,6 +2,7 @@
 
 use crate::{
     project::{Project, ask},
+    specs::{OpenSpec, progress},
     theme::{COLUMN_WIDTH, Colors},
     ui,
 };
@@ -32,6 +33,7 @@ pub struct Tasks {
 pub struct OpenTask(pub String);
 
 impl EventEmitter<OpenTask> for Tasks {}
+impl EventEmitter<OpenSpec> for Tasks {}
 
 impl Tasks {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -298,32 +300,35 @@ fn row(task: &Task, cx: &App) -> Vec<AnyElement> {
     ]
 }
 
-fn milestones(spec: &Spec, cx: &App) -> AnyElement {
-    let colors = cx.colors();
+/// The specification the project works on now.
+fn milestones(spec: &Spec, cx: &mut Context<Tasks>) -> AnyElement {
     let done = spec.milestones.iter().filter(|m| m.completed).count();
+    let path = spec.path.clone();
     ui::card(cx)
         .child(
             div()
                 .flex()
-                .justify_between()
-                .child(ui::heading(spec.title.clone(), cx))
+                .items_center()
+                .gap_3()
                 .child(
-                    ui::mono(format!("{done}/{}", spec.milestones.len()), cx)
-                        .text_color(colors.dim),
+                    ui::heading(spec.title.clone(), cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(progress(done, spec.milestones.len(), cx))
+                .child(
+                    ui::small_button("open-spec", "Open")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(path.clone())))),
                 ),
         )
         .children(spec.milestones.iter().map(|milestone| {
-            let (state, color) = match (milestone.completed, milestone.ready) {
-                (true, _) => ("done", colors.green),
-                (false, true) => ("ready", colors.accent),
-                (false, false) => ("waiting", colors.dim),
-            };
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .text_size(px(13.))
-                .child(ui::badge(state, color, cx))
+                .child(ui::milestone_state(milestone, cx))
                 .child(div().flex_1().min_w_0().child(milestone.title.clone()))
         }))
         .into_any_element()

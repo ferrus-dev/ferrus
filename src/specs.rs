@@ -154,6 +154,51 @@ pub fn parse_spec(path: &str, content: &str) -> SpecDocument {
     }
 }
 
+/// Whether a new specification has what the milestones of a run need.
+#[cfg(feature = "nano-openai")]
+pub(crate) fn check_new_spec(markdown: &str) -> Result<()> {
+    let title = |line: &str| {
+        let title = line.trim().strip_prefix("# ");
+        title.is_some_and(|title| !title.trim().is_empty())
+    };
+    anyhow::ensure!(
+        markdown.lines().any(title),
+        "The specification needs a title: a line that starts with \"# \""
+    );
+
+    let is_outcome = |line: &str| {
+        line.trim_start().starts_with('#')
+            && line
+                .trim()
+                .trim_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("Outcome")
+    };
+    anyhow::ensure!(
+        !markdown.lines().any(is_outcome),
+        "The Outcome section is written when the specification is archived"
+    );
+
+    let listed = markdown
+        .lines()
+        .filter(|line| parse_milestone_header(line).is_some())
+        .count();
+    let milestones = parse_spec("", markdown).milestones;
+    anyhow::ensure!(
+        listed > 0,
+        "The specification needs a milestone: a line like \"- [ ] #1.0 Title\""
+    );
+    let mut ids = HashSet::new();
+    anyhow::ensure!(
+        milestones.len() == listed
+            && milestones
+                .iter()
+                .all(|item| !item.title.trim().is_empty() && ids.insert(&item.id)),
+        "Every milestone needs a title and an ID of its own: a line like \"  - ID: m1.0\" under it"
+    );
+    Ok(())
+}
+
 pub fn milestone_plan(milestones: &[Milestone]) -> Vec<MilestonePlanItem> {
     let completed_refs = milestones
         .iter()

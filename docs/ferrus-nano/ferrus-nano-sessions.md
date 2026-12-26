@@ -59,11 +59,11 @@ Defaults are initial safety limits, not calibrated performance targets:
 | Resource | Default |
 | --- | --- |
 | Model attempts, including retries | 64 |
-| Total reported/estimated/reserved tokens | 200,000 |
+| Total reported/estimated/reserved tokens | 1,000,000 |
 | Tool calls, including rejected calls | 256 |
 | Provider retries | 3 |
 | Consecutive failed or repeated calls / empty model turns | 3 |
-| Elapsed time | 30 minutes |
+| Elapsed time | No limit; `session_minutes` sets one |
 | Serialized context | 256 KiB |
 | Completed response and streamed fragments | 64 KiB |
 | Tool result | 32 KiB |
@@ -91,9 +91,11 @@ required before effects. Consecutive length finishes consume no-progress allowan
 normal inference budgets; successful tool progress can reset that no-progress counter.
 
 The active attempt uses a process-local monotonic clock. After a crash, time since the last
-committed record is unknown. Recovery conservatively consumes the remaining elapsed allowance
-and durably ends an unfinished attempt with `Limit(Elapsed)`, including one at a complete
-checkpoint. This charge is a recovery bound, not a measured duration. Pending effects and token
+committed record is unknown. With a time limit, recovery conservatively consumes the remaining
+elapsed allowance and durably ends an unfinished attempt with `Limit(Elapsed)`, including one at a
+complete checkpoint. This charge is a recovery bound, not a measured duration. Without a limit there
+is no allowance to consume: the attempt ends with `Interrupted`, and its duration stays the last
+recorded one. Pending effects and token
 reservations remain available for reconciliation. Continuing work requires a new session;
 reopening an already ended session preserves its recorded duration and reason.
 The new managed run inherits the prior token, model-turn, tool-call, retry, and no-progress

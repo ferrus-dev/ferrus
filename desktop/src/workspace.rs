@@ -5,13 +5,18 @@ use crate::{
     history::View,
     project::{Project, ProjectEvent},
     settings::Settings,
+    spec::{ArchiveSpec, SpecView},
+    specs::{NewSpec, OpenSpec, Specs},
     task::{OpenChanges, OpenRun, TaskView},
     tasks::{OpenTask, Tasks},
     theme::Colors,
     ui,
+    write::WriteSpec,
 };
+use ferrus::bridge::ConversationKind;
 use gpui::{
-    AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, PromptLevel, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -22,6 +27,9 @@ pub enum Page {
     Task,
     /// The saved patch of the task.
     Changes,
+    Specs,
+    Spec,
+    WriteSpec,
     Chat,
     Settings,
 }
@@ -30,15 +38,21 @@ pub struct Workspace {
     pub project: Entity<Project>,
     pub page: Page,
     tasks: Entity<Tasks>,
+    specs: Entity<Specs>,
+    write: Entity<WriteSpec>,
     chat: Entity<Chat>,
     settings: Entity<Settings>,
     task: Option<(SharedString, Entity<TaskView>, [Subscription; 2])>,
+    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 2])>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tasks = cx.new(|cx| Tasks::new(project.clone(), window, cx));
+        let specs = cx.new(|cx| Specs::new(project.clone(), window, cx));
+        let write = cx.new(|cx| WriteSpec::new(project.clone(), window, cx));
+        let chat = cx.new(|cx| Chat::new(project.clone(), window, cx));
         let _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
             cx.subscribe_in(&project, window, |_, _, event, window, cx| {
@@ -49,26 +63,56 @@ impl Workspace {
             cx.subscribe_in(&tasks, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
             }),
+            cx.subscribe_in(&tasks, window, |this, _, OpenSpec(path), window, cx| {
+                this.open_spec(path.clone(), window, cx);
+            }),
+            cx.subscribe_in(&specs, window, |this, _, OpenSpec(path), window, cx| {
+                this.open_spec(path.clone(), window, cx);
+            }),
+            cx.subscribe_in(&specs, window, |this, _, new, window, cx| match new {
+                NewSpec::ByHand => this.write_spec(window, cx),
+                NewSpec::WithNano => this.new_chat(ConversationKind::Spec, window, cx),
+            }),
+            cx.subscribe_in(&write, window, |this, _, OpenSpec(path), window, cx| {
+                this.open_spec(path.clone(), window, cx);
+            }),
+            cx.subscribe_in(&chat, window, |this, _, OpenSpec(path), window, cx| {
+                this.open_spec(path.clone(), window, cx);
+            }),
         ];
         Self {
-            chat: cx.new(|cx| Chat::new(project.clone(), window, cx)),
+            specs,
+            write,
+            chat,
             settings: cx.new(|cx| Settings::new(project.clone(), window, cx)),
             tasks,
             project,
             page: Page::Tasks,
             task: None,
+            spec: None,
             _subscriptions,
         }
     }
 
     /// What is on screen, in the terms of the history.
     pub fn view(&self, cx: &App) -> View {
-        match (self.page, &self.task) {
-            (Page::Task, Some((id, ..))) => View::Task(id.to_string()),
-            (Page::Changes, Some((id, ..))) => View::Changes(id.to_string()),
-            (Page::Tasks | Page::Task | Page::Changes, _) => View::Tasks,
-            (Page::Chat, _) => View::Chat(self.project.read(cx).chat.run_id.clone()),
-            (Page::Settings, _) => View::Settings,
+        let task = self.task.as_ref().map(|(id, ..)| id.to_string());
+        let spec = self.spec.as_ref().map(|(path, ..)| path.to_string());
+        match self.page {
+            Page::Tasks => View::Tasks,
+            Page::Task => task.map_or(View::Tasks, View::Task),
+            Page::Changes => task.map_or(View::Tasks, View::Changes),
+            Page::Specs => View::Specs,
+            Page::Spec => spec.map_or(View::Specs, View::Spec),
+            Page::WriteSpec => View::WriteSpec,
+            Page::Chat => {
+                let chat = &self.project.read(cx).chat;
+                match &chat.run_id {
+                    Some(run_id) => View::Chat(run_id.clone()),
+                    None => View::NewChat(chat.kind),
+                }
+            }
+            Page::Settings => View::Settings,
         }
     }
 
@@ -76,7 +120,7 @@ impl Workspace {
     pub fn go(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         match view {
             View::Tasks => self.show(Page::Tasks, cx),
-            View::Settings => self.show(Page::Settings, cx),
+            View::Settings => self.open_settings(window, cx),
             View::Task(id) => {
                 self.hold_task(id, window, cx);
                 self.show(Page::Task, cx);
@@ -85,12 +129,23 @@ impl Workspace {
                 self.hold_task(id, window, cx);
                 self.show(Page::Changes, cx);
             }
-            View::Chat(Some(run_id)) => self.open_chat(run_id, cx),
-            View::Chat(None) => {
+            View::Specs => self.open_specs(window, cx),
+            View::Spec(path) => {
+                self.hold_spec(path, window, cx);
+                self.show(Page::Spec, cx);
+            }
+            View::WriteSpec => self.write_spec(window, cx),
+            View::Chat(run_id) => self.open_chat(run_id, cx),
+            View::NewChat(kind) => {
                 // An empty chat may hold a message on its way, so it is not cleared again.
-                if self.project.read(cx).chat.run_id.is_some() {
+                let chat = &self.project.read(cx).chat;
+                if chat.run_id.is_some() || chat.kind != kind {
+                    if kind == ConversationKind::Archive {
+                        // It never started, and starts from its specification.
+                        return self.open_specs(window, cx);
+                    }
                     self.project
-                        .update(cx, |project, cx| project.new_conversation(cx));
+                        .update(cx, |project, cx| project.new_conversation(kind, cx));
                 }
                 self.show(Page::Chat, cx);
             }
@@ -108,11 +163,98 @@ impl Workspace {
         self.show(Page::Chat, cx);
     }
 
-    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_chat(
+        &mut self,
+        kind: ConversationKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.project
-            .update(cx, |project, cx| project.new_conversation(cx));
+            .update(cx, |project, cx| project.new_conversation(kind, cx));
         self.chat.update(cx, |chat, cx| chat.focus(window, cx));
         self.show(Page::Chat, cx);
+    }
+
+    pub fn open_specs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.specs.update(cx, |specs, cx| specs.read(window, cx));
+        self.show(Page::Specs, cx);
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.open(window, cx));
+        self.show(Page::Settings, cx);
+    }
+
+    fn write_spec(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write.update(cx, |write, cx| write.open(window, cx));
+        self.show(Page::WriteSpec, cx);
+    }
+
+    /// Whether closing the project would lose text of the user.
+    pub fn has_unsaved_text(&self, cx: &App) -> bool {
+        self.write.read(cx).is_changed(cx)
+    }
+
+    /// Two conversations about specifications cannot be live, so the user decides about the other.
+    fn archive_spec(
+        &mut self,
+        path: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project.read(cx).has_live(ConversationKind::Archive) {
+            return self.start_archive(path, &title, cx);
+        }
+
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "End the other conversation?",
+            Some("Nano is in another conversation about a specification. A draft that is not saved stays there as text."),
+            &["End it and archive", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| this.start_archive(path, &title, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn start_archive(&mut self, path: String, title: &str, cx: &mut Context<Self>) {
+        self.project
+            .update(cx, |project, cx| project.archive(path, title, cx));
+        self.show(Page::Chat, cx);
+    }
+
+    fn open_spec(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.spec = None;
+        self.hold_spec(path, window, cx);
+        self.show(Page::Spec, cx);
+    }
+
+    /// Keep the view of this specification, or make one in place of another's.
+    fn hold_spec(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((held, view, _)) = &self.spec
+            && *held == path
+        {
+            // It may have been archived meanwhile, which changes no task.
+            return view.update(cx, |view, cx| view.read(window, cx));
+        }
+
+        let view = cx.new(|cx| SpecView::new(self.project.clone(), path.clone(), window, cx));
+        let subscriptions = [
+            cx.subscribe_in(&view, window, |this, _, OpenTask(id), window, cx| {
+                this.open_task(id.clone(), window, cx);
+            }),
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                let ArchiveSpec { path, title } = event;
+                this.archive_spec(path.clone(), title.clone(), window, cx);
+            }),
+        ];
+        self.spec = Some((path.into(), view, subscriptions));
     }
 
     fn open_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,8 +329,30 @@ impl Workspace {
                     crumbs.push((task, known.then_some(Page::Task)));
                     crumbs.push((role, None));
                 }
-                None => crumbs.push(("chat".into(), None)),
+                None => match self.project.read(cx).chat.kind {
+                    ConversationKind::Work => crumbs.push(("chat".into(), None)),
+                    ConversationKind::Spec => {
+                        crumbs.push(("specifications".into(), Some(Page::Specs)));
+                        crumbs.push(("draft".into(), None));
+                    }
+                    ConversationKind::Archive => {
+                        crumbs.push(("specifications".into(), Some(Page::Specs)));
+                        crumbs.push(("archive".into(), None));
+                    }
+                },
             },
+            Page::Specs => crumbs.push(("specifications".into(), None)),
+            Page::WriteSpec => {
+                crumbs.push(("specifications".into(), Some(Page::Specs)));
+                crumbs.push(("new".into(), None));
+            }
+            Page::Spec => {
+                crumbs.push(("specifications".into(), Some(Page::Specs)));
+                if let Some((path, view, _)) = &self.spec {
+                    let title = view.read(cx).title().map(|title| title.to_owned().into());
+                    crumbs.push((title.unwrap_or_else(|| path.clone()), None));
+                }
+            }
         }
 
         let last = crumbs.len() - 1;
@@ -211,7 +375,10 @@ impl Workspace {
                     Some(page) if index != last => crumb
                         .cursor_pointer()
                         .hover(|crumb| crumb.text_color(colors.bright))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| match page {
+                            Page::Specs => this.open_specs(window, cx),
+                            page => this.show(page, cx),
+                        })),
                     _ => crumb,
                 };
                 div()
@@ -298,6 +465,12 @@ impl Render for Workspace {
             (None, Page::Tasks) => self.tasks.clone().into_any_element(),
             (None, Page::Chat) => self.chat.clone().into_any_element(),
             (None, Page::Settings) => self.settings.clone().into_any_element(),
+            (None, Page::Specs) => self.specs.clone().into_any_element(),
+            (None, Page::WriteSpec) => self.write.clone().into_any_element(),
+            (None, Page::Spec) => match &self.spec {
+                Some((_, view, _)) => view.clone().into_any_element(),
+                None => self.specs.clone().into_any_element(),
+            },
             (None, page @ (Page::Task | Page::Changes)) => match &self.task {
                 Some((_, view, _)) if page == Page::Changes => {
                     view.read(cx).changes.clone().into_any_element()

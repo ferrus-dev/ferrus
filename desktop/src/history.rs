@@ -1,5 +1,7 @@
 //! Where the window has been, for going back and forward.
 
+use ferrus::bridge::ConversationKind;
+
 const PLACES: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8,8 +10,13 @@ pub enum View {
     Task(String),
     /// The saved patch of a task.
     Changes(String),
-    /// A conversation, or the empty one that nothing was sent to yet.
-    Chat(Option<String>),
+    Specs,
+    Spec(String),
+    /// A specification being written by hand.
+    WriteSpec,
+    Chat(String),
+    /// The empty conversation that nothing was sent to yet.
+    NewChat(ConversationKind),
     Settings,
 }
 
@@ -59,10 +66,10 @@ impl History {
     }
 
     /// The empty chat of a project became a conversation: going back leads to it.
-    pub fn name_chat(&mut self, project: &str, run_id: &str) {
+    pub fn name_chat(&mut self, project: &str, kind: ConversationKind, run_id: &str) {
         for place in &mut self.places {
-            if place.project == project && place.view == View::Chat(None) {
-                place.view = View::Chat(Some(run_id.into()));
+            if place.project == project && place.view == View::NewChat(kind) {
+                place.view = View::Chat(run_id.into());
             }
         }
     }
@@ -72,6 +79,8 @@ impl History {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    const NEW_CHAT: View = View::NewChat(ConversationKind::Work);
 
     fn place(view: View) -> Place {
         Place {
@@ -107,23 +116,26 @@ mod tests {
     fn a_new_way_drops_the_places_ahead() {
         let mut history = visited([View::Tasks, View::Settings]);
         history.back();
-        history.visit(place(View::Chat(None)));
+        history.visit(place(NEW_CHAT));
         assert!(!history.can_go_forward());
         assert_eq!(history.back().unwrap().view, View::Tasks);
     }
 
     #[test]
     fn an_empty_chat_is_found_again_as_the_conversation_it_became() {
-        let mut history = visited([View::Chat(None), View::Settings]);
+        let new_spec = View::NewChat(ConversationKind::Spec);
+        let mut history = visited([new_spec.clone(), NEW_CHAT, View::Settings]);
         history.visit(Place {
             project: "other".into(),
-            view: View::Chat(None),
+            view: NEW_CHAT,
         });
-        history.name_chat("p", "run");
+        history.name_chat("p", ConversationKind::Work, "run");
         assert_eq!(history.back().unwrap().view, View::Settings);
-        assert_eq!(history.back().unwrap().view, View::Chat(Some("run".into())));
+        assert_eq!(history.back().unwrap().view, View::Chat("run".into()));
+        assert_eq!(history.back().unwrap().view, new_spec);
         history.forward();
-        assert_eq!(history.forward().unwrap().view, View::Chat(None));
+        history.forward();
+        assert_eq!(history.forward().unwrap().view, NEW_CHAT);
     }
 
     #[test]

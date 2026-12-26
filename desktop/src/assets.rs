@@ -9,6 +9,7 @@ pub const LOGO: &str = "ferrus/logo.svg";
 gpui_kit_assets::icon_assets!(
     Icons,
     [
+        Archive,
         ArrowUp,
         Bot,
         ChevronDown,
@@ -22,8 +23,10 @@ gpui_kit_assets::icon_assets!(
         ListTodo,
         MessageSquare,
         PanelLeft,
+        ScrollText,
         Plus,
         Play,
+        RefreshCw,
         Settings,
         Square,
         SquarePen,

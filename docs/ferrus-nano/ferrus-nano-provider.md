@@ -33,6 +33,8 @@ reasoning_effort = "none"
 session_tokens = 1000000
 request_timeout_ms = 120000
 include_usage = true
+# Optional time limit of a session, in minutes. Omit for no limit.
+# session_minutes = 30
 
 # Optional per-response ceiling. Omit to let Nano select a budgeted output cap.
 # max_output_tokens = 8192
@@ -53,6 +55,9 @@ The adapter neither reads API keys from environment variables nor exports them t
 tool/MCP child environments. It never stores key contents or credential paths in
 session records. Unknown settings, including inline `api_key`, fail explicitly.
 
+The [desktop application](../desktop.md#settings) can save a key: it writes a private `nano-key-*` file
+beside the settings and points `api_key_file` to it.
+
 HTTP is permitted only on loopback; other hosts require HTTPS, with certificates verified
 against the operating system's trust store. The base URL must
 use `/v1` and cannot contain userinfo, a query, or a fragment. Redirects, automatic
@@ -69,6 +74,10 @@ window or derive the output allowance from one.
 The server controls its loaded context; Nano does not discover or reconfigure it.
 An explicit `context_tokens` value bounds Nano's local admission and compaction;
 it is never sent as a model-loading parameter. Session and byte limits still apply.
+
+`session_minutes` limits how long one session may run, from 1 minute to 30 days, and is absent by
+default. It counts the time Nano waits for the user as well, so a short limit also ends an idle
+conversation. The [other session budgets](ferrus-nano-sessions.md#budgets) apply either way.
 
 `reasoning_effort` forwards an explicit Chat Completions reasoning level: `none`,
 `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Omit it to use the server's
@@ -109,7 +118,7 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   response headers and each subsequent read; receiving bytes resets that timeout.
   An active stream can exceed it while the model generates a long response or patch;
   connection establishment is capped at the smaller of 10 seconds and that timeout.
-  The engine's independent byte, total elapsed time, turn, token, and tool budgets still apply.
+  The engine's independent byte, optional elapsed time, turn, token, and tool budgets still apply.
 - Context admission conservatively counts serialized request bytes as tokens and
   reserves output space. Optionally configure `context_tokens` to match the loaded model's
   actual context. Known server context-overflow codes end with `Limit(ContextTokens)`;
@@ -120,7 +129,7 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   chosen server does not support streamed usage; absent usage is estimated by the engine.
 - 429, transient 5xx/transport errors, timeout, and incomplete streams use the engine's
   existing retry budget. Backoff starts at 500 ms and is capped at 30 seconds, including
-  numeric `Retry-After`. Waiting is cancellable and consumes the same elapsed allowance.
+  numeric `Retry-After`. Waiting is cancellable and counts toward `session_minutes`.
   Failed requests consume their reserved input/output budget as estimates; completed
   provider usage remains separate. No adapter-local retries can duplicate effects.
 - Started records contain the validated model, API identity, base URL, and effective

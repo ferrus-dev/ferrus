@@ -199,3 +199,53 @@ async fn interactive_user_turns_reset_loop_tracking_and_preserve_session_budgets
         assert_eq!(replay.budget, end.budget);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn only_a_configured_time_limit_ends_a_wait_for_the_user() {
+    for limit in [None, Some(60_000)] {
+        let (_dir, base) = setup(scripted(vec![]), limits());
+        let (_typing, commands) = tokio::sync::mpsc::channel(8);
+        let (sender, _unheard) = tokio::sync::mpsc::channel(8);
+        let journal = InteractiveJournal {
+            inner: base.journal,
+            commands: Some(commands),
+            sender,
+            interactive: true,
+            waits: 0,
+            user_requests: 0,
+            fail_input: false,
+            inject_steering: false,
+        };
+        let mut identity = identity();
+        identity.task_id = None;
+        let limits = Limits {
+            elapsed_ms: limit,
+            ..limits()
+        };
+        let mut engine = Engine::new(
+            identity,
+            limits,
+            base.provider,
+            base.tools,
+            base.host,
+            journal,
+        )
+        .unwrap();
+        let cancellation = Cancellation::default();
+        let waited = std::time::Duration::from_secs(8 * 60 * 60);
+        let user = async {
+            tokio::time::sleep(waited).await;
+            cancellation.cancel();
+        };
+        let (end, ()) = tokio::join!(run(&mut engine, &cancellation), user);
+        let expected = match limit {
+            Some(_) => EndReason::Limit(LimitKind::Elapsed),
+            None => EndReason::Cancelled,
+        };
+        assert_eq!(end.reason, expected);
+        assert_eq!(
+            end.budget.elapsed_ms >= waited.as_millis() as u64,
+            limit.is_none()
+        );
+    }
+}

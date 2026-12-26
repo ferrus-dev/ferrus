@@ -1,7 +1,9 @@
 //! The look of ferrus-chat: its colors, radii, and fonts, on top of the component theme.
 
 use gpui::{App, Global, Hsla, SharedString, WindowAppearance, px, rgb};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{Theme, ThemeMode, highlighter::SyntaxColors};
+use serde_json::json;
+use std::sync::Arc;
 
 pub const SIDEBAR_WIDTH: f32 = 264.;
 pub const TOP_BAR_HEIGHT: f32 = 52.;
@@ -27,8 +29,20 @@ pub struct Palette {
     pub amber: Hsla,
     pub danger: Hsla,
     pub code: Hsla,
+    syntax: Syntax,
     /// How much of a color its tinted background shows.
     tint: f32,
+}
+
+/// The colors ferrus-chat gives to code, by what they mark.
+#[derive(Clone, Copy)]
+struct Syntax {
+    keyword: Hsla,
+    string: Hsla,
+    number: Hsla,
+    function: Hsla,
+    attribute: Hsla,
+    type_: Hsla,
 }
 
 impl Palette {
@@ -52,6 +66,14 @@ impl Palette {
             amber: color(0xa8711b),
             danger: color(0xbc4527),
             code: color(0xf5f2ec),
+            syntax: Syntax {
+                keyword: color(0xb0521c),
+                string: color(0x3f7d3f),
+                number: color(0x96631a),
+                function: color(0x2f6ea8),
+                attribute: color(0x7a52b8),
+                type_: color(0x0f7d6b),
+            },
             tint: 0.10,
         }
     }
@@ -76,6 +98,14 @@ impl Palette {
             amber: color(0xdda45c),
             danger: color(0xe5714f),
             code: color(0x100f0e),
+            syntax: Syntax {
+                keyword: color(0xe8975a),
+                string: color(0xa8cc8a),
+                number: color(0xe0b671),
+                function: color(0x8fb8e8),
+                attribute: color(0xc9a6ff),
+                type_: color(0x7fd0c8),
+            },
             tint: 0.14,
         }
     }
@@ -83,6 +113,39 @@ impl Palette {
     /// The background behind text of `color`.
     pub fn soft(&self, color: Hsla) -> Hsla {
         color.opacity(self.tint)
+    }
+
+    /// Names left out, such as operators and plain variables, take the color of the text.
+    /// The component types have private fields, so the styles go through their file format.
+    fn syntax_colors(&self) -> SyntaxColors {
+        let Syntax {
+            keyword,
+            string,
+            number,
+            function,
+            attribute,
+            type_,
+        } = self.syntax;
+        serde_json::from_value(json!({
+            "comment": { "color": self.dim, "font_style": "italic" },
+            "comment_doc": { "color": self.dim, "font_style": "italic" },
+            "keyword": { "color": keyword },
+            "preproc": { "color": keyword },
+            "boolean": { "color": keyword },
+            "constant": { "color": keyword },
+            "string": { "color": string },
+            "number": { "color": number },
+            "function": { "color": function },
+            "title": { "color": function },
+            "attribute": { "color": attribute },
+            "property": { "color": attribute },
+            "variable.special": { "color": attribute },
+            "type": { "color": type_ },
+            "tag": { "color": self.dim },
+            "emphasis": { "font_style": "italic" },
+            "emphasis.strong": { "font_weight": 700 },
+        }))
+        .unwrap_or_default()
     }
 }
 
@@ -143,6 +206,9 @@ fn restyle(theme: &mut Theme, palette: &Palette, fonts: &[String]) {
     }
     theme.font_size = px(14.5);
     theme.mono_font_size = px(12.5);
+    let mut code = theme.highlight_theme.as_ref().clone();
+    code.style.syntax = palette.syntax_colors();
+    theme.highlight_theme = Arc::new(code);
     theme.radius = px(7.);
     theme.radius_lg = px(10.);
     theme.shadow = false;
@@ -181,6 +247,10 @@ fn restyle(theme: &mut Theme, palette: &Palette, fonts: &[String]) {
     theme.link = accent;
     theme.link_hover = accent_hover;
     theme.link_active = accent_hover;
+    theme.table = panel;
+    theme.table_head = elevated;
+    theme.table_head_foreground = dim;
+    theme.table_row_border = border;
     theme.colors.list = panel;
     theme.list_hover = hover;
     theme.list_active = elevated;
@@ -219,4 +289,31 @@ fn restyle(theme: &mut Theme, palette: &Palette, fonts: &[String]) {
     theme.success = green;
     theme.warning = amber;
     theme.danger = danger;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_takes_its_colors_from_the_palette() {
+        for palette in [Palette::light(), Palette::dark()] {
+            let colors = palette.syntax_colors();
+            for (name, expected) in [
+                ("keyword", palette.syntax.keyword),
+                ("string", palette.syntax.string),
+                ("number", palette.syntax.number),
+                ("function", palette.syntax.function),
+                ("variable.special", palette.syntax.attribute),
+                ("type", palette.syntax.type_),
+                ("comment.doc", palette.dim),
+            ] {
+                let found = gpui::Rgba::from(colors.style(name).unwrap().color.unwrap());
+                let expected = gpui::Rgba::from(expected);
+                assert_eq!(u32::from(found), u32::from(expected), "{name}");
+            }
+            assert!(colors.style("operator").is_none());
+        }
+    }
 }

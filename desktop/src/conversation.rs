@@ -1,6 +1,6 @@
 //! The conversation on screen, built from transcript updates.
 
-use ferrus::bridge::{Activity, Entry, TranscriptUpdate};
+use ferrus::bridge::{Activity, ConversationKind, DraftOutcome, Entry, TranscriptUpdate};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -9,6 +9,7 @@ pub enum Item {
     User(String),
     Assistant(String),
     Tool(Tool),
+    Draft(Draft),
     Failure(String),
 }
 
@@ -19,6 +20,14 @@ pub struct Tool {
     pub name: String,
     pub arguments: String,
     pub result: Option<ToolResult>,
+}
+
+/// A proposal to save or to change and, once there is one, what became of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub id: String,
+    pub text: String,
+    pub outcome: Option<DraftOutcome>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +45,9 @@ pub struct Pending {
 
 #[derive(Default)]
 pub struct Conversation {
+    pub kind: ConversationKind,
+    /// The specification it is to archive.
+    pub spec: Option<String>,
     pub run_id: Option<String>,
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,
@@ -43,6 +55,8 @@ pub struct Conversation {
     pub tokens: u64,
     /// Whether it takes messages.
     pub live: bool,
+    /// The draft the user asked to save, until its outcome arrives.
+    pub saving: Option<String>,
     preview: Option<(u64, String)>,
 }
 
@@ -55,9 +69,18 @@ pub enum Change {
 }
 
 impl Conversation {
+    pub fn new(kind: ConversationKind) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
     /// Show `run_id` from its beginning. Its entries follow in the next update.
     pub fn open(&mut self, run_id: String) {
         *self = Self {
+            kind: self.kind,
+            spec: self.spec.take(),
             run_id: Some(run_id),
             // A new conversation is opened by the message that starts it.
             pending: std::mem::take(&mut self.pending),
@@ -100,6 +123,16 @@ impl Conversation {
                         first = first.min(index);
                     }
                 }
+                Entry::Draft { id, text } => self.items.push(Item::Draft(Draft {
+                    id,
+                    text,
+                    outcome: None,
+                })),
+                Entry::DraftResult { id, outcome } => {
+                    if let Some(index) = self.settle_draft(&id, outcome) {
+                        first = first.min(index);
+                    }
+                }
             }
         }
 
@@ -128,6 +161,48 @@ impl Conversation {
             tool.result = Some(result);
         }
         Some(index)
+    }
+
+    fn settle_draft(&mut self, id: &str, outcome: DraftOutcome) -> Option<usize> {
+        self.saving = None;
+        let index = self
+            .items
+            .iter()
+            .rposition(|item| matches!(item, Item::Draft(draft) if draft.id == id))?;
+        if let Item::Draft(draft) = &mut self.items[index] {
+            draft.outcome = Some(outcome);
+        }
+        Some(index)
+    }
+
+    /// The user wants to save the last draft, or that did not reach Nano.
+    pub fn save(&mut self, draft: Option<String>) -> Change {
+        self.saving = draft;
+        let is_draft = |item: &Item| matches!(item, Item::Draft(_));
+        Change::From(self.items.iter().rposition(is_draft).unwrap_or_default())
+    }
+
+    /// The draft that waits for the user.
+    pub fn undecided(&self) -> Option<&Draft> {
+        if !self.live || self.activity != Some(Activity::Deciding) {
+            return None;
+        }
+        let last = self.items.iter().rev().find_map(|item| match item {
+            Item::Draft(draft) => Some(draft),
+            _ => None,
+        });
+        last.filter(|draft| draft.outcome.is_none() && self.saving.as_ref() != Some(&draft.id))
+    }
+
+    /// The file of the specification that was written or archived here.
+    pub fn saved_spec(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::Draft(Draft {
+                outcome: Some(DraftOutcome::Saved { path }),
+                ..
+            }) => Some(path.as_str()),
+            _ => None,
+        })
     }
 
     pub fn preview(&mut self, run_id: &str, turn: u64, text: String) {
@@ -159,7 +234,7 @@ impl Conversation {
             || (self.run_id.is_some()
                 && !matches!(
                     self.activity,
-                    Some(Activity::Waiting | Activity::Ended { .. })
+                    Some(Activity::Waiting | Activity::Deciding | Activity::Ended { .. })
                 ))
     }
 }
@@ -238,6 +313,42 @@ mod tests {
         assert_eq!(chat.apply(first), Some(Change::Reset));
         assert_eq!(chat.run_id.as_deref(), Some("run"));
         assert_eq!((chat.items.len(), chat.pending.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_draft_waits_for_one_decision_and_keeps_its_outcome() {
+        let draft = |id: &str| Entry::Draft {
+            id: id.into(),
+            text: format!("# {id}"),
+        };
+        let result = |id: &str, outcome| Entry::DraftResult {
+            id: id.into(),
+            outcome,
+        };
+        let mut chat = Conversation::default();
+        chat.open("run".into());
+        chat.apply(update(vec![draft("1")], Activity::Deciding));
+        assert_eq!(chat.undecided().unwrap().text, "# 1");
+        assert!(!chat.is_busy());
+
+        assert_eq!(chat.save(Some("1".into())), Change::From(0));
+        assert_eq!(chat.undecided(), None);
+        let declined = result("1", DraftOutcome::Declined);
+        let change = chat.apply(update(vec![declined], Activity::Working));
+        assert_eq!(change, Some(Change::From(0)));
+        assert_eq!((chat.undecided(), chat.saved_spec()), (None, None));
+
+        chat.apply(update(vec![draft("2")], Activity::Deciding));
+        assert_eq!(chat.undecided().unwrap().id, "2");
+        let saved = DraftOutcome::Saved {
+            path: "docs/specs/two.md".into(),
+        };
+        let ended = Activity::Ended {
+            reason: "Finished".into(),
+        };
+        chat.apply(update(vec![result("2", saved)], ended));
+        assert_eq!(chat.saved_spec(), Some("docs/specs/two.md"));
+        assert_eq!(chat.undecided(), None);
     }
 
     #[test]
