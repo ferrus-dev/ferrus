@@ -1,7 +1,6 @@
 # Ferrus CLI and Runtime Reference
 
-This document contains the operational detail intentionally omitted from the project README. The README is the
-short entry point; this page is the reference for day-to-day local use.
+The reference for day-to-day local use. To install Ferrus, see [Installation](installation.md).
 
 ## HQ commands
 
@@ -28,6 +27,8 @@ Running `ferrus` without arguments opens the interactive HQ shell.
 | `/runs [--limit N]` | List recent run attempts. |
 | `/events [--limit N] [--run ID]` | List runtime events. |
 | `/attach NAME` | Open a live/historical Nano conversation, or show an external agent's log path. |
+| `/detach` | Return from a Nano conversation to the dashboard without stopping it. |
+| `/cancel` | Cancel the attached Nano attempt; `/resume` continues paused managed work. |
 | `/stop` | Stop running agent sessions after confirmation. |
 | `/reset` | Stop sessions, mark all resettable tasks Reset, and clear their scoped artifacts after confirmation. |
 | `/init [--agents-path PATH]` | Initialize Ferrus in the current directory. |
@@ -71,8 +72,14 @@ unavailable; they report its status without building it.
 
 ### `ferrus register ...`
 
-Writes role-scoped configuration for Claude Code, Codex, Qwen Code, opencode, or goose. Model flags require the
-matching role flag. Goose receives its MCP extension at launch and therefore needs no project config file.
+Writes role-scoped configuration for Claude Code, Codex, Qwen Code, or opencode. Model flags require the matching
+role flag. Goose receives its MCP extension at launch and therefore needs no project config file. Nano uses native
+operations; registering it creates private provider settings if none exist.
+
+### `ferrus nano ...`
+
+Native entry points that HQ launches itself: `run` for an Executor and `supervisor` for a taskless conversation.
+`eval` summarizes an [evaluation](ferrus-nano/ferrus-nano-evaluation.md) manifest. Requires `nano-openai`.
 
 ### Runtime inspection and recovery
 
@@ -188,6 +195,12 @@ wait_timeout_secs = 60
 max_parallel_tasks = 1
 max_executor_dispatches = 6
 
+[agents]
+path = ".agents"
+
+[agents.claude]
+mcp_isolation = "merge-user"
+
 [lease]
 ttl_secs = 90
 heartbeat_interval_secs = 30
@@ -208,7 +221,8 @@ Executor MCP checks run in the task workspace and write full logs under `.ferrus
 failure summaries. Output is spooled to disk; each failed command's feedback retains at most
 `max_feedback_lines` trailing lines and 64 KiB, including for a single long line. HQ `/check` runs in
 HQ's working directory without task-state or retry changes.
-A dispatch limit of zero disables that guard; a fresh rejection resets its counter. `max_parallel_tasks`
+`mcp_isolation = "ferrus-only"` starts Claude Code with the Ferrus MCP server alone; the default,
+`merge-user`, keeps the user's own servers. A dispatch limit of zero disables that guard; a fresh rejection resets its counter. `max_parallel_tasks`
 controls Executor concurrency, while `/run --limit N` caps the planned batch. Non-Git projects use the
 canonical directory and permit only one Executor.
 

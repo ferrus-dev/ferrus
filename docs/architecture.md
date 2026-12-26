@@ -1,0 +1,65 @@
+# Architecture
+
+What Ferrus is made of, the path of a task, and where the code lives. The rules each part keeps are
+in [Design](design/README.md).
+
+Ferrus drives a Supervisor-Executor workflow: the Supervisor plans tasks and reviews submissions, the
+Executor implements and checks its own work. SQLite is the runtime source of truth. Agents coordinate
+through native tools or MCP.
+
+## Binaries and crates
+
+One package builds a library and two binaries:
+
+| Target | What it is |
+|---|---|
+| `ferrus` (`src/main.rs`) | HQ, the CLI, and the MCP server, with everything that touches `ferrus.db` |
+| `ferrus-nano` (`src/nano/main.rs`) | The standalone Nano host; no registration, task lease, or `ferrus.db` |
+| Library (`src/lib.rs`) | The repository graph, project memory, the distributed contracts, and standalone Nano |
+
+## The path of a task
+
+1. `ferrus` without arguments opens HQ (`src/hq/`). `/task` starts a Supervisor, which calls
+   `enqueue_task`; the task becomes a `pending` row and `.ferrus/tasks/<task-id>.md`.
+2. The HQ scheduler prepares a workspace, a Git worktree where there is one
+   (`src/hq/workspace.rs`), and starts an Executor through its adapter (`src/agents/`, or
+   `src/nano/`).
+3. The Executor claims the task, works, runs `check`, and calls `submit`. The final gate reruns the
+   checks and moves the task to `reviewing`.
+4. HQ starts a Reviewer on the frozen submission. `approve` integrates the change into the canonical
+   workspace; `reject` returns the task to an Executor with notes.
+
+An external agent reaches these operations through `ferrus serve` (`src/server/`); Nano calls them
+natively. The states and transitions are in [Runtime state](design/runtime.md#task-lifecycle).
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `src/cli/` | The clap entry and the command implementations; the agent skill templates in `commands/init.rs` |
+| `src/config/` | `ferrus.toml`, and Claude MCP isolation in `claude.rs` |
+| `src/hq/` | The scheduler, TUI, slash commands, agent manager, and Executor worktrees |
+| `src/server/` | The MCP server: tools, resources, prompts |
+| `src/project.rs`, `src/project/` | `ferrus.db`: schema, tasks, claims, runs, the project registry, graph bindings |
+| `src/state/` | Scoped human-readable artifacts |
+| `src/runtime_status.rs`, `src/runtime_table.rs` | Task lifecycle states; tables for the CLI and HQ |
+| `src/specs.rs`, `src/templates.rs` | Spec and milestone parsing; embedded artifact templates |
+| `src/checks/` | The configured check runner |
+| `src/agents/` | Launchers and configuration for external agents |
+| `src/agent_id.rs` | Stable agent IDs and MCP server names |
+| `src/nano/` | The native runtime: engine, providers, managed and HQ adapters, the standalone host |
+| `src/repository_graph/` | Graph contracts and the local backend |
+| `src/repository_graph_runtime.rs` | The project-local graph adapter for the CLI and MCP |
+| `src/project_memory/` | Memory contracts and the local ingestion backend |
+| `src/project_memory_runtime.rs` | The project-local memory and federation adapter for the CLI and MCP |
+| `src/distributed/` | Vendor-neutral remote identity, protocol, storage, and security contracts |
+| `src/sqlite_deadline.rs` | A SQLite connection that interrupts statements at a deadline |
+| `src/shared/` | Conversation rendering, input editing, terminal lifecycle |
+| `src/platform/` | OS-specific process and lifecycle helpers |
+| `src/legacy_state.rs` | Import of the legacy `STATE.json` |
+
+`tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,
+`examples/` the graph evaluation, and `scripts/` the repository checks.
+
+The files Ferrus writes at run time are listed in
+[Runtime files](cli-and-runtime.md#runtime-files).
