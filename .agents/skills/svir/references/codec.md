@@ -79,6 +79,11 @@ async fn relay(
   the judge of fields svir does not know.
 * `RawStream` fails with `ErrorKind::Timeout` when the server goes silent,
   and dropping it cancels the request, exactly as `EventStream` does.
+* `raw.request_id()` is the provider's ID of the response, known before the
+  first byte (svir 0.2.3). The decoder sees no headers, so the completion it
+  gives has none: take it from the stream. The same goes for
+  `raw.left_out()`, the optional fields the request went without
+  (svir 0.2.5).
 * `send` does not pass through layers: they work on events.
 * An upstream `401` means the model server refused the proxy's key. It is
   not the proxy's own client being unauthenticated; keep the two apart in

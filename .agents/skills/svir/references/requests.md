@@ -169,11 +169,12 @@ takes: which levels a model takes is the model's.
 | `Low` to `Max` | `"low"` ... `"max"` | the same names; no summary asked for | adaptive thinking with a summarized display, at `output_config.effort` |
 
 A Chat Completions server that rejects the field is handled by the client: the request is sent
-again without it, once, and the server is remembered. No code is needed for
+again without it, and the refusal is remembered. No code is needed for
 that. vLLM hands the effort to the model's chat template, which may name only
-some values (Qwen3.8's rejects `High` with a 400); the client then stops
-sending the optional fields to that server, usage included. Use an effort the
-template names. Code that records the effort it asked with turns the retry
+some values (Qwen3.8's rejects `High` with a 400); the answer then comes at the
+template's default effort, `done.left_out.reasoning` is `true`, and the client
+stops sending `High` to that model (svir 0.2.5; before, every optional field
+to that server). Use an effort the template names. Code that records the effort it asked with turns the retry
 off with `ClientBuilder::lean_retry(false)` (svir 0.1.7): the rejection is
 then `Unsupported`, and `server_message()` names the levels the template
 takes. See `client.md`.
@@ -251,7 +252,8 @@ fn weather(city: &str) -> Request {
   struct has `#[serde(deny_unknown_fields)]` and no `Option` fields (schemars
   leaves an `Option` out of `required`). Local servers constrain sampling to
   the schema, strict or not, except mlx-lm, which reads no response format.
-  svir never rewrites a schema to fit.
+  svir never rewrites a schema to fit. A tool's arguments are held to their
+  schema with `Tool::strict`; see `tools.md`.
 * **`ResponseFormat::Json`**: OpenAI rejects it unless the messages contain
   the word "JSON"; LM Studio rejects it with a 400 and wants a schema.
 * **`done.parse::<T>()`** reads the text with serde. Only an answer that
@@ -265,6 +267,9 @@ fn weather(city: &str) -> Request {
 * **A model may refuse**, OpenAI's above all when asked for a format: the
   finish is `FinishReason::Refusal` and the text is the refusal. `parse`
   fails on it. See `streaming.md`.
+* **The newest Claude models can give up on a schema**: the finish is
+  `FinishReason::SchemaMismatch` (svir 0.2.4), and `parse` fails on it. Send
+  the request again, or simplify the schema.
 * **`parse` reads the text, never the reasoning.** LM Studio with reasoning
   on (effort unset, `Low`, `Medium`) holds the reasoning to the schema and
   sends the whole JSON as reasoning, with no text. Ask it for

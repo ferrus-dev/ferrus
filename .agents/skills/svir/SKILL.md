@@ -3,7 +3,7 @@ name: svir
 description: Talk to LLMs from Rust with the svir crate -- whole and streamed answers from OpenAI-compatible servers (LM Studio, llama.cpp, vLLM, mlx-lm, mlx-vlm, hosted endpoints), from the OpenAI Responses API (nothing stored on the server, encrypted reasoning sent back), and from the Anthropic Messages API (Claude, with signed thinking sent back), tool calling and the loop that feeds results back, a tool call required or forbidden, structured output (JSON to a schema, parsed into a type), image and file attachments, reasoning, typed errors, retries and timeouts as layers, relaying a model's event stream through a proxy, the Chat Completions, Responses, and Messages codecs on their own, and tests against a scripted model server. Use whenever Rust code depends on `svir`, whenever the task is to call a model, stream its answer, give it tools, get JSON out of it or relay its stream from Rust through an OpenAI-compatible endpoint, the OpenAI Responses API, or the Anthropic API, when upgrading svir, and when reviewing or debugging such code.
 license: MIT OR Apache-2.0
 metadata:
-  svir-version: "0.2.2"
+  svir-version: "0.2.5"
   msrv: "1.85"
   edition: "2024"
   wire-api: "OpenAI-compatible Chat Completions, OpenAI Responses, and Anthropic Messages, streaming"
@@ -20,7 +20,7 @@ servers need. Layers (middleware) and tool sets sit on top, opt-in. It is
 storage, and no MCP. Those are a few lines of the caller's code, and this
 skill shows them.
 
-**This skill describes svir 0.2.2, which speaks three wire APIs behind the same
+**This skill describes svir 0.2.5, which speaks three wire APIs behind the same
 types: OpenAI-compatible Chat Completions, the OpenAI Responses API, and the
 Anthropic Messages API, always streamed.** For a project on an older
 release, read `references/migration.md` first. Its shape is unlike the LLM SDKs most code was
@@ -46,13 +46,13 @@ In an existing project, read `Cargo.toml` first:
 
 | What you find | What it means |
 |---|---|
-| `svir = "0.2"` and no `features` key | The client over plain HTTP: everything here except HTTPS, `Tools::add`, `Schema::of`, and the `Trace` layer |
+| `svir = "0.2"` and no `features` key | The client over plain HTTP: everything here except HTTPS, `Tools::add`, `Tool::of`, `Schema::of`, and the `Trace` layer |
 | `features = ["tls-ring"]` or `["tls-aws-lc"]` | HTTP and HTTPS, with that rustls crypto provider |
 | `svir = "0.1"`, `features = ["tls"]`, or a lock file on 0.1.x | An older API: TLS on by default as `tls`, no Messages API, no `parts` or `signature`. Read `references/migration.md` before writing code |
-| `features = ["schemars"]` | `Tools::add`, which derives a tool's input schema from its argument type, and `Schema::of`, which derives an answer's schema from a type |
+| `features = ["schemars"]` | `Tools::add` and `Tool::of`, which derive a tool's input schema from its argument type, and `Schema::of`, which derives an answer's schema from a type |
 | `features = ["tracing"]` | The `Trace` layer |
 | `features = ["testing"]`, under `[dev-dependencies]` | `svir::testing`: a scripted model server for tests. Read `references/client.md` |
-| A lock file on 0.2.0 or 0.2.1 | No Responses API, no `svir::testing`, no `error.part()`. Read `references/migration.md` |
+| A lock file on 0.2.0 to 0.2.3 | No strict tools, no cached tokens in `Usage`, no `FinishReason::SchemaMismatch`; before 0.2.3 also no request IDs, no `Retry::jitter`; before 0.2.2 also no Responses API, no `svir::testing`, no `error.part()`. Read `references/migration.md` |
 | `default-features = false` | Types and the codecs only: no `Client`, no `EventStream`, no layers, no attachments read from disk. Read `references/codec.md` |
 
 What else the caller's crate needs, and when:
@@ -62,7 +62,7 @@ What else the caller's crate needs, and when:
 | Any use of `Client` | `tokio` with a runtime; svir's client runs on Tokio |
 | Typed tool arguments, `Completion::parse` | `serde` with `derive` |
 | A tool schema written by hand | `serde_json` |
-| `Tools::add`, `Schema::of` | `schemars = "1"` next to svir's `schemars` feature; another major version's `JsonSchema` is a different trait |
+| `Tools::add`, `Tool::of`, `Schema::of` | `schemars = "1"` next to svir's `schemars` feature; another major version's `JsonSchema` is a different trait |
 | A custom HTTP backend | `bytes` and `futures-core` |
 
 One more check when the build already has rustls through another crate, such
@@ -207,9 +207,10 @@ compile, or compiles and misbehaves.
 3. **A tool call is executable only from `Completion::calls`.**
    `Event::ToolCallDelta` is a piece of a call for display. Its arguments are
    incomplete JSON until the stream ends, and a stream cut short never
-   produces a completion at all. With a `Length` finish `calls` is empty:
-   the output limit may have cut any call short, so the calls it began are
-   in `Completion::cut_calls`, for display and records, never to run.
+   produces a completion at all. When the answer stopped short, `calls` is
+   empty: with a `Length` finish, and from the Messages API with `Refusal` or
+   `SchemaMismatch`. The calls it began are in `Completion::cut_calls`, for
+   display and records, never to run.
 
 4. **The builder consumes the request.** `request.user(..)`, `.assistant(..)`,
    and `.tool_results(..)` take `self` and return it, so a conversation is
@@ -266,7 +267,8 @@ compile, or compiles and misbehaves.
 
 14. **Read a structured answer with `done.parse::<T>()`**, not
     `serde_json::from_str(&done.text)`. `parse` refuses an answer that did
-    not finish with `Stop` -- cut off, refused, filtered -- which can still
+    not finish with `Stop` -- cut off, refused, filtered, or short of its
+    schema (`FinishReason::SchemaMismatch`) -- which can still
     be valid JSON. Nothing validates the answer against the schema: the type
     is the check. A refusal is `FinishReason::Refusal`, with the refusal as
     the text.
@@ -274,7 +276,9 @@ compile, or compiles and misbehaves.
 15. **A Messages request needs `max_tokens`.** Without it the request is
     `Unsupported` before anything is sent. `Effort::Minimal` and
     `ResponseFormat::Json` have no Messages layout and are `Unsupported`
-    too; hosted Claude models reject `temperature`.
+    too; hosted Claude models reject `temperature`. The newest ones reject a
+    required tool call as well: use `Tool::strict(true)`, and ask for the call
+    in the prompt.
 
 ## Verify before you claim it works
 
@@ -320,7 +324,8 @@ shows both.
 * Build one `Client` and clone it; clones share the connection pool and what
   was learned about the server.
 * Return `svir::Error` or convert it; keep the kind. `error.is_retryable()`
-  says whether the same request can succeed later.
+  says whether the same request can succeed later. Ask the error, not
+  `error.kind()`: the server may have said otherwise.
 * Reasoning goes to the user as reasoning, never as the answer. It arrives as
   `Event::Reasoning` and stays in `Completion::reasoning`.
 * Do not write the JSON body, SSE parsing, or `Authorization` header by hand.

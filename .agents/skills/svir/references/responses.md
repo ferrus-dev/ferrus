@@ -70,10 +70,10 @@ fn local() -> Result<Client, Error> {
 | | Responses API |
 |---|---|
 | `system(..)` | `instructions` |
-| `max_tokens(n)` | `max_output_tokens`; optional |
+| `max_tokens(n)` | `max_output_tokens`; optional. OpenAI rejects fewer than 16 with 400 |
 | Parts | One `input` item per user message, its parts in order: text and text files as `input_text`, an image as `input_image` with a data URL |
 | Tool results | A `function_call_output` item each; a failed one gets the `error: ` prefix, as in Chat Completions |
-| Tools | Function tools only, without `strict`. The built-in tools (web search, file search, a code interpreter, MCP) are not sent |
+| Tools | Function tools only. `strict` is always sent, `false` unless the tool is strict (svir 0.2.4): left out, as before, the API makes the schema strict where it can. The built-in tools (web search, file search, a code interpreter, MCP) are not sent |
 | `reasoning(effort)` | `reasoning.effort`: `Off` as `none`, every other level by its name, `Minimal` included. No `reasoning.summary` is asked for |
 | `tool_choice(..)` | `"none"`, `"required"`, `{type: "function", name}`; `Auto` sends nothing |
 | `response_format(..)` | `text.format`: `{type: "json_schema", name, schema}` (with `strict` only when set), or `{type: "json_object"}` for `Json` |
@@ -134,10 +134,11 @@ async fn answer(client: &Client, tools: &Tools, mut request: Request) -> Result<
 | `response.incomplete`, `content_filter` | `ContentFilter` |
 | `response.incomplete`, another reason | `Unsupported` |
 
-`Usage::input` counts the whole prompt, cached tokens included; `reasoning`
-is `output_tokens_details.reasoning_tokens`. An event type svir does not know
-is skipped in both modes; an unknown output item or content part type is
-`Unsupported` in strict mode and skipped in lenient mode.
+`Usage::input` counts the whole prompt, cached tokens included, and
+`cache_read` and `cache_write` say how many those were (svir 0.2.4);
+`reasoning` is `output_tokens_details.reasoning_tokens`. An event type svir
+does not know is skipped in both modes; an unknown output item or content part
+type is `Unsupported` in strict mode and skipped in lenient mode.
 
 ## Errors
 

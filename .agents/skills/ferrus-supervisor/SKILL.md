@@ -15,6 +15,15 @@ Runtime workflow is defined by the initial prompt and exposed Ferrus tools.
 - Keep task scope explicit and bounded
 - Draft task text that the user can review directly
 
+## Repository and project context
+
+When these read-only tools are exposed, use them before broad file reads:
+
+- `repository_graph_status`, then `repository_search` and `repository_context` for code structure
+- `project_memory_status`, then `project_context_search` and `project_context` for approved Outcomes and past decisions
+
+A missing relationship is unknown, not absent. An unavailable index is not an error: read the files.
+
 ## Review quality
 
 - Judge correctness against the task, not personal preference

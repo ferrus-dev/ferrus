@@ -8,6 +8,7 @@ the answers back.
 - [The pieces](#the-pieces)
 - [The `Tools` registry](#the-tools-registry)
 - [Schemas from types](#schemas-from-types)
+- [Strict tools](#strict-tools)
 - [What a handler returns](#what-a-handler-returns)
 - [The loop](#the-loop)
 - [The loop, streamed](#the-loop-streamed)
@@ -20,7 +21,7 @@ the answers back.
 
 | Type | Is |
 |---|---|
-| `Tool` | A description for the model: `name`, `description`, `input_schema` (JSON Schema) |
+| `Tool` | A description for the model: `name`, `description`, `input_schema` (JSON Schema), and `strict` (svir 0.2.4) |
 | `ToolCall` | A call the model made: `id`, `name`, and `arguments` as the raw JSON string it wrote |
 | `ToolResult` | The answer to one call: `call_id`, `content` (a string), and `is_error` for a failed call |
 | `Toolbox` | A trait: anything that lists tools and answers calls |
@@ -105,6 +106,50 @@ fn tools() -> Tools {
 The caller's crate needs `schemars = "1"` for the derive. `add` and
 `add_tool` can be mixed in one registry.
 
+`Tool::of::<T>(name, description)` (svir 0.2.4) is the description alone, with
+the schema derived the same way: for a tool that needs `strict`, or that is not
+in a registry.
+
+## Strict tools
+
+`Tool::strict(true)` (svir 0.2.4) asks the server to keep the arguments of a
+call to the schema exactly. Off by default.
+
+<!-- snippet: features="schemars" -->
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use svir::prelude::*;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Weather {
+    /// The city, in English.
+    city: String,
+}
+
+fn tools() -> Tools {
+    let weather = Tool::of::<Weather>("weather", "The weather in a city.").strict(true);
+
+    Tools::new().add_tool(weather, |args: Weather| async move { format!("Sunny in {}", args.city) })
+}
+```
+
+* **The schema is sent as it is**, and the hosted APIs answer 400 to one that
+  strict mode does not take. Every object sets `additionalProperties: false`
+  (`#[serde(deny_unknown_fields)]` derives it). OpenAI also wants every
+  property under `required`, an optional one as a type that allows `null`;
+  schemars leaves an `Option` field out of `required`.
+* Chat Completions and the Messages API get `"strict": true`, or nothing. The
+  Responses API always gets the flag, `false` included: left out, it makes a
+  schema strict where it can, and optional arguments become required.
+* **On the newest Claude models it takes the place of a required call**, which
+  they reject: leave `tool_choice` alone, make the tool strict, and ask for
+  the call in the prompt. An answer can still end without a call that fits,
+  as `FinishReason::SchemaMismatch`; see `streaming.md`.
+* The type is still the check: a server may not know the flag, and `Tools`
+  deserializes the arguments as for any tool.
+
 ## What a handler returns
 
 | Return type | The model receives |
@@ -165,10 +210,12 @@ and the user's message. Four things keep the loop correct:
   never made.
 * **Every call gets a result.** A model can ask for several tools at once;
   `call_all` answers them all, in order.
-* **Test `calls`, not `finish`.** An answer cut off by the output limit is
-  `FinishReason::Length` with no calls, and ends the loop as an answer. The
-  calls it began are in `cut_calls`, never to run (svir 0.1.7; on 0.1.6 they
-  are in `calls`, so test the finish too).
+* **Test `calls`, not `finish`.** An answer that stopped short has no calls,
+  and ends the loop as an answer: `FinishReason::Length`, or `Refusal` and
+  `SchemaMismatch` from the Messages API (svir 0.2.4). The calls it began are
+  in `cut_calls`, never to run (svir 0.1.7; on 0.1.6 they are in `calls`, so
+  test the finish too). The caller of the loop looks at `finish` to tell an
+  answer from one of these.
 * **The bound is yours.** So is what happens at the bound.
 
 `call_all` runs the handlers one after another. For handlers that are slow
@@ -220,8 +267,8 @@ instead:
 | `Required` | Must call at least one of the tools offered | `"required"` | `"required"` | `{"type": "any"}` |
 | `ToolChoice::tool(name)` | Must call this tool, which the request offers | `{"type": "function", "function": {"name": ...}}` | `{"type": "function", "name": ...}` | `{"type": "tool", "name": ...}` |
 
-The newest Claude models reject `Required` and a named tool with a 400; LM
-Studio's Messages endpoint ignores a named tool.
+The newest Claude models reject `Required` and a named tool with a 400: use a
+[strict tool](#strict-tools) there. LM Studio's Messages endpoint ignores a named tool.
 
 ```rust
 use serde_json::json;

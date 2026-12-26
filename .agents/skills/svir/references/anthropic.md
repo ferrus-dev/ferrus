@@ -71,9 +71,10 @@ fn local() -> Result<Client, Error> {
 | `max_tokens` | **Required.** A request without it is `Unsupported` before anything is sent |
 | `system(..)` | The top-level `system` field |
 | Parts | Each a block of its own, in the order given: text, an image as base64, a text file as text wrapped with its name |
+| Tools | Name, description, and schema, with `strict: true` for a strict tool (svir 0.2.4); see `tools.md` |
 | Tool results | A user message of `tool_result` blocks, with `is_error` for a failed one; no `error: ` prefix |
 | `reasoning(effort)` | `Low` to `Max`: adaptive thinking, shown as a summary, at that `output_config.effort`. `Off`: thinking turned off. `Minimal`: `Unsupported` |
-| `tool_choice(..)` | `{type: "none"}`, `{type: "any"}` for `Required`, `{type: "tool", name}`. The newest models reject `any` and a named tool with 400 |
+| `tool_choice(..)` | `{type: "none"}`, `{type: "any"}` for `Required`, `{type: "tool", name}`. The newest models reject `any` and a named tool with 400: use a strict tool, and ask for the call in the prompt |
 | `response_format(..)` | A schema only, in `output_config.format`; `ResponseFormat::Json` is `Unsupported` |
 | `temperature(..)` | Sent as set; hosted models reject it with 400 on API version `2026-10-21` |
 | `send_reasoning(..)`, `include_usage(..)` | Not read: thinking always goes back, usage is always reported |
@@ -126,13 +127,16 @@ async fn answer(client: &Client, tools: &Tools, mut request: Request) -> Result<
 | `end_turn`, `stop_sequence` | `Stop` |
 | `tool_use` | `ToolCalls` |
 | `max_tokens`, `model_context_window_exceeded` | `Length` |
-| `refusal` | `Refusal`, with the text that streamed before it kept |
+| `refusal` | `Refusal`, with the text that streamed before it kept, and any calls in `cut_calls` (svir 0.2.4) |
+| `schema_enforcement_failed` | `SchemaMismatch`, with the text kept, and any calls in `cut_calls` (svir 0.2.4): discard the answer, and send the request again |
 | `pause_turn`, or an unknown one | `Unsupported` |
 
-`Usage::input` counts the whole prompt, cache reads and writes included;
-`output` is the running total, `reasoning` the thinking tokens when reported.
-Unknown event types and added fields are skipped in both modes; an unknown
-block or delta type is `Unsupported` in strict mode.
+`Usage::input` counts the whole prompt, cache reads and writes included, and
+`cache_read` and `cache_write` say how many those were (svir 0.2.4); svir sends
+no `cache_control`, so it does not ask for caching itself. `output` is the
+running total, `reasoning` the thinking tokens when reported. Unknown event
+types and added fields are skipped in both modes; an unknown block or delta
+type is `Unsupported` in strict mode.
 
 ## Errors
 
