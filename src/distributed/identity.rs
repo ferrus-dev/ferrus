@@ -224,8 +224,8 @@ impl MemoryManifestRef {
             .repository_origin_snapshots
             .windows(2)
             .all(|pair| pair[0] < pair[1]);
-        let origins_match_repository = self.repository_snapshot.as_ref().map_or_else(
-            || self.repository_origin_snapshots.is_empty(),
+        let origins_match_repository = self.repository_snapshot.as_ref().map_or(
+            self.repository_origin_snapshots.is_empty(),
             |current| {
                 self.repository_origin_snapshots.iter().all(|snapshot| {
                     snapshot.repository.project == self.project
