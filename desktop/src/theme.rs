@@ -275,7 +275,8 @@ fn restyle(theme: &mut Theme, palette: &Palette, fonts: &[String]) {
 
     theme.button = panel;
     theme.button_hover = hover;
-    theme.button_active = elevated;
+    // The chosen one of several buttons has to stand out in both themes.
+    theme.button_active = elevated.blend(accent.opacity(0.22));
     theme.button_foreground = text;
     theme.secondary = elevated;
     theme.secondary_hover = hover;

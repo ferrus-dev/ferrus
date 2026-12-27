@@ -1,14 +1,30 @@
-//! The saved patch of a task, file by file.
+//! What a task changed, file by file: as it was submitted, with the comments of the user, and as the
+//! files are now, where they can be edited.
 
-use crate::{theme::Colors, ui};
+mod comments;
+mod edit;
+
+pub use comments::{DiscussComments, OpenDiscussion};
+
+use crate::{
+    project::{Project, ask},
+    theme::Colors,
+    ui,
+};
+use comments::Comments;
+use edit::{EditFile, Edited};
+use ferrus::bridge::{Answer, Command, Comment, Level};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Global, SharedString, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, App, Context, Div, Entity, Global, SharedString, Subscription, Window, div,
+    prelude::*, px, uniform_list,
 };
 use gpui_component::{
-    Icon, Selectable, Sizable,
+    Icon, Sizable,
     button::{Button, ButtonVariants},
-    diff::{Diff, DiffFile, DiffFileStatus, DiffMode, DiffParseError, DiffParseOptions, DiffState},
+    diff::{
+        Diff, DiffFile, DiffFileStatus, DiffLinePosition, DiffMode, DiffParseError,
+        DiffParseOptions, DiffSide, DiffState,
+    },
 };
 use gpui_kit_assets::IconName;
 
@@ -34,34 +50,30 @@ enum Content {
     Files(Entity<DiffState>),
     /// Shown as it is, with the reason.
     Raw(SharedString),
+    /// Why there is nothing to show.
+    Unknown(SharedString),
 }
 
-pub struct Changes {
-    patch: String,
+struct Patch {
+    text: String,
     cut: bool,
     content: Content,
 }
 
-impl Changes {
-    pub fn new() -> Self {
+impl Patch {
+    fn reading() -> Self {
         Self {
-            patch: String::new(),
+            text: String::new(),
             cut: false,
             content: Content::Reading,
         }
     }
 
-    /// Show another patch. The same one keeps its place on the screen.
-    pub fn set(&mut self, patch: Option<String>, cut: bool, cx: &mut Context<Self>) {
-        let patch = patch.unwrap_or_default();
-        if patch == self.patch && !matches!(self.content, Content::Reading) {
-            return;
-        }
-
-        self.content = if patch.is_empty() {
+    fn new(text: String, cut: bool, cx: &mut Context<Changes>) -> Self {
+        let content = if text.is_empty() {
             Content::Missing
         } else {
-            match parse(&patch, cut) {
+            match parse(&text, cut) {
                 Ok(files) => {
                     let mode = layout(cx);
                     Content::Files(cx.new(|cx| DiffState::new(files, cx).with_mode(mode)))
@@ -69,15 +81,105 @@ impl Changes {
                 Err(error) => Content::Raw(error.to_string().into()),
             }
         };
-        self.patch = patch;
-        self.cut = cut;
-        cx.notify();
+        Self { text, cut, content }
+    }
+
+    fn files<'a>(&self, cx: &'a App) -> &'a [DiffFile] {
+        match &self.content {
+            Content::Files(state) => state.read(cx).files(),
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// What the task handed over. It never changes, so comments stay at their lines.
+    Submitted,
+    /// The same files now, compared with how they were before the task.
+    Now,
+}
+
+pub struct Changes {
+    project: Entity<Project>,
+    task_id: String,
+    submitted: Patch,
+    now: Patch,
+    side: Side,
+    comments: Comments,
+    edit: Option<(Entity<EditFile>, Subscription)>,
+    _project: Subscription,
+}
+
+impl Changes {
+    pub fn new(project: Entity<Project>, task_id: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            // The status of the task says what can be done here.
+            _project: cx.observe(&project, |_, _, cx| cx.notify()),
+            project,
+            task_id,
+            submitted: Patch::reading(),
+            now: Patch::reading(),
+            side: Side::Submitted,
+            comments: Comments::default(),
+            edit: None,
+        }
+    }
+
+    /// Show another patch. The same one keeps its place on the screen.
+    pub fn set(&mut self, patch: Option<String>, cut: bool, cx: &mut Context<Self>) {
+        let patch = patch.unwrap_or_default();
+        if patch != self.submitted.text || matches!(self.submitted.content, Content::Reading) {
+            self.submitted = Patch::new(patch, cut, cx);
+            cx.notify();
+        }
+    }
+
+    /// The comments as they were read. `revision` is from before that: if the user changed one
+    /// since, what is here is newer.
+    pub fn set_comments(&mut self, comments: Vec<Comment>, revision: u64, cx: &mut Context<Self>) {
+        if revision == self.comments.revision {
+            self.comments.set(comments);
+            cx.notify();
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.comments.revision
+    }
+
+    /// Comments that nobody has got yet.
+    pub fn unsent(&self) -> usize {
+        self.comments.unsent()
+    }
+
+    /// Whether leaving would lose text of the user.
+    pub fn has_unsaved_text(&self, cx: &App) -> bool {
+        let edit = self.edit.as_ref();
+        self.comments.has_draft(cx) || edit.is_some_and(|(edit, _)| edit.read(cx).is_changed(cx))
+    }
+
+    fn shown(&self) -> &Patch {
+        match self.side {
+            Side::Submitted => &self.submitted,
+            Side::Now => &self.now,
+        }
+    }
+
+    fn status(&self, cx: &App) -> Option<String> {
+        let state = self.project.read(cx).state.as_ref()?;
+        let mut tasks = state.tasks.iter();
+        let task = tasks.find(|task| task.id == self.task_id)?;
+        Some(task.status.clone())
     }
 
     /// About to be shown, from the start or at one file.
-    pub fn open(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
+    pub fn open(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let mode = layout(cx);
-        if let Content::Files(state) = &self.content {
+        if self.side == Side::Now {
+            self.read_now(None, window, cx);
+        }
+        if let Content::Files(state) = &self.shown().content {
             state.update(cx, |state, cx| {
                 state.set_mode(mode, cx);
                 if let Some(path) = path {
@@ -88,28 +190,133 @@ impl Changes {
         }
     }
 
+    fn show(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = side;
+        self.open(None, window, cx);
+        cx.notify();
+    }
+
+    /// Read the files as they are now, and show this line of them.
+    fn read_now(
+        &mut self,
+        at: Option<(SharedString, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task_id = self.task_id.clone();
+        ask(
+            &self.project,
+            Command::ReadCurrentChanges { task_id },
+            window,
+            cx,
+            move |this, answer, _, cx| {
+                let unknown = |reason: SharedString| Patch {
+                    content: Content::Unknown(reason),
+                    ..Patch::reading()
+                };
+                match answer {
+                    // The same patch keeps its place on the screen.
+                    Ok(Answer::Changes { patch, .. })
+                        if patch == this.now.text
+                            && matches!(this.now.content, Content::Files(_) | Content::Raw(_)) => {}
+                    Ok(Answer::Changes { patch, .. }) if patch.is_empty() => {
+                        let reason = "The files are again as they were before this task.";
+                        this.now = unknown(reason.into());
+                    }
+                    Ok(Answer::Changes { patch, cut }) => this.now = Patch::new(patch, cut, cx),
+                    Ok(_) => this.now = unknown("ferrus did not return the changes".into()),
+                    Err(error) => this.now = unknown(error.into()),
+                }
+                if let (Some((path, line)), Content::Files(state)) = (at, &this.now.content) {
+                    state.update(cx, |state, cx| {
+                        // Some lines before it, so that the header does not cover it.
+                        let place = (line.saturating_sub(4).max(1)..=line)
+                            .map(|line| {
+                                DiffLinePosition::new(path.clone(), DiffSide::Modified, line)
+                            })
+                            .find(|line| state.has_line(line));
+                        match place {
+                            Some(line) => state.scroll_to_line(line, cx),
+                            None => state.scroll_to_file(&path, cx),
+                        }
+                    });
+                }
+            },
+        );
+    }
+
+    /// Open a file of the project where the user is looking.
+    fn edit(&mut self, file: &DiffFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Files(state) = &self.shown().content else {
+            return;
+        };
+        let top = state.read(cx).top_visible_line(DiffSide::Modified);
+        let line = top
+            .filter(|top| top.path() == file.path())
+            .map(|top| top.line())
+            .or_else(|| {
+                let mut lines = file.source_lines();
+                lines.find_map(|(at, _)| (at.side() == DiffSide::Modified).then(|| at.line()))
+            });
+        let (project, path, language) =
+            (self.project.clone(), file.path().clone(), file.language());
+        let edited = path.clone();
+        let edit =
+            cx.new(|cx| EditFile::new(project, path, language, line.unwrap_or(1), window, cx));
+        let events = cx.subscribe_in(&edit, window, move |this, _, event, window, cx| {
+            this.edit = None;
+            if let Edited::Saved { line } = event {
+                ui::notify(Level::Success, "Saved in your files", window, cx);
+                this.side = Side::Now;
+                this.read_now(Some((edited.clone(), *line)), window, cx);
+            }
+            cx.notify();
+        });
+        self.edit = Some((edit, events));
+        cx.notify();
+    }
+
     pub fn is_saved(&self) -> bool {
-        matches!(self.content, Content::Files(_) | Content::Raw(_))
+        matches!(self.submitted.content, Content::Files(_) | Content::Raw(_))
     }
 
     pub fn files<'a>(&self, cx: &'a App) -> &'a [DiffFile] {
-        match &self.content {
-            Content::Files(state) => state.read(cx).files(),
-            _ => &[],
-        }
+        self.submitted.files(cx)
     }
 
-    fn toolbar(&self, state: &Entity<DiffState>, cx: &mut Context<Self>) -> Div {
+    /// The page without its changes keeps the way back to the others.
+    fn sides(&self, cx: &mut Context<Self>) -> Div {
+        let button = |id: &'static str, label: &'static str, tip: &'static str, side: Side| {
+            ui::choice(id, label, self.side == side)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| this.show(side, window, cx)))
+        };
+        div()
+            .flex()
+            .gap_2()
+            .child(button(
+                "submitted",
+                "As submitted",
+                "What the task handed over",
+                Side::Submitted,
+            ))
+            .child(button(
+                "now",
+                "As it is now",
+                "The same files in your project, compared with how they were before the task",
+                Side::Now,
+            ))
+    }
+
+    fn toolbar(&self, state: &Entity<DiffState>, done: bool, cx: &mut Context<Self>) -> Div {
         let colors = cx.colors();
         let current = state.read(cx).mode();
         let mode = |id: &'static str, label: &'static str, mode: DiffMode| {
             let state = state.clone();
-            ui::small_button(id, label)
-                .selected(current == mode)
-                .on_click(move |_, _, cx| {
-                    cx.set_global(Layout(mode));
-                    state.update(cx, |state, cx| state.set_mode(mode, cx));
-                })
+            ui::choice(id, label, current == mode).on_click(move |_, _, cx| {
+                cx.set_global(Layout(mode));
+                state.update(cx, |state, cx| state.set_mode(mode, cx));
+            })
         };
         let step = |id: &'static str, icon: IconName, tip: &'static str, forward: bool| {
             let state = state.clone();
@@ -137,8 +344,9 @@ impl Changes {
             .h(px(44.))
             .border_b_1()
             .border_color(colors.border)
-            .child(summary(self.files(cx), cx))
-            .when(self.cut, |bar| {
+            .when(done, |bar| bar.child(self.sides(cx)))
+            .child(summary(self.shown().files(cx), cx))
+            .when(self.shown().cut, |bar| {
                 bar.child(ui::badge("too long, cut", colors.amber, cx))
             })
             .child(div().flex_1())
@@ -194,8 +402,9 @@ impl Changes {
 
     fn raw(&self, error: SharedString, cx: &App) -> AnyElement {
         let colors = cx.colors();
-        let total = self.patch.lines().count();
-        let lines = self.patch.lines().take(RAW_LINES).map(|line| {
+        let patch = &self.shown().text;
+        let total = patch.lines().count();
+        let lines = patch.lines().take(RAW_LINES).map(|line| {
             // An empty line still takes its height.
             let line = if line.is_empty() { " " } else { line };
             div().child(SharedString::from(line.to_owned()))
@@ -312,13 +521,73 @@ pub fn file_row(index: usize, file: &DiffFile, cx: &App) -> gpui::Stateful<Div> 
         .child(lines(file.additions(), file.deletions(), cx))
 }
 
+impl Changes {
+    fn diff(&self, state: &Entity<DiffState>, done: bool, cx: &mut Context<Self>) -> Diff {
+        let view = cx.entity();
+        let diff = Diff::new(state).size_full().border_0().rounded_none();
+        let diff = if done {
+            let view = view.clone();
+            diff.render_header_suffix(move |file, _, _| {
+                let (view, edited) = (view.clone(), file.clone());
+                let id = SharedString::from(format!("edit-{}", file.path()));
+                div().when(can_edit(file), |header| {
+                    header.child(
+                        Button::new(id)
+                            .icon(Icon::new(IconName::Pencil))
+                            .label("Edit")
+                            .ghost()
+                            .xsmall()
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.edit(&edited, window, cx));
+                            }),
+                    )
+                })
+            })
+        } else {
+            diff
+        };
+        if self.side == Side::Now {
+            return diff;
+        }
+
+        let written = view.clone();
+        diff.annotations(self.comments.annotations())
+            .decorations(self.comments.decorations(cx))
+            .on_add_annotation(move |range, window, cx| {
+                view.update(cx, |this, cx| this.comment_on(range, window, cx));
+            })
+            .render_annotation(move |annotation, _, cx| {
+                written.update(cx, |this, cx| this.comment_card(annotation.id(), cx))
+            })
+    }
+}
+
+fn can_edit(file: &DiffFile) -> bool {
+    file.status() != DiffFileStatus::Deleted && !file.is_binary()
+}
+
 impl Render for Changes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint =
-            |text: &'static str, cx: &App| div().p_6().child(ui::hint(text, cx)).into_any_element();
-        match &self.content {
-            Content::Reading => hint("Reading the changes...", cx),
-            Content::Missing => hint("No changes are saved for this task.", cx),
+        if let Some((edit, _)) = &self.edit {
+            return edit.clone().into_any_element();
+        }
+
+        let done = self.status(cx).as_deref() == Some("complete");
+        let hint = |text: SharedString, cx: &mut Context<Self>| {
+            let sides = (self.side == Side::Now).then(|| self.sides(cx));
+            div()
+                .p_6()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .children(sides)
+                .child(ui::hint(text, cx))
+                .into_any_element()
+        };
+        match &self.shown().content {
+            Content::Reading => hint("Reading the changes...".into(), cx),
+            Content::Missing => hint("No changes are saved for this task.".into(), cx),
+            Content::Unknown(reason) => hint(reason.clone(), cx),
             Content::Raw(error) => self.raw(error.clone(), cx),
             Content::Files(state) => {
                 let several = state.read(cx).files().len() > 1;
@@ -326,7 +595,7 @@ impl Render for Changes {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(self.toolbar(state, cx))
+                    .child(self.toolbar(state, done, cx))
                     .child(
                         div()
                             .flex_1()
@@ -338,9 +607,10 @@ impl Render for Changes {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(Diff::new(state).size_full().border_0().rounded_none()),
+                                    .child(self.diff(state, done, cx)),
                             ),
                     )
+                    .children(self.comment_bar(cx))
                     .into_any_element()
             }
         }

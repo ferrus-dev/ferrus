@@ -2,6 +2,7 @@
 
 use crate::{
     assets::LOGO,
+    chats,
     history::{History, Place},
     locate::Ferrus,
     project::{self, ProjectEvent},
@@ -32,7 +33,6 @@ actions!(
     [Quit, NewChat, ToggleSidebar, GoBack, GoForward]
 );
 
-const HISTORY: usize = 30;
 /// Room for the buttons macOS draws in the window.
 const WINDOW_BUTTONS: f32 = 86.;
 /// The panel and history buttons at the start of the top bar.
@@ -230,11 +230,13 @@ impl Desktop {
         if !self.opened.contains_key(&id) {
             let project = cx.new(|cx| project::Project::open(info, ferrus, cx));
             let of = id.clone();
-            cx.subscribe(&project, move |this, project, event, cx| {
-                if let ProjectEvent::Started(run_id) = event {
+            cx.subscribe(&project, move |this, project, event, cx| match event {
+                ProjectEvent::Started(run_id) => {
                     let kind = project.read(cx).chat.kind;
                     this.history.name_chat(&of, kind, run_id);
                 }
+                ProjectEvent::Deleted { run_id, .. } => this.history.forget_chat(&of, run_id),
+                _ => {}
             })
             .detach();
             let workspace = cx.new(|cx| Workspace::new(project, window, cx));
@@ -308,7 +310,7 @@ impl Desktop {
         }
         if !unsaved.is_empty() {
             losses.push(format!(
-                "A specification written by hand is not saved in: {}.",
+                "Text you wrote is not saved in: {}.",
                 unsaved.join(", ")
             ));
         }
@@ -458,17 +460,7 @@ impl Desktop {
         let shown = project.chat.run_id.clone();
         let kind = project.chat.kind;
         let state = project.state.as_ref();
-        let conversations: Vec<_> = state
-            .iter()
-            .flat_map(|state| &state.conversations)
-            .take(HISTORY)
-            .cloned()
-            .collect();
         let questions = state.map_or(0, |state| state.questions.len());
-        let is_history = conversations
-            .iter()
-            .any(|conversation| Some(&conversation.run_id) == shown.as_ref());
-
         let go = |id: &'static str, icon: IconName, label: &'static str, active: bool| {
             entry(id, active, cx)
                 .child(Icon::new(icon).xsmall().text_color(if active {
@@ -513,7 +505,7 @@ impl Desktop {
             "new-chat",
             IconName::SquarePen,
             "New chat",
-            page == Page::Chat && !is_history && shown.is_none() && !new_spec,
+            page == Page::Chat && shown.is_none() && !new_spec,
         )
         .on_click(move |_, window, cx| {
             target.update(cx, |view, cx| {
@@ -521,46 +513,8 @@ impl Desktop {
             });
         });
 
-        let chats = conversations.into_iter().enumerate().map(|(index, chat)| {
-            let active = page == Page::Chat && shown.as_ref() == Some(&chat.run_id);
-            let target = workspace.clone();
-            let title = chat.title.unwrap_or_else(|| match chat.kind {
-                ConversationKind::Work => "New chat".into(),
-                ConversationKind::Spec => "New specification".into(),
-                ConversationKind::Archive => "Archiving".into(),
-                ConversationKind::Tasks => "New tasks".into(),
-                ConversationKind::Review => "Reviewing".into(),
-            });
-            let icon = match chat.kind {
-                ConversationKind::Work => None,
-                ConversationKind::Spec => Some(IconName::ScrollText),
-                ConversationKind::Archive => Some(IconName::Archive),
-                ConversationKind::Tasks => Some(IconName::ListTodo),
-                ConversationKind::Review => Some(IconName::SearchCheck),
-            };
-            entry(("chat", index), active, cx)
-                .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(colors.dim)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .child(title),
-                )
-                .when(chat.live, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(colors.green),
-                    )
-                })
-                .on_click(move |_, _, cx| {
-                    target.update(cx, |view, cx| view.open_chat(chat.run_id.clone(), cx));
-                })
-        });
+        let shown = shown.as_deref().filter(|_| page == Page::Chat);
+        let chats = chats::rows(workspace, shown, cx);
         div()
             .flex()
             .flex_col()
@@ -724,7 +678,7 @@ fn shortcut<A: Action>(
 }
 
 /// A clickable line of the sidebar.
-fn entry(id: impl Into<gpui::ElementId>, active: bool, cx: &App) -> Stateful<Div> {
+pub fn entry(id: impl Into<gpui::ElementId>, active: bool, cx: &App) -> Stateful<Div> {
     let colors = cx.colors();
     div()
         .id(id)

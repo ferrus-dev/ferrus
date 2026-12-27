@@ -19,7 +19,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod changes;
+mod chats;
 mod checks;
+mod comments;
 mod io;
 mod project;
 mod provider;
@@ -32,6 +35,8 @@ const TRANSCRIPT_TICK: Duration = Duration::from_millis(100);
 const STATE_TICK: Duration = Duration::from_secs(1);
 const SCHEDULE_TICK: Duration = Duration::from_secs(2);
 const END_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long saving a file waits for an integration or a run of the checks.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Bridge {
     ctx: HqContext,
@@ -155,6 +160,10 @@ impl Bridge {
             } => self.send_message(&run_id, input_id, text),
             Action::ChooseModel { run_id, choice } => self.choose_model(&run_id, &choice),
             Action::CancelConversation { run_id } => self.cancel_conversation(&run_id),
+            Action::ArchiveConversation { run_id, archived } => {
+                self.archive_conversation(&run_id, archived).await
+            }
+            Action::DeleteConversation { run_id } => self.delete_conversation(&run_id).await,
             Action::SaveDraft { run_id, draft_id } => self.save_draft(&run_id, draft_id),
             Action::ListSpecs => specs::list().await.map(|specs| Answer::Specs { specs }),
             Action::ReadSpec { path } => specs::read(&path).await.map(|spec| Answer::Spec { spec }),
@@ -178,6 +187,25 @@ impl Bridge {
                     let usage = report.await?;
                     Ok(Answer::Usage { usage })
                 });
+            }
+            Action::ReadCurrentChanges { task_id } => {
+                let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(id, async move {
+                    changes::current(&task_id, root, &data_dir).await
+                });
+            }
+            Action::SaveComments { task_id, comments } => {
+                comments::save(&task_id, &comments, &self.data_dir)
+                    .await
+                    .map(|()| Answer::Done)
+            }
+            Action::SendComments { task_id } => self.send_comments(&task_id).await,
+            Action::DiscussComments { task_id } => self.discuss_comments(&task_id).await,
+            Action::ReadFile { path } => crate::nano::workspace::user::read(&self.root, &path)
+                .map(|(text, digest)| Answer::File { text, digest }),
+            Action::SaveFile { path, text, digest } => {
+                let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(id, save_file(root, data_dir, path, text, digest));
             }
             Action::AnswerQuestion { task_id, text } => self
                 .ctx
@@ -352,21 +380,12 @@ impl Bridge {
                 anyhow::bail!("Which specification is it for?")
             }
         };
-        let name = match definition {
-            None => self.ctx.executor_agent_id()?,
-            Some(_) => self.ctx.supervisor_agent_id()?,
-        };
-        self.end_conversation(&name).await?;
-        // A bridge that crashed leaves a run holding the workspace slot until recovery.
-        crate::project::recover_runtime_state().await?;
-        self.ctx.reap_exited_headless().await;
         if let Some(definition) = definition {
-            if definition.mode == DefinitionMode::Spec {
-                prepare_spec_session_files().await?;
-            }
-            return self.start_definition(name, &definition).await;
+            return self.define(&definition).await;
         }
 
+        let name = self.ctx.executor_agent_id()?;
+        self.make_room(&name).await?;
         self.ctx.executor_interactive().await?;
         // The bridge reads the journal itself, with typed entries.
         let view = self
@@ -377,13 +396,24 @@ impl Bridge {
         self.open_conversation(view.run_id.clone())
     }
 
+    /// End the conversation in the place of a new one.
+    async fn make_room(&mut self, name: &str) -> Result<()> {
+        self.end_conversation(name).await?;
+        // A bridge that crashed leaves a run holding the workspace slot until recovery.
+        crate::project::recover_runtime_state().await?;
+        self.ctx.reap_exited_headless().await;
+        Ok(())
+    }
+
     /// The same session as `/spec`, `/archive-spec`, or `/run` in HQ, or the review of a whole
     /// specification, with its confirmations in the frontend.
-    async fn start_definition(
-        &mut self,
-        name: String,
-        definition: &NativeDefinition,
-    ) -> Result<Answer> {
+    async fn define(&mut self, definition: &NativeDefinition) -> Result<Answer> {
+        let name = self.ctx.supervisor_agent_id()?;
+        self.make_room(&name).await?;
+        if definition.mode == DefinitionMode::Spec {
+            prepare_spec_session_files().await?;
+        }
+
         let agent = self
             .ctx
             .supervisor
@@ -532,6 +562,46 @@ impl Bridge {
         self.checks
             .start(self.root.clone(), self.data_dir.clone())
             .await
+    }
+
+    /// Have the Executor do what the comments on a task ask.
+    async fn send_comments(&mut self, task_id: &str) -> Result<Answer> {
+        let commented = comments::Commented::open(task_id, &self.data_dir).await?;
+        let spec_path = specs::open_path(commented.task.spec_path.as_deref()).await;
+        self.set_queue(true).await?;
+        let task = crate::project::create_pending_task_artifact(
+            &commented.description(),
+            spec_path.as_deref(),
+            None,
+        )
+        .await?;
+        let comments = commented
+            .mark(&protocol::Sent::Task { id: task.id })
+            .await?;
+        Ok(Answer::Comments { comments })
+    }
+
+    /// Have the Supervisor write that task, for the user to approve.
+    async fn discuss_comments(&mut self, task_id: &str) -> Result<Answer> {
+        let commented = comments::Commented::open(task_id, &self.data_dir).await?;
+        let spec = specs::open_path(commented.task.spec_path.as_deref()).await;
+        let origin = spec.iter().map(|path| format!("Spec path: {path}\n\n"));
+        let context = format!("{}{}", origin.collect::<String>(), commented.description());
+        let answer = self
+            .define(&NativeDefinition {
+                mode: DefinitionMode::Task,
+                prompt: agent_manager::supervisor_comments_prompt(&context),
+                spec,
+                milestones: Vec::new(),
+            })
+            .await?;
+        if let Answer::Conversation { run_id } = &answer {
+            let run_id = run_id.clone();
+            commented
+                .mark(&protocol::Sent::Conversation { run_id })
+                .await?;
+        }
+        Ok(answer)
     }
 
     async fn fix_checks(&mut self, spec_path: Option<&str>) -> Result<Answer> {
@@ -695,4 +765,23 @@ impl Bridge {
             | UiMessage::Resume => {}
         }
     }
+}
+
+/// Save a file of the user. An integration changes the same files, and takes them back when its
+/// checks fail.
+async fn save_file(
+    root: PathBuf,
+    data_dir: PathBuf,
+    path: String,
+    text: String,
+    digest: String,
+) -> Result<Answer> {
+    let lock = data_dir.join("canonical-approval.lock");
+    let id = crate::project::allocate_run_id("edit", "user");
+    let lock = crate::server::tools::approve::acquire_canonical_approval_lock_at(&lock, &id);
+    let _lock = tokio::time::timeout(SAVE_TIMEOUT, lock).await.context(
+        "Ferrus is working in your files: it integrates a task or runs the checks. Save again when that is done.",
+    )??;
+    let digest = crate::nano::workspace::user::save(&root, &path, &text, &digest)?;
+    Ok(Answer::File { text, digest })
 }

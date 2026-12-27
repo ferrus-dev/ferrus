@@ -144,6 +144,13 @@ pub(super) async fn archive_prompt(path: &str) -> Result<String> {
     ))
 }
 
+/// The same path, while the specification is still worked on. New work for an archived one would
+/// belong to nothing.
+pub(super) async fn open_path(path: Option<&str>) -> Option<String> {
+    let details = read(path?).await.ok()?;
+    details.archived_at.is_none().then_some(details.path)
+}
+
 /// What Nano is told about a specification whose whole change it reviews.
 pub(super) async fn review_prompt(path: &str) -> Result<String> {
     let details = read(path).await?;

@@ -45,9 +45,9 @@ pub(in crate::hq) async fn spawn_native_interactive_executor_with_env(
 pub(in crate::hq) struct NativeDefinition {
     pub(in crate::hq) mode: crate::agents::DefinitionMode,
     pub(in crate::hq) prompt: String,
-    /// The specification to archive or to prepare tasks for.
+    /// The specification to archive, to review, or to prepare tasks for.
     pub(in crate::hq) spec: Option<String>,
-    /// The milestones of `spec`, one task for each.
+    /// The milestones of `spec`, one task for each. Without them there is one task.
     pub(in crate::hq) milestones: Vec<String>,
 }
 
@@ -67,7 +67,7 @@ pub(in crate::hq) async fn spawn_native_definition(
     let mut command = agent.spawn_definition(
         definition.mode,
         Some(&definition.prompt),
-        definition.milestones.len(),
+        definition.milestones.len().max(1),
     )?;
     command.arg("--stdio");
     if let Some(spec) = &definition.spec {

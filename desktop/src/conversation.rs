@@ -56,6 +56,8 @@ pub struct Conversation {
     pub spec: Option<String>,
     /// The IDs of the milestones to prepare tasks for.
     pub milestones: Vec<String>,
+    /// The task whose comments it is to turn into another task.
+    pub comments_on: Option<String>,
     pub run_id: Option<String>,
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,

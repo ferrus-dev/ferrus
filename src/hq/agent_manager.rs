@@ -395,6 +395,15 @@ pub fn supervisor_archive_spec_prompt(context: &str) -> String {
 }
 
 #[cfg(feature = "bridge")]
+pub fn supervisor_comments_prompt(context: &str) -> String {
+    format!(
+        "{SUPERVISOR_TASK_PROMPT}\n{context}\n\n\
+         Read the code the comments are about, ask if one of them is unclear, and define exactly one \
+         task that does what they ask. Keep what the user means, and name the files."
+    )
+}
+
+#[cfg(feature = "bridge")]
 pub fn supervisor_spec_review_prompt(context: &str) -> String {
     format!("{SUPERVISOR_SPEC_REVIEW_PROMPT}\nSpec review context:\n\n{context}")
 }

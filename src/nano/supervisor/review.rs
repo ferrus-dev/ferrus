@@ -289,7 +289,7 @@ impl Changes {
 }
 
 /// The paths in a patch, those that it renamed away included.
-fn touched_by(root: &Path, patch: &Path) -> Result<Vec<String>> {
+pub(crate) fn touched_by(root: &Path, patch: &Path) -> Result<Vec<String>> {
     let name = patch.to_str().context("The path is not UTF-8")?;
     let listed = git::output(root, &["apply", "--numstat", "-z", name])?;
     let mut paths: Vec<_> = counted(&listed)?

@@ -132,6 +132,7 @@ impl Projector {
         live: &HashSet<String>,
     ) -> Option<Conversation> {
         let live = live.contains(&run.id);
+        let archived = super::chats::is_archived(&journal);
         let outline = match self.conversations.get(&run.id) {
             Some(outline) => outline.clone(),
             None => {
@@ -167,6 +168,7 @@ impl Projector {
             title: outline.title,
             started_at: run.started_at,
             live,
+            archived,
         })
     }
 }
@@ -332,13 +334,14 @@ pub(super) async fn task_details(task_id: &str, data_dir: &Path) -> Result<TaskD
         review: present(store::read_review_for_run_dir(&run_dir).await),
         patch,
         patch_cut: patch_cut.unwrap_or_default(),
+        comments: super::comments::read(Path::new(&run_dir)).await,
         integration_error: present(store::read_integration_error_for_run_dir(&run_dir).await),
     })
 }
 
 /// The patch as people read it: binary contents are left out, and it ends at a whole line within
 /// `limit` bytes. Also says whether the limit cut it.
-fn readable_patch(patch: &str, limit: usize) -> (String, bool) {
+pub(super) fn readable_patch(patch: &str, limit: usize) -> (String, bool) {
     let mut text = String::new();
     let mut binary = false;
     for line in patch.split_inclusive('\n') {

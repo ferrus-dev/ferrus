@@ -20,16 +20,17 @@ pub(super) fn work(body: &Value) -> Option<Value> {
     let last = messages.last()?;
     let (name, arguments) = if last["role"] != "tool" {
         let task = messages[1].to_string();
-        let command = if task.contains("# Correct it") {
-            "echo whole > made.txt; echo half"
-        } else if task.contains("# Make the checks pass") {
-            assert!(task.contains("grep -q ready state.txt"), "{task}");
-            "echo ready > state.txt; echo half"
-        } else if again {
-            "cat made.txt"
-        } else {
-            BUILD
-        };
+        let command =
+            if task.contains("# Correct it") || task.contains("# Address the comments on t-001") {
+                "echo whole > made.txt; echo half"
+            } else if task.contains("# Make the checks pass") {
+                assert!(task.contains("grep -q ready state.txt"), "{task}");
+                "echo ready > state.txt; echo half"
+            } else if again {
+                "cat made.txt"
+            } else {
+                BUILD
+            };
         // Models leave out what they can.
         ("exec", json!({ "command":command }))
     } else {
@@ -44,7 +45,7 @@ pub(super) fn work(body: &Value) -> Option<Value> {
 }
 
 /// A project with one task for the scripted Executor.
-fn with_task(provider: Provider) -> (Project, Bridge) {
+pub(super) fn with_task(provider: Provider) -> (Project, Bridge) {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
     bridge.call(save(provider)).unwrap();
@@ -73,7 +74,7 @@ fn restart() -> Action {
     }
 }
 
-fn details(bridge: &mut Bridge) -> TaskDetails {
+pub(super) fn details(bridge: &mut Bridge) -> TaskDetails {
     let read = Action::ReadTask {
         task_id: "t-001".into(),
     };
@@ -84,7 +85,7 @@ fn details(bridge: &mut Bridge) -> TaskDetails {
 }
 
 /// Wait until nothing works on the task any more, which must leave it in this status.
-fn ends(bridge: &mut Bridge, status: &str) {
+pub(super) fn ends(bridge: &mut Bridge, status: &str) {
     bridge.until(|state| {
         matches!(&*state.tasks[0].status, "complete" | "failed")
             && state.runs.iter().all(|run| run.status != "running")

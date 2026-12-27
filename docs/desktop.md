@@ -33,9 +33,10 @@ have the build requirements.
 
 ## Projects
 
-The left panel lists the projects registered on this computer. "Add a project" takes a folder, and
-offers to set up what it lacks: `ferrus init` where Ferrus does not know it yet, and `git init` where it
-is not in a Git repository. You can go on without Git, and the page with the tasks then offers it again.
+The left panel lists the projects registered on this computer. A project opens with its specifications.
+"Add a project" takes a folder, and offers to set up what it lacks: `ferrus init` where Ferrus does not
+know it yet, and `git init` where it is not in a Git repository. You can go on without Git, and the page
+with the tasks then offers it again.
 
 Opening a project only reads it. Nothing calls a model until you send a message or turn on the queue.
 The page of a conversation and the settings only ask the server for its list of models.
@@ -58,6 +59,16 @@ all open projects. The View menu has the same commands.
 A chat is a [direct conversation](ferrus-nano/ferrus-nano-interactive.md) in the canonical workspace:
 Nano reads and edits your files, not a worktree. A project has one live chat. Starting another ends
 it, and ended chats stay readable. The stop button ends the chat as well, as `/cancel` does in HQ.
+
+The sidebar lists the conversations of a project, the ones about specifications included. The "..." button
+of a line, which appears under the pointer, has two ways to clear the list:
+
+- **Archive** moves the conversation under "Archived chats" at the end of the list. It stays readable, still
+  counts in the [usage](#usage), and can be moved back. A live one ends first, after a question.
+- **Delete** removes it from this computer for good, after a question. What Nano did in your files stays. The
+  usage of a specification then no longer counts its deleted conversations.
+
+The runs of tasks are not in this list, and stay with their tasks.
 
 ### Choosing the model
 
@@ -134,6 +145,8 @@ ready. This is `/run` of HQ, for any specification that is not archived.
   approve it, and a message asks for another text, as with a draft.
 - "Add and start" also turns the queue on. "Add to the queue" leaves it as it is.
 - Once the task is integrated, its milestone is done, and those that depend on it can start.
+- Tasks of the specification that are for no milestone, such as a correction after a review or failed checks,
+  stand below a line, under the milestones.
 - A milestone with a task shows how the task is, and a click on the line opens it. After a failed task,
   "New task" writes another one. To go on with the failed one, start it again on [its page](#tasks).
 - Preparing tasks uses the live conversation about specifications: starting ends another one, after a
@@ -175,6 +188,37 @@ Open a task to see its text, its runs, the submission, why it came back, and the
 a file opens the changes there, in one column or side by side. They come from the patch Ferrus saved
 with the submission, so a task without one has no list of files. Of a very long patch, the window shows
 the first 4 MiB and says so.
+
+### Commenting on changes
+
+In the changes of a task, click "+" beside a line to comment on it. Drag over the line numbers first to
+comment on several. Comments are saved with the task, so you can go on after a restart. Once the task is
+done, two buttons below the changes send them:
+
+- **Send to Nano** makes one task of all comments that were not sent yet, with the lines they are about, and
+  turns the queue on. Nano does what they ask and answers questions in its submission.
+- **Through the Supervisor** starts a conversation in which Nano reads the code, asks what is unclear, and
+  proposes the task. Nothing is queued until you approve it. It costs one session, and helps when the
+  comments are short or belong together.
+
+Either task belongs to the specification of the task you commented on, unless that one is archived. A sent
+comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one.
+
+### Editing files
+
+**Edit** at a file of a finished task opens that file of your project as it is now, near the lines you were
+looking at. Save it with the button or with Cmd+S (Ctrl+S).
+
+- "As submitted" shows what the task handed over, and never changes. "As it is now" compares the same files
+  of your project with how they were before the task, so your edits and later tasks are in it. This works as
+  long as Git still has the files from before the task.
+- A file that something else changed after you opened it is not overwritten. While Ferrus integrates a task
+  or runs the checks in your files, saving waits a moment and then asks you to try again.
+- Nothing checks your edits by itself. "Run checks" on the page of the specification does.
+- Text you have not saved stays while you look at other pages, and the application asks before it quits.
+- UTF-8 text up to 1 MiB can be edited. Deleted and binary files cannot.
+
+### Failed tasks and conditions
 
 A failed task says why it failed. "Start again" queues it once more, and turns the queue on: Nano goes on
 from the files it left, with the report if it came back, and with fresh limits. Clear the

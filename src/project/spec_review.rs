@@ -91,6 +91,22 @@ pub(crate) async fn spec_base(
     .await?
 }
 
+/// The project before a completed task changed it, as far as Git still has it: the tree that the
+/// worktree of its last run was made from.
+#[cfg(feature = "bridge")]
+pub(crate) async fn task_base(root: &Path, task_id: &str) -> Result<Option<String>> {
+    let database_path = current_database_path().await?;
+    let (root, task) = (root.to_path_buf(), [task_id.to_owned()]);
+    tokio::task::spawn_blocking(move || {
+        let connection = open_runtime_database_for_read(&database_path)?;
+        match first_baseline(&connection, &task)? {
+            Some(tree) => tree_of(&root, &tree),
+            None => Ok(None),
+        }
+    })
+    .await?
+}
+
 #[cfg(feature = "nano-openai")]
 fn tree_of(root: &Path, revision: &str) -> Result<Option<String>> {
     let revision = format!("{revision}^{{tree}}");

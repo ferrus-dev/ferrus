@@ -20,8 +20,8 @@ pub struct StartMilestones {
 /// The checks of the project are to be set.
 pub struct OpenChecks;
 
-/// One line for each milestone and for each other task of the specification, and one to start all
-/// that are ready. A line with a task opens it.
+/// One line for each milestone, and one to start all that are ready. Under them, apart, the other
+/// tasks of the specification. A line with a task opens it.
 pub fn rows<V>(
     path: &str,
     milestones: &[Milestone],
@@ -69,16 +69,6 @@ where
                 .into_any_element()
         })
         .collect();
-    let others = state
-        .tasks
-        .iter()
-        .filter(|task| task.spec_path.as_deref() == Some(path) && !has_line(task, milestones));
-    rows.extend(others.map(|task| {
-        task_line(task_state(task, cx), ui::plain(&task.title), task, cx)
-            .children(task_end(task, cx))
-            .into_any_element()
-    }));
-
     let ready: Vec<_> = milestones
         .iter()
         .filter(|milestone| {
@@ -106,6 +96,21 @@ where
                 .into_any_element(),
         );
     }
+    // What a review, failed checks, or comments of the user added to the specification.
+    let others: Vec<_> = state
+        .tasks
+        .iter()
+        .filter(|task| task.spec_path.as_deref() == Some(path) && !has_line(task, milestones))
+        .collect();
+    if !others.is_empty() && !rows.is_empty() {
+        let line = div().my_1().border_t_1().border_color(cx.colors().border);
+        rows.push(line.into_any_element());
+    }
+    rows.extend(others.into_iter().map(|task| {
+        task_line(task_state(task, cx), ui::plain(&task.title), task, cx)
+            .children(task_end(task, cx))
+            .into_any_element()
+    }));
     rows
 }
 

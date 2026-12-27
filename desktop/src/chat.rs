@@ -70,7 +70,9 @@ impl Chat {
             cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
                 ProjectEvent::Chat(change) => this.sync(change, window, cx),
                 ProjectEvent::Refused(text) => this.restore(text, window, cx),
-                ProjectEvent::Notice(..) | ProjectEvent::Started(_) => {}
+                ProjectEvent::Notice(..)
+                | ProjectEvent::Started(_)
+                | ProjectEvent::Deleted { .. } => {}
             }),
             cx.observe(&project, |_, _, cx| cx.notify()),
         ];

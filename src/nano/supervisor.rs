@@ -30,6 +30,9 @@ use tokio::sync::{mpsc, oneshot};
 mod artifacts;
 mod review;
 
+#[cfg(feature = "bridge")]
+pub(crate) use review::touched_by;
+
 const AUTHORING_BYTES: usize = 24 * 1024;
 
 /// What HQ asked a taskless session to define.
@@ -40,7 +43,8 @@ pub(crate) struct Definition {
     /// The specification to archive, to review, or to prepare tasks for, in place of the selected
     /// one.
     pub spec: Option<String>,
-    /// The milestones of `spec` to prepare tasks for, one task for each.
+    /// The milestones of `spec` to prepare tasks for, one task for each. Without them the task
+    /// belongs to `spec`, and completes no milestone.
     pub milestones: Vec<String>,
 }
 
@@ -52,7 +56,7 @@ struct Scope {
     spec_path: Option<String>,
     /// The launch named the specification, so the selection may be another.
     named: bool,
-    /// The only milestones a task may be for, when the launch named them.
+    /// The only milestones a task may be for, when the launch named their specification.
     milestones: Option<Milestones>,
 }
 
@@ -65,6 +69,14 @@ struct Milestones {
 impl Milestones {
     /// A task without its origin would never complete the milestone the user started.
     fn check(&self, input: &TaskInput) -> Result<()> {
+        if self.ids.is_empty() {
+            ensure!(
+                input.spec_path.is_none() && input.milestone_id.is_none(),
+                "This task completes no milestone. Leave out spec_path and milestone_id: the host knows its specification"
+            );
+            return Ok(());
+        }
+
         ensure!(
             input.spec_path.as_ref() == Some(&self.spec_path)
                 && input
@@ -260,9 +272,21 @@ impl Operation {
         let saved = |message: String| json!({"status":"definition_saved", "message":message});
         Ok(match self {
             Self::Enqueue(input) => {
-                let task =
-                    enqueue_task::enqueue(input.description, input.spec_path, input.milestone_id)
-                        .await?;
+                let task = match &scope.milestones {
+                    Some(origin) if origin.ids.is_empty() => {
+                        let spec_path = Some(&*origin.spec_path);
+                        project::create_pending_task_artifact(&input.description, spec_path, None)
+                            .await?
+                    }
+                    _ => {
+                        enqueue_task::enqueue(
+                            input.description,
+                            input.spec_path,
+                            input.milestone_id,
+                        )
+                        .await?
+                    }
+                };
                 let mut value = saved(enqueue_task::message(&task));
                 value["task_id"] = task.id.into();
                 value
@@ -818,10 +842,10 @@ async fn prepare<P: Provider, J: Journal>(
     ensure!(
         match mode {
             mode if is_for_one_spec(mode) => milestones.is_empty(),
-            DefinitionMode::Task => spec.is_some() != milestones.is_empty(),
+            DefinitionMode::Task => spec.is_some() || milestones.is_empty(),
             _ => spec.is_none() && milestones.is_empty(),
         },
-        "Only an archive or a review, or a task session with its milestones, is for one specification"
+        "Only an archive, a review, or a task session is for one specification"
     );
     ensure!(
         milestones.is_empty() || milestones.len() == task_count,
@@ -834,7 +858,7 @@ async fn prepare<P: Provider, J: Journal>(
         named: spec.is_some(),
         milestones: spec
             .clone()
-            .filter(|_| !milestones.is_empty())
+            .filter(|_| mode == DefinitionMode::Task)
             .map(|spec_path| Milestones {
                 spec_path,
                 ids: milestones,

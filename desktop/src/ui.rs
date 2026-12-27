@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable, WindowExt,
+    ActiveTheme, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     notification::Notification,
 };
@@ -78,6 +78,16 @@ pub fn badge(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
 
 pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label).outline().small()
+}
+
+/// One of several buttons of which one is chosen.
+pub fn choice(id: impl Into<ElementId>, label: impl Into<SharedString>, chosen: bool) -> Button {
+    if chosen {
+        // An outlined button hardly shows that it is chosen in the dark theme.
+        Button::new(id).label(label).small().selected(true)
+    } else {
+        small_button(id, label)
+    }
 }
 
 pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {

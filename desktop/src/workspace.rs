@@ -1,7 +1,9 @@
 //! The pages of one opened project, and what the top bar says about them.
 
 use crate::{
+    changes::{DiscussComments, OpenDiscussion},
     chat::Chat,
+    chats,
     history::View,
     milestones::{OpenChecks, StartMilestones},
     project::{Project, ProjectEvent},
@@ -14,7 +16,8 @@ use crate::{
     ui,
     write::WriteSpec,
 };
-use ferrus::bridge::ConversationKind;
+use ferrus::bridge::{Command, Conversation, ConversationKind};
+use futures::channel::oneshot::Receiver;
 use gpui::{
     AnyElement, App, Context, Entity, PromptLevel, SharedString, Subscription, Window, div,
     prelude::*, px,
@@ -35,6 +38,8 @@ pub enum Page {
     Settings,
 }
 
+type HeldTask = (SharedString, Entity<TaskView>, [Subscription; 5]);
+
 pub struct Workspace {
     pub project: Entity<Project>,
     pub page: Page,
@@ -43,7 +48,13 @@ pub struct Workspace {
     write: Entity<WriteSpec>,
     chat: Entity<Chat>,
     settings: Entity<Settings>,
-    task: Option<(SharedString, Entity<TaskView>, [Subscription; 2])>,
+    task: Option<HeldTask>,
+    /// Tasks with text of the user that is not saved.
+    kept: Vec<HeldTask>,
+    /// Whether the sidebar lists the archived conversations.
+    pub archived_open: bool,
+    /// The conversation whose menu is open.
+    pub chat_menu: Option<String>,
     spec: Option<(SharedString, Entity<SpecView>, [Subscription; 5])>,
     _subscriptions: Vec<Subscription>,
 }
@@ -56,10 +67,14 @@ impl Workspace {
         let chat = cx.new(|cx| Chat::new(project.clone(), window, cx));
         let _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&project, window, |_, _, event, window, cx| {
-                if let ProjectEvent::Notice(level, text) = event {
+            cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
+                ProjectEvent::Notice(level, text) => {
                     ui::notify(*level, text.clone(), window, cx);
                 }
+                ProjectEvent::Deleted { shown: true, .. } if this.page == Page::Chat => {
+                    this.open_specs(window, cx);
+                }
+                _ => {}
             }),
             cx.subscribe_in(&tasks, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
@@ -90,6 +105,8 @@ impl Workspace {
                 this.open_spec(path.clone(), window, cx);
             }),
         ];
+        // The page a project opens with.
+        specs.update(cx, |specs, cx| specs.read(window, cx));
         Self {
             specs,
             write,
@@ -97,8 +114,11 @@ impl Workspace {
             settings: cx.new(|cx| Settings::new(project.clone(), window, cx)),
             tasks,
             project,
-            page: Page::Tasks,
+            page: Page::Specs,
             task: None,
+            kept: Vec::new(),
+            archived_open: false,
+            chat_menu: None,
             spec: None,
             _subscriptions,
         }
@@ -218,7 +238,76 @@ impl Workspace {
 
     /// Whether closing the project would lose text of the user.
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
-        self.write.read(cx).is_changed(cx)
+        let mut tasks = self.task.iter().chain(&self.kept);
+        self.write.read(cx).is_changed(cx) || tasks.any(|task| is_unsaved(task, cx))
+    }
+
+    /// Take a conversation out of the list, or put it back.
+    pub fn archive_chat(
+        &mut self,
+        chat: &Conversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = Command::ArchiveConversation {
+            run_id: chat.run_id.clone(),
+            archived: !chat.archived,
+        };
+        if !chat.live {
+            return self
+                .project
+                .update(cx, |project, cx| project.order(order, cx));
+        }
+
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "End this chat and archive it?",
+            Some("It can still be read, but Nano does not go on with it."),
+            &["End and archive", "Cancel"],
+            cx,
+        );
+        self.when_agreed(answer, cx, move |project, cx| project.order(order, cx));
+    }
+
+    /// Remove a conversation for good, once the user agrees.
+    pub fn delete_chat(
+        &mut self,
+        chat: &Conversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut detail = format!(
+            "{}\n\nWhat was said and done in it cannot be brought back. The files of the project stay as they are.",
+            chats::title(chat)
+        );
+        if chat.kind != ConversationKind::Work {
+            detail.push_str(" What it used no longer counts in the usage of its specification.");
+        }
+        let run_id = chat.run_id.clone();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Delete this chat for good?",
+            Some(&detail),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        self.when_agreed(answer, cx, move |project, cx| {
+            project.delete_conversation(run_id, cx);
+        });
+    }
+
+    fn when_agreed(
+        &self,
+        answer: Receiver<usize>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Project, &mut Context<Project>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| this.project.update(cx, then));
+            }
+        })
+        .detach();
     }
 
     fn archive_spec(
@@ -329,27 +418,56 @@ impl Workspace {
     }
 
     fn open_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.task = None;
+        // Its page starts from the top again, unless that loses something.
+        self.task.take_if(|task| !is_unsaved(task, cx));
         self.hold_task(id, window, cx);
         self.show(Page::Task, cx);
     }
 
     /// Keep the view of this task, or make one in place of another task's.
     fn hold_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task.as_ref().is_some_and(|(held, ..)| *held == id) {
-            return;
+        if self.task.as_ref().is_none_or(|(held, ..)| *held != id) {
+            self.kept
+                .extend(self.task.take().filter(|task| is_unsaved(task, cx)));
+            let known = self.kept.iter().position(|(held, ..)| *held == id);
+            self.task = known.map(|at| self.kept.swap_remove(at));
+        }
+        if let Some((_, view, _)) = &self.task {
+            // Its comments may have been sent from a chat meanwhile.
+            return view.update(cx, |view, cx| view.read(window, cx));
         }
 
         let view = cx.new(|cx| TaskView::new(self.project.clone(), id.clone(), window, cx));
+        let changes = view.read(cx).changes.clone();
         let subscriptions = [
             cx.subscribe(&view, |this, _, OpenRun(run_id), cx| {
                 this.open_chat(run_id.clone(), cx);
             }),
-            cx.subscribe(&view, |this, view, OpenChanges(path), cx| {
-                let changes = view.read(cx).changes.clone();
-                changes.update(cx, |changes, cx| changes.open(path.as_deref(), cx));
-                this.show(Page::Changes, cx);
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, view, OpenChanges(path), window, cx| {
+                    let changes = view.read(cx).changes.clone();
+                    changes.update(cx, |changes, cx| changes.open(path.as_deref(), window, cx));
+                    this.show(Page::Changes, cx);
+                },
+            ),
+            cx.subscribe_in(&changes, window, |this, _, OpenTask(id), window, cx| {
+                this.open_task(id.clone(), window, cx);
             }),
+            cx.subscribe(&changes, |this, _, OpenDiscussion(run_id), cx| {
+                this.open_chat(run_id.clone(), cx);
+            }),
+            cx.subscribe_in(
+                &changes,
+                window,
+                |this, _, DiscussComments(id), window, cx| {
+                    let id = id.clone();
+                    this.converse("End it and start", window, cx, move |project, cx| {
+                        project.discuss_comments(id, cx);
+                    });
+                },
+            ),
         ];
         self.task = Some((id.into(), view, subscriptions));
     }
@@ -376,7 +494,7 @@ impl Workspace {
         let colors = cx.colors();
         let mut crumbs: Vec<(SharedString, Option<Page>)> = vec![(
             self.project.read(cx).info.name.clone().into(),
-            Some(Page::Tasks),
+            Some(Page::Specs),
         )];
         match self.page {
             Page::Tasks => crumbs.push(("tasks".into(), None)),
@@ -534,6 +652,10 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+fn is_unsaved((_, view, _): &HeldTask, cx: &App) -> bool {
+    view.read(cx).changes.read(cx).has_unsaved_text(cx)
 }
 
 impl Render for Workspace {

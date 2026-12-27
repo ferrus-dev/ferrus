@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod changes;
 mod chat;
+mod chats;
 mod checks;
 mod conversation;
 mod fold;

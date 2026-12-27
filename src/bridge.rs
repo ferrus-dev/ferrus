@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 
 /// Both sides refuse to talk to another version.
 pub const VERSION: u32 = 1;
-/// The longest request line, its newline included.
-pub const REQUEST_BYTES: usize = 1024 * 1024;
+/// The longest request line, its newline included. A file that the user edits has up to 1 MiB, and
+/// a byte of it can take six here.
+pub const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// The longest event line, its newline included.
 pub const EVENT_BYTES: usize = 32 * 1024 * 1024;
 /// The longest patch one answer has, in UTF-8 bytes.
@@ -64,6 +65,15 @@ pub enum Command {
     CancelConversation {
         run_id: String,
     },
+    /// Take a conversation out of the list, or put it back. A live one ends first.
+    ArchiveConversation {
+        run_id: String,
+        archived: bool,
+    },
+    /// Remove what was said in a conversation for good. A live one ends first.
+    DeleteConversation {
+        run_id: String,
+    },
     /// Save the draft that is on screen. The conversation ends with its last one.
     SaveDraft {
         run_id: String,
@@ -91,6 +101,35 @@ pub enum Command {
     /// Add up what Nano used, see [`UsageReport`].
     ReadUsage {
         of: UsageOf,
+    },
+    /// The files a finished task changed, as they are now, compared with how they were before it.
+    ReadCurrentChanges {
+        task_id: String,
+    },
+    /// Replace the comments of the user on the changes of a task.
+    SaveComments {
+        task_id: String,
+        comments: Vec<Comment>,
+    },
+    /// Queue a task that does what the comments not sent yet ask, and turn the queue on.
+    SendComments {
+        task_id: String,
+    },
+    /// Start a [`ConversationKind::Tasks`] conversation that writes that task, for the user to
+    /// approve.
+    DiscussComments {
+        task_id: String,
+    },
+    /// Read a text file of the workspace, to edit it.
+    ReadFile {
+        path: String,
+    },
+    /// Write it back, unless it changed since it was read.
+    SaveFile {
+        path: String,
+        text: String,
+        /// The digest of what was read.
+        digest: String,
     },
     AnswerQuestion {
         task_id: String,
@@ -235,6 +274,18 @@ pub enum Answer {
     },
     Usage {
         usage: UsageReport,
+    },
+    /// The patch, and whether it was longer than [`PATCH_BYTES`].
+    Changes {
+        patch: String,
+        cut: bool,
+    },
+    Comments {
+        comments: Vec<Comment>,
+    },
+    File {
+        text: String,
+        digest: String,
     },
     Provider {
         provider: Provider,
@@ -443,6 +494,36 @@ pub struct Conversation {
     pub title: Option<String>,
     pub started_at: String,
     pub live: bool,
+    /// The user took it out of the list.
+    pub archived: bool,
+}
+
+/// What the user wrote about lines that a task changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    pub path: String,
+    pub start: Line,
+    pub end: Line,
+    pub text: String,
+    /// `None` until it is sent.
+    pub sent: Option<Sent>,
+}
+
+/// A line of a patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    /// The number is that of the file before the change, which is where deleted lines are.
+    pub before: bool,
+    pub number: usize,
+}
+
+/// Where a comment went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sent {
+    Task { id: String },
+    Conversation { run_id: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -455,6 +536,9 @@ pub struct TaskDetails {
     /// The patch was longer than `PATCH_BYTES` and ends early.
     #[serde(default)]
     pub patch_cut: bool,
+    /// The comments of the user on the patch.
+    #[serde(default)]
+    pub comments: Vec<Comment>,
     pub integration_error: Option<String>,
 }
 

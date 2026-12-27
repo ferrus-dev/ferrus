@@ -3,9 +3,9 @@
 #![cfg(feature = "bridge")]
 
 use ferrus::bridge::{
-    Activity, Answer, Command as Action, ConversationKind, DraftOutcome, Entry, Event, KeyChange,
-    ModelChoice, Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret, SpecDetails,
-    TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
+    Activity, Answer, Command as Action, Comment, ConversationKind, DraftOutcome, Entry, Event,
+    KeyChange, Line, ModelChoice, Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret,
+    Sent, SpecDetails, TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -235,6 +235,9 @@ fn prepared_task(body: &Value) -> Option<Value> {
         .iter()
         .find(|tool| tool["function"]["name"] == "enqueue_task")?;
     let session = body["messages"].to_string();
+    if session.contains("# Address the comments on") {
+        return Some(comments_tests::prepared(&session));
+    }
     assert!(session.contains("Milestone ID: m1.0") && session.contains("Milestone ID: m2.0"));
     assert!(!session.contains("Milestone ID: m1.1"));
     let input = if !session.contains("This session is for spec_path") {
@@ -558,8 +561,12 @@ fn a_malformed_request_ends_the_bridge() {
     assert!(!bridge.close());
 }
 
+#[path = "bridge/chats.rs"]
+mod chats_tests;
 #[path = "bridge/checks.rs"]
 mod checks_tests;
+#[path = "bridge/comments.rs"]
+mod comments_tests;
 #[path = "bridge/models.rs"]
 mod models_tests;
 #[path = "bridge/restart.rs"]

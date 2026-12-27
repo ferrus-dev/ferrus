@@ -47,6 +47,7 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let changes = cx.new(|cx| Changes::new(project.clone(), task_id.clone(), cx));
         let id = task_id.clone();
         let of = UsageOf::Task { id };
         let usage = cx.new(|cx| UsageView::new(project.clone(), of, window, cx));
@@ -57,7 +58,7 @@ impl TaskView {
             project,
             task_id,
             details: None,
-            changes: cx.new(|_| Changes::new()),
+            changes,
             status: None,
             folds: Folds::default(),
             usage,
@@ -81,22 +82,32 @@ impl TaskView {
         cx.notify();
     }
 
-    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revision = self.changes.read(cx).revision();
         let command = Command::ReadTask {
             task_id: self.task_id.clone(),
         };
-        ask(&self.project, command, window, cx, |this, answer, _, cx| {
-            this.details = Some(match answer {
-                Ok(Answer::Task { mut task }) => {
-                    let patch = task.patch.take();
-                    this.changes
-                        .update(cx, |changes, cx| changes.set(patch, task.patch_cut, cx));
-                    Ok(task)
-                }
-                Ok(_) => Err("ferrus did not return the task".into()),
-                Err(error) => Err(error),
-            });
-        });
+        ask(
+            &self.project,
+            command,
+            window,
+            cx,
+            move |this, answer, _, cx| {
+                this.details = Some(match answer {
+                    Ok(Answer::Task { mut task }) => {
+                        let patch = task.patch.take();
+                        let comments = std::mem::take(&mut task.comments);
+                        this.changes.update(cx, |changes, cx| {
+                            changes.set(patch, task.patch_cut, cx);
+                            changes.set_comments(comments, revision, cx);
+                        });
+                        Ok(task)
+                    }
+                    Ok(_) => Err("ferrus did not return the task".into()),
+                    Err(error) => Err(error),
+                });
+            },
+        );
     }
 
     /// Why the task failed, and the way to go on.
@@ -174,10 +185,12 @@ impl TaskView {
 
     /// What the task changed, when its patch is saved.
     fn changed_files(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = cx.colors();
         let changes = self.changes.read(cx);
         if !changes.is_saved() {
             return None;
         }
+        let unsent = changes.unsent();
 
         let files = changes.files(cx).to_vec();
         let rows: Vec<_> = files
@@ -196,6 +209,11 @@ impl TaskView {
             .items_center()
             .gap_3()
             .child(ui::caption("Changes", cx))
+            .when(unsent > 0, |head| {
+                let comments = if unsent == 1 { "comment" } else { "comments" };
+                let text = format!("{unsent} {comments} not sent");
+                head.child(ui::badge(text, colors.amber, cx))
+            })
             .when(!files.is_empty(), |head| {
                 head.child(changes::summary(&files, cx))
             })

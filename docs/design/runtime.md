@@ -134,7 +134,8 @@ user does this, never HQ or an agent.
 - Task intent lives in `.ferrus/tasks/<task-id>.md`.
 - Execution artifacts live under `.ferrus/runs/<task-id>/`: `SUBMISSION.md`, `REVIEW.md`,
   `QUESTION.md`, `ANSWER.md`, `CONSULT_REQUEST.md`, `CONSULT_RESPONSE.md`, `PATCH.diff`, and
-  `INTEGRATION_ERROR.md`.
+  `INTEGRATION_ERROR.md`. `COMMENTS.json` has what the user wrote about the changes in the desktop
+  application; it changes no state.
 - Check and agent session logs live under `.ferrus/logs/`.
 - Do not write root runtime artifact mirrors.
 

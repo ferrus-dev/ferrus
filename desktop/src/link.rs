@@ -4,7 +4,7 @@
 
 use crate::locate::{Ferrus, OUTDATED, is_outdated, last_line};
 use anyhow::{Context, Result, bail};
-use ferrus::bridge::{Answer, Command, EVENT_BYTES, Event, Request, VERSION};
+use ferrus::bridge::{Answer, Command, EVENT_BYTES, Event, REQUEST_BYTES, Request, VERSION};
 use futures::channel::{
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     oneshot,
@@ -28,7 +28,7 @@ pub enum Incoming {
 }
 
 pub struct Link {
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<Vec<u8>>,
     next_id: u64,
     waiting: HashMap<u64, oneshot::Sender<Reply>>,
 }
@@ -48,14 +48,10 @@ impl Link {
         else {
             bail!("Cannot talk to ferrus");
         };
-        let (requests, queue) = mpsc::channel::<Request>();
+        let (requests, queue) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             // Ends, and closes stdin, when the link is dropped.
-            for request in queue {
-                let Ok(mut line) = serde_json::to_vec(&request) else {
-                    continue;
-                };
-                line.push(b'\n');
+            for line in queue {
                 if input.write_all(&line).and_then(|()| input.flush()).is_err() {
                     break;
                 }
@@ -85,9 +81,16 @@ impl Link {
             id: self.next_id,
             command,
         };
-        // A closed queue drops the sender, and the receiver reports it.
-        if self.requests.send(request).is_ok() {
-            self.waiting.insert(self.next_id, sender);
+        match line_of(&request) {
+            // A closed queue drops the sender, and the receiver reports it.
+            Ok(line) => {
+                if self.requests.send(line).is_ok() {
+                    self.waiting.insert(self.next_id, sender);
+                }
+            }
+            Err(problem) => {
+                let _ = sender.send(Err(problem));
+            }
         }
         receiver
     }
@@ -97,6 +100,16 @@ impl Link {
             let _ = sender.send(result);
         }
     }
+}
+
+/// The bridge takes a longer line for garbage, and ends.
+fn line_of(request: &Request) -> Result<Vec<u8>, String> {
+    let mut line = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    if line.len() > REQUEST_BYTES {
+        return Err("The text is too long for ferrus".into());
+    }
+    Ok(line)
 }
 
 /// Pass events on until the process stops writing or stops making sense.
@@ -216,6 +229,20 @@ mod tests {
         assert!(problem.unwrap().contains("unexpected"));
         assert_eq!(count, 1);
         assert!(run("{\"type\"").0.unwrap().contains("incomplete"));
+    }
+
+    #[test]
+    fn the_largest_file_can_be_saved_and_more_is_refused_here() {
+        let save = |text: String| {
+            let command = Command::SaveFile {
+                path: "a".into(),
+                text,
+                digest: "0".repeat(64),
+            };
+            line_of(&Request { id: 1, command })
+        };
+        assert!(save("\u{1}".repeat(1024 * 1024)).is_ok());
+        assert!(save("a".repeat(REQUEST_BYTES)).is_err());
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 mod fs;
 pub(crate) mod patch;
+#[cfg(feature = "bridge")]
+pub(crate) mod user;
 
 use super::{journal::encode, tools::*};
 use crate::repository_graph::domain::RepoPath;

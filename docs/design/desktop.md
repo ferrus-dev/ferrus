@@ -79,6 +79,21 @@ in [Desktop application](../desktop.md).
 - `fix_checks` makes an ordinary task of the queue, so the correction has a worktree, a diff, and an
   integration like any other work. The scheduler starts no other task before it ends. When it is complete the
   bridge runs the checks again. This is the only run that the user did not start directly.
+- Comments on the changes of a task are saved whole by the bridge (`src/hq/bridge/comments.rs`) and refer to
+  lines of the saved patch, which never changes. The bridge quotes the lines from that patch itself: the
+  window sends only places and text. A comment records where it was sent, and the next task has only those
+  that were not. The task they are on must be complete: until then its changes are not in the project.
+- Comments become an ordinary task of the queue, or the start of a Supervisor session for one task. That
+  session is bound to a specification without milestones: the host sets the specification, and a task that
+  claims a milestone goes back to Nano.
+- The user edits files of the workspace through the bridge (`src/nano/workspace/user.rs`), with the path
+  rules of Nano: inside of the project, no links, nothing of Git or Ferrus. A save names the digest of what
+  was read, and holds the canonical approval lock, since an integration may take the same files back.
+- The changes "as they are now" are a diff from the tree the last run of the task started from to a tree of
+  the workspace, limited to the paths in its patch. They are computed on request and stored nowhere.
+- A conversation is archived with an empty file `archived` beside its journal, and deleted with its session
+  directory. Its row in `runs` stays, and a run without a journal is not listed. The runs of tasks cannot
+  be deleted this way: they are the record of their task.
 - Usage is counted from the journals of Nano on request (`src/hq/bridge/usage.rs`,
   `src/nano/statistics.rs`), and is stored nowhere else. The totals are sums of what each model response
   reported, never the budget of a session, which starts with what the runs before it used. The shares are
@@ -110,6 +125,8 @@ in [Desktop application](../desktop.md).
   the program sets it at startup. Change both together.
 - The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
   highlights in the background. A patch it cannot read is shown as plain text, never hidden.
+- Comments are annotations of that `Diff`, and one is written at a time. A page with a comment or a file that is
+  not saved is kept when another task is opened (`Workspace::kept`), and quitting asks first.
 - A long text folds through `desktop/src/fold.rs`, which measures it when it is drawn. A page keeps what is
   open, and a text that is only a little longer than the excerpt is shown whole.
 - A button that cannot be used has its reason in view where it is not obvious. A tooltip alone is not found.

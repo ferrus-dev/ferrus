@@ -65,6 +65,24 @@ impl History {
         Some(next)
     }
 
+    /// A conversation is gone for good, and nothing leads to it any more.
+    pub fn forget_chat(&mut self, project: &str, run_id: &str) {
+        let gone = |place: &Place| {
+            place.project == project && matches!(&place.view, View::Chat(id) if id == run_id)
+        };
+        let (places, at) = (std::mem::take(&mut self.places), self.at);
+        self.at = 0;
+        for (index, place) in places.into_iter().enumerate() {
+            // Its neighbours may be the same place.
+            if !gone(&place) && self.places.last() != Some(&place) {
+                self.places.push(place);
+            }
+            if index == at {
+                self.at = self.places.len().saturating_sub(1);
+            }
+        }
+    }
+
     /// The empty chat of a project became a conversation: going back leads to it.
     pub fn name_chat(&mut self, project: &str, kind: ConversationKind, run_id: &str) {
         for place in &mut self.places {
@@ -136,6 +154,24 @@ mod tests {
         history.forward();
         history.forward();
         assert_eq!(history.forward().unwrap().view, NEW_CHAT);
+    }
+
+    #[test]
+    fn nothing_leads_to_a_deleted_chat() {
+        let chat = |id: &str| View::Chat(id.into());
+        let mut history = visited([chat("a"), View::Specs, chat("b"), View::Specs, chat("b")]);
+        history.back();
+        history.forget_chat("p", "b");
+        assert!(!history.can_go_forward());
+        assert_eq!(history.back().unwrap().view, chat("a"));
+        history.forget_chat("other", "a");
+        assert_eq!(history.places.len(), 2);
+
+        let mut history = visited([chat("a")]);
+        history.forget_chat("p", "a");
+        assert!(!history.can_go_back() && !history.can_go_forward());
+        history.visit(place(View::Specs));
+        assert_eq!(history.places, [place(View::Specs)]);
     }
 
     #[test]

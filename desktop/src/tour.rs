@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::Root;
 use std::{sync::Arc, time::Duration};
 
-/// Follows a script: `click X Y`, `move X Y`, `scroll X Y DY`, `type TEXT`, `key KEYS`,
+/// Follows a script: `click X Y`, `move X Y`, `drag X Y X Y`, `scroll X Y DY`, `type TEXT`, `key KEYS`,
 /// `add FOLDER`, `wait SECONDS`, `dark`, `light`, `shot NAME`, `quit`.
 #[test]
 #[ignore = "needs a GPU and FERRUS_TOUR, a file with the script"]
@@ -97,6 +97,33 @@ fn tour() {
                         ..Default::default()
                     }),
                 );
+            }
+            "drag" => {
+                let end = point(px(numbers[2]), px(numbers[3]));
+                let button = MouseButton::Left;
+                let down = MouseDownEvent {
+                    position: at(),
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseDown(down));
+                for position in [at() + (end - at()) / 2., end] {
+                    let pressed_button = Some(button);
+                    let step = MouseMoveEvent {
+                        position,
+                        pressed_button,
+                        ..Default::default()
+                    };
+                    send_event(&mut cx, window, PlatformInput::MouseMove(step));
+                }
+                let up = MouseUpEvent {
+                    position: end,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseUp(up));
             }
             "move" => send_event(
                 &mut cx,

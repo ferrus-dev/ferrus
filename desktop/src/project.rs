@@ -38,6 +38,12 @@ pub enum ProjectEvent {
     Started(String),
     /// The session did not take a message. It goes back to the input.
     Refused(String),
+    /// A conversation is gone.
+    Deleted {
+        run_id: String,
+        /// It was on screen.
+        shown: bool,
+    },
 }
 
 impl EventEmitter<ProjectEvent> for Project {}
@@ -280,10 +286,39 @@ impl Project {
         self.chat.milestones = milestones.iter().map(|item| item.id.clone()).collect();
         let titles: Vec<_> = milestones
             .iter()
-            .map(|milestone| format!("\"{}\"", milestone.title))
+            .map(|milestone| format!("\"{}\"", crate::ui::plain(&milestone.title)))
             .collect();
         let tasks = if titles.len() == 1 { "a task" } else { "tasks" };
         self.say(format!("Prepare {tasks} for {}.", titles.join(", ")), cx);
+    }
+
+    /// Have the Supervisor write a task for the comments of the user on this one.
+    pub fn discuss_comments(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.new_conversation(ConversationKind::Tasks, cx);
+        let request = format!("Write a task for my comments on {task_id}.");
+        self.chat.comments_on = Some(task_id);
+        self.say(request, cx);
+    }
+
+    /// Remove a conversation for good.
+    pub fn delete_conversation(&mut self, run_id: String, cx: &mut Context<Self>) {
+        let deleted = self.request(Command::DeleteConversation {
+            run_id: run_id.clone(),
+        });
+        cx.spawn(async move |this, cx| {
+            let deleted = deleted.await;
+            let _ = this.update(cx, |this, cx| match deleted {
+                Ok(_) => {
+                    let shown = this.chat.run_id.as_ref() == Some(&run_id);
+                    if shown {
+                        this.new_conversation(ConversationKind::Work, cx);
+                    }
+                    cx.emit(ProjectEvent::Deleted { run_id, shown });
+                }
+                Err(error) => cx.emit(ProjectEvent::Notice(Level::Error, error.into())),
+            });
+        })
+        .detach();
     }
 
     /// Send a message, starting a conversation for it when none is open.
@@ -301,15 +336,19 @@ impl Project {
         let spec = self.chat.spec.clone();
         let milestones = self.chat.milestones.clone();
         let choice = self.chat.choice.clone();
+        let comments_on = self.chat.comments_on.clone();
         cx.spawn(async move |this, cx| {
             let sent = async {
                 let run_id = match run_id {
                     Some(run_id) => run_id,
                     None => {
-                        let command = Command::StartConversation {
-                            kind,
-                            spec,
-                            milestones,
+                        let command = match comments_on {
+                            Some(task_id) => Command::DiscussComments { task_id },
+                            None => Command::StartConversation {
+                                kind,
+                                spec,
+                                milestones,
+                            },
                         };
                         let answer = this
                             .update(cx, |this, _| this.request(command))
