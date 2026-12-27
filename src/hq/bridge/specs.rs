@@ -7,7 +7,9 @@ use crate::{
     specs::{self, MilestoneReadiness, SpecDocument},
 };
 use anyhow::{Context, Result};
-use ferrus::bridge::{Milestone, SPEC_BYTES, SpecDetails, SpecReview, SpecSummary};
+use ferrus::bridge::{
+    Author, Milestone, PATCH_BYTES, ReviewDetails, SPEC_BYTES, SpecDetails, SpecReview, SpecSummary,
+};
 use std::{collections::BTreeMap, path::Path};
 
 /// A specification by its file, its last archive, or both.
@@ -74,19 +76,17 @@ pub(super) async fn read(path: &str) -> Result<SpecDetails> {
             )
         }
     };
-    let review = runtime::last_spec_review(&source.path)
-        .await?
-        // After an archive, a review only tells about the work that is there.
-        .filter(|review| document.archived_at.is_some() || !review.archived)
-        .map(|review| SpecReview {
-            report: review.report,
-            task_id: review.task_id,
-            reviewed_at: review.reviewed_at,
-        });
+    let data_dir = runtime::current_project_data_dir().await?;
+    let mut reviews = Vec::new();
+    for review in runtime::spec_reviews().await? {
+        if review.spec_path == source.path {
+            reviews.push(summary(review, &data_dir).await);
+        }
+    }
     Ok(SpecDetails {
         archive_blocker,
         review_blocker,
-        review,
+        reviews,
         title: heading(Some(&document.text), &source.path),
         path: source.path,
         milestones: milestones(&document.spec, &tasks)
@@ -99,6 +99,70 @@ pub(super) async fn read(path: &str) -> Result<SpecDetails> {
             .collect(),
         archived_at: document.archived_at,
         text: document.text,
+    })
+}
+
+/// `id` comes from the frontend.
+pub(super) async fn find_review(id: &str) -> Result<runtime::SpecReview> {
+    let mut reviews = runtime::spec_reviews().await?.into_iter();
+    reviews
+        .find(|review| !id.is_empty() && review.id == id)
+        .context("This review does not exist")
+}
+
+async fn summary(review: runtime::SpecReview, data_dir: &Path) -> SpecReview {
+    let directory = runtime::review_dir(data_dir, &review.id);
+    SpecReview {
+        comments: crate::comments::read(&directory).await.len(),
+        has_changes: directory.join("PATCH.diff").is_file(),
+        id: review.id,
+        report: review.report,
+        task_id: review.task_id,
+        reviewed_at: review.reviewed_at,
+        earlier: review.archived,
+    }
+}
+
+/// A review with the changes and the comments that were kept.
+pub(super) async fn review(id: &str, data_dir: &Path) -> Result<ReviewDetails> {
+    let review = find_review(id).await?;
+    let directory = runtime::review_dir(data_dir, &review.id);
+    let patch = tokio::fs::read(directory.join("PATCH.diff")).await.ok();
+    let patch = patch
+        .map(|patch| super::project::readable_patch(&String::from_utf8_lossy(&patch), PATCH_BYTES));
+    let (patch, patch_cut) = patch.unzip();
+    let spec_path = review.spec_path.clone();
+    // The specification may be gone since.
+    let title = read(&spec_path).await.map(|details| details.title);
+    Ok(ReviewDetails {
+        spec_title: title.unwrap_or_else(|_| spec_path.clone()),
+        spec_path,
+        comments: crate::comments::read(&directory).await,
+        review: summary(review, data_dir).await,
+        patch,
+        patch_cut: patch_cut.unwrap_or_default(),
+    })
+}
+
+/// The comments of a review for the next one, without the lines that they are on.
+async fn remarks(id: &str) -> Result<String> {
+    let data_dir = runtime::current_project_data_dir().await?;
+    let comments = crate::comments::read(&runtime::review_dir(&data_dir, id)).await;
+    let own = comments.iter().filter(|item| item.by == Author::Supervisor);
+    let listed = own.map(|item| {
+        let note = item.note.then_some(" (a note, not to be corrected)");
+        format!(
+            "\n- {}, {}{}: {}",
+            item.path,
+            crate::comments::place(item),
+            note.unwrap_or_default(),
+            item.text.replace('\n', "\n  ")
+        )
+    });
+    let listed: String = listed.collect();
+    Ok(match listed.is_empty() {
+        true => listed,
+        false => format!("\n\nIts comments:{listed}"),
     })
 }
 
@@ -194,10 +258,10 @@ pub(super) async fn review_prompt(path: &str) -> Result<String> {
             to_come.join("\n")
         ));
     }
-    if let Some(review) = details.review {
-        let answer = match review.task_id {
+    if let Some(review) = details.review() {
+        let answer = match &review.task_id {
             Some(id) => {
-                let task = tasks.iter().find(|task| task.id == id);
+                let task = tasks.iter().find(|task| task.id == *id);
                 let status = task.map_or("removed", |task| &task.status);
                 if task.is_some_and(is_open) {
                     format!(
@@ -212,8 +276,10 @@ pub(super) async fn review_prompt(path: &str) -> Result<String> {
             None => "It asked for no corrections.".into(),
         };
         lines.push(format!(
-            "\nThe review before this one, at {}. {answer}\n\n{}",
-            review.reviewed_at, review.report
+            "\nThe review before this one, at {}. {answer}\n\n{}{}",
+            review.reviewed_at,
+            review.report,
+            remarks(&review.id).await?
         ));
     }
     Ok(super::agent_manager::supervisor_spec_review_prompt(

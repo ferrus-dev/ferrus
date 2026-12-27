@@ -18,6 +18,7 @@ gpui_kit_assets::icon_assets!(
         ChevronUp,
         CircleAlert,
         Ellipsis,
+        Files,
         FileText,
         FolderPlus,
         GitBranch,

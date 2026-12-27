@@ -334,7 +334,7 @@ pub(super) async fn task_details(task_id: &str, data_dir: &Path) -> Result<TaskD
         review: present(store::read_review_for_run_dir(&run_dir).await),
         patch,
         patch_cut: patch_cut.unwrap_or_default(),
-        comments: super::comments::read(Path::new(&run_dir)).await,
+        comments: crate::comments::read(Path::new(&run_dir)).await,
         integration_error: present(store::read_integration_error_for_run_dir(&run_dir).await),
     })
 }

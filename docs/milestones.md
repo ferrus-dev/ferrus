@@ -25,7 +25,7 @@ Last reviewed against the repository: 2026-09-07.
 | Spec closure and project memory | Local baseline implemented | Outcome archival, curated memory indexing, revision-pinned queries, and evidence-backed repository links exist. Raw runtime bodies are excluded from default ingestion. |
 | Repository graph and indexed context | Local baseline implemented | Optional SQLite sidecar, incremental extraction, bounded CLI/MCP retrieval, task overlays, and frozen review views. Rust/Cargo and generic file structure are supported. |
 | Distributed context data plane | Prototype implemented | Opt-in contracts and local prototype adapters for authorized jobs, encrypted storage, publication, queries, and maintenance. No deployed remote service is implied. |
-| Desktop application | First version implemented | A GPUI window over `ferrus bridge`: projects, direct Nano chats, specifications written by hand or with Nano and archived from the window, milestones started as tasks the user approves, a queue with Nano implementation that the checks accept without a review, the changes of each task with comments that become another task, files edited beside them, failed tasks started again, a model for each role and for each chat, a review of a whole specification with a task for what it finds, checks that Nano proposes, the user runs, and Nano makes pass, token statistics for tasks and specifications, MCP servers, and skills. External agents, sign-in, and signed releases remain future work. |
+| Desktop application | First version implemented | A GPUI window over `ferrus bridge`: projects, direct Nano chats, specifications written by hand or with Nano and archived from the window, milestones started as tasks the user approves, a queue with Nano implementation that the checks accept without a review, the changes of each task with comments that become another task, a page with the files of the project, where the user reads, edits, and comments, failed tasks started again, a model for each role and for each chat, a review of a whole specification with comments at their lines and a task for what it finds, checks that Nano proposes, the user runs, and Nano makes pass, token statistics for tasks and specifications, MCP servers, and skills. [Code intelligence](#milestone-6-code-intelligence-in-the-desktop-application) is planned. External agents, sign-in, and signed releases remain future work. |
 | Ferrus nano-agent | Executor, Supervisor profiles, HQ and standalone conversations implemented | #73-#90 deliver native tools/context, managed lifecycle/recovery, evaluation tooling, interactive hosts, review, and consultation. Comparative live validation remains pending. |
 
 ## Milestone 1: Windows Support
@@ -205,6 +205,50 @@ Definition of done for the first headless release:
 
 Lower cost, higher determinism, and better throughput are hypotheses until evaluated. Interactive
 HQ, both standalone modes, and [Supervisor authoring](ferrus-nano/ferrus-nano-supervisor.md) are implemented.
+
+## Milestone 6: Code Intelligence in the Desktop Application
+
+Status: planned. Nothing of it is implemented.
+
+Goal: on the page with the files, the user sees what a name is, where it is defined, what does not compile,
+and gets completions, from a language server and, if wanted, from a model.
+
+The editor of the window (gpui-component) has the places for all of it: hover, definitions, completions, inline
+completions as ghost text, and diagnostics, each as a provider with the types of the Language Server
+Protocol. Missing are a client for language servers and everything around it.
+
+Decisions to build on:
+
+- The client is in the bridge, not in the window. The window sends a place and gets an answer, as it does for
+  files. So the same client can later serve Nano.
+- Ferrus installs no servers. It recognizes the language by the files of the project, looks for the usual server
+  (`rust-analyzer`, `gopls`, `typescript-language-server`, `basedpyright`), and offers to turn it on in Settings.
+- A server is off until the user turns it on for a project. It runs code of the project: `rust-analyzer` runs
+  build scripts and procedural macros. For the same reason the choice is kept beside the machine-local state and
+  never read from the repository, which would let a cloned project choose a program to run.
+- One process for each language and project, started with the first file of its language and stopped when the
+  project is closed or nobody asked for long. After repeated crashes it stays off and says why.
+- The server gets the text in the editor, saved or not. Answers for an older version of the text are dropped.
+- Without a server everything else on the page works as it does now.
+
+Steps, each useful by itself:
+
+1. The client, Rust only: starting, document sync, diagnostics under the text, hover, and the state of the server
+   in Settings.
+2. Definitions and references, with the way back through the history of the window.
+3. Completions as the user types, with the documentation of each.
+4. More languages, and a command of one's own for a server that Ferrus does not know.
+5. Completions from a model as ghost text. Off by default, with a model of its own in Settings: it must be small and
+   fast, and best one that fills in the middle (`suffix` in `/v1/completions`). A chat model can stand in, more
+   slowly and less reliably. Only text around the cursor is sent, never a file that Git ignores. A key press cancels
+   the request. A server that also runs the tasks would answer both more slowly, so completions wait while a task
+   runs there.
+6. Diagnostics for Nano, after its edits. This needs a server for each worktree, which costs much memory and an
+   index of its own, while the checks already tell Nano what does not compile. So it is measured first, and built
+   only if it saves turns.
+
+The extractors of the [repository graph](design/repository-graph.md) still run no language server: their
+results must not depend on what is installed.
 
 ## Supporting Tracks
 

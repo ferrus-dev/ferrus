@@ -1,12 +1,15 @@
 //! The pages of one opened project, and what the top bar says about them.
 
 use crate::{
-    changes::{DiscussComments, OpenDiscussion},
     chat::Chat,
     chats,
+    comments::{Comments, DiscussComments, OpenDiscussion},
+    files::Files,
+    held::Held,
     history::View,
     milestones::{OpenChecks, StartMilestones},
     project::{Project, ProjectEvent},
+    review::{OpenReview, ReviewView},
     settings::Settings,
     spec::{ArchiveSpec, ReviewSpec, SpecView},
     specs::{NewSpec, OpenSpec, Specs},
@@ -33,12 +36,13 @@ pub enum Page {
     Changes,
     Specs,
     Spec,
+    /// A review of a specification.
+    Review,
     WriteSpec,
+    Files,
     Chat,
     Settings,
 }
-
-type HeldTask = (SharedString, Entity<TaskView>, [Subscription; 5]);
 
 pub struct Workspace {
     pub project: Entity<Project>,
@@ -48,14 +52,14 @@ pub struct Workspace {
     write: Entity<WriteSpec>,
     chat: Entity<Chat>,
     settings: Entity<Settings>,
-    task: Option<HeldTask>,
-    /// Tasks with text of the user that is not saved.
-    kept: Vec<HeldTask>,
+    task: Held<TaskView>,
+    review: Held<ReviewView>,
+    pub files: Entity<Files>,
     /// Whether the sidebar lists the archived conversations.
     pub archived_open: bool,
     /// The conversation whose menu is open.
     pub chat_menu: Option<String>,
-    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 5])>,
+    spec: Option<(SharedString, Entity<SpecView>, Vec<Subscription>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,7 +69,9 @@ impl Workspace {
         let specs = cx.new(|cx| Specs::new(project.clone(), window, cx));
         let write = cx.new(|cx| WriteSpec::new(project.clone(), window, cx));
         let chat = cx.new(|cx| Chat::new(project.clone(), window, cx));
-        let _subscriptions = vec![
+        let files = cx.new(|cx| Files::new(project.clone(), window, cx));
+        let comments = files.read(cx).comments.clone();
+        let mut _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
             cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
                 ProjectEvent::Notice(level, text) => {
@@ -104,7 +110,13 @@ impl Workspace {
             cx.subscribe_in(&chat, window, |this, _, OpenSpec(path), window, cx| {
                 this.open_spec(path.clone(), window, cx);
             }),
+            cx.subscribe_in(&chat, window, |this, _, OpenReview(id), window, cx| {
+                this.open_review(id.clone(), window, cx);
+            }),
+            // The file that is open is a part of the history.
+            cx.observe(&files, |_, _, cx| cx.notify()),
         ];
+        _subscriptions.extend(Self::comment_events(&comments, window, cx));
         // The page a project opens with.
         specs.update(cx, |specs, cx| specs.read(window, cx));
         Self {
@@ -115,8 +127,9 @@ impl Workspace {
             tasks,
             project,
             page: Page::Specs,
-            task: None,
-            kept: Vec::new(),
+            task: Held::default(),
+            review: Held::default(),
+            files,
             archived_open: false,
             chat_menu: None,
             spec: None,
@@ -126,12 +139,17 @@ impl Workspace {
 
     /// What is on screen, in the terms of the history.
     pub fn view(&self, cx: &App) -> View {
-        let task = self.task.as_ref().map(|(id, ..)| id.to_string());
+        let task = self.task.id().map(ToString::to_string);
         let spec = self.spec.as_ref().map(|(path, ..)| path.to_string());
         match self.page {
             Page::Tasks => View::Tasks,
             Page::Task => task.map_or(View::Tasks, View::Task),
             Page::Changes => task.map_or(View::Tasks, View::Changes),
+            Page::Review => {
+                let review = self.review.id().map(ToString::to_string);
+                review.map_or(View::Specs, View::Review)
+            }
+            Page::Files => View::Files(self.files.read(cx).path().map(ToString::to_string)),
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -159,6 +177,8 @@ impl Workspace {
                 self.hold_task(id, window, cx);
                 self.show(Page::Changes, cx);
             }
+            View::Review(id) => self.open_review(id, window, cx),
+            View::Files(path) => self.open_files(path.as_deref(), window, cx),
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -238,8 +258,10 @@ impl Workspace {
 
     /// Whether closing the project would lose text of the user.
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
-        let mut tasks = self.task.iter().chain(&self.kept);
-        self.write.read(cx).is_changed(cx) || tasks.any(|task| is_unsaved(task, cx))
+        self.write.read(cx).is_changed(cx)
+            || self.files.read(cx).has_unsaved_text(cx)
+            || self.task.unsaved(cx).next().is_some()
+            || self.review.unsaved(cx).next().is_some()
     }
 
     /// Take a conversation out of the list, or put it back.
@@ -395,9 +417,12 @@ impl Workspace {
         }
 
         let view = cx.new(|cx| SpecView::new(self.project.clone(), path.clone(), window, cx));
-        let subscriptions = [
+        let subscriptions = vec![
             cx.subscribe_in(&view, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
+            }),
+            cx.subscribe_in(&view, window, |this, _, OpenReview(id), window, cx| {
+                this.open_review(id.clone(), window, cx);
             }),
             cx.subscribe_in(&view, window, |this, _, event, window, cx| {
                 let ArchiveSpec { path, title } = event;
@@ -418,28 +443,21 @@ impl Workspace {
     }
 
     fn open_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Its page starts from the top again, unless that loses something.
-        self.task.take_if(|task| !is_unsaved(task, cx));
+        self.task.renew(cx);
         self.hold_task(id, window, cx);
         self.show(Page::Task, cx);
     }
 
     /// Keep the view of this task, or make one in place of another task's.
     fn hold_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task.as_ref().is_none_or(|(held, ..)| *held != id) {
-            self.kept
-                .extend(self.task.take().filter(|task| is_unsaved(task, cx)));
-            let known = self.kept.iter().position(|(held, ..)| *held == id);
-            self.task = known.map(|at| self.kept.swap_remove(at));
-        }
-        if let Some((_, view, _)) = &self.task {
+        if let Some(view) = self.task.switch(&id, cx) {
             // Its comments may have been sent from a chat meanwhile.
             return view.update(cx, |view, cx| view.read(window, cx));
         }
 
         let view = cx.new(|cx| TaskView::new(self.project.clone(), id.clone(), window, cx));
-        let changes = view.read(cx).changes.clone();
-        let subscriptions = [
+        let comments = view.read(cx).changes.read(cx).comments.clone();
+        let mut subscriptions = vec![
             cx.subscribe(&view, |this, _, OpenRun(run_id), cx| {
                 this.open_chat(run_id.clone(), cx);
             }),
@@ -452,24 +470,64 @@ impl Workspace {
                     this.show(Page::Changes, cx);
                 },
             ),
-            cx.subscribe_in(&changes, window, |this, _, OpenTask(id), window, cx| {
+        ];
+        subscriptions.extend(Self::comment_events(&comments, window, cx));
+        self.task.show(id, view, subscriptions);
+    }
+
+    fn open_review(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.review.switch(&id, cx) {
+            view.update(cx, |view, cx| view.read(window, cx));
+        } else {
+            let view = cx.new(|cx| ReviewView::new(self.project.clone(), id.clone(), window, cx));
+            let comments = view.read(cx).changes.read(cx).comments.clone();
+            let mut subscriptions = vec![
+                cx.subscribe_in(&view, window, |this, _, OpenTask(id), window, cx| {
+                    this.open_task(id.clone(), window, cx);
+                }),
+                // Its title is a part of the top bar.
+                cx.observe(&view, |_, _, cx| cx.notify()),
+            ];
+            subscriptions.extend(Self::comment_events(&comments, window, cx));
+            self.review.show(id, view, subscriptions);
+        }
+        self.show(Page::Review, cx);
+    }
+
+    pub fn open_files(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.update(cx, |files, cx| {
+            files.refresh(window, cx);
+            if let Some(path) = path {
+                files.open(path, window, cx);
+            }
+        });
+        self.show(Page::Files, cx);
+    }
+
+    /// Where the comments on something lead to.
+    fn comment_events(
+        comments: &Entity<Comments>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 3] {
+        [
+            cx.subscribe_in(comments, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
             }),
-            cx.subscribe(&changes, |this, _, OpenDiscussion(run_id), cx| {
+            cx.subscribe(comments, |this, _, OpenDiscussion(run_id), cx| {
                 this.open_chat(run_id.clone(), cx);
             }),
             cx.subscribe_in(
-                &changes,
+                comments,
                 window,
-                |this, _, DiscussComments(id), window, cx| {
-                    let id = id.clone();
+                |this, _, DiscussComments(on), window, cx| {
+                    let on = on.clone();
                     this.converse("End it and start", window, cx, move |project, cx| {
-                        project.discuss_comments(id, cx);
+                        project.discuss_comments(on, cx);
                     });
                 },
             ),
-        ];
-        self.task = Some((id.into(), view, subscriptions));
+        ]
     }
 
     /// The run on screen, when it belongs to a task.
@@ -501,20 +559,28 @@ impl Workspace {
             Page::Settings => crumbs.push(("settings".into(), None)),
             Page::Task => {
                 crumbs.push(("tasks".into(), Some(Page::Tasks)));
-                if let Some((id, ..)) = &self.task {
-                    crumbs.push((id.clone(), None));
-                }
+                crumbs.extend(self.task.id().map(|id| (id.clone(), None)));
             }
             Page::Changes => {
                 crumbs.push(("tasks".into(), Some(Page::Tasks)));
-                if let Some((id, ..)) = &self.task {
-                    crumbs.push((id.clone(), Some(Page::Task)));
-                }
+                let task = self.task.id();
+                crumbs.extend(task.map(|id| (id.clone(), Some(Page::Task))));
                 crumbs.push(("changes".into(), None));
+            }
+            Page::Files => crumbs.push(("files".into(), None)),
+            Page::Review => {
+                crumbs.push(("specifications".into(), Some(Page::Specs)));
+                let review = self.review.view().and_then(|view| view.read(cx).spec());
+                if let Some((path, title)) = review {
+                    // The way back is to its own specification.
+                    let held = self.spec.as_ref().is_some_and(|(held, ..)| *held == path);
+                    crumbs.push((title.to_owned().into(), held.then_some(Page::Spec)));
+                }
+                crumbs.push(("review".into(), None));
             }
             Page::Chat => match self.shown_run(cx) {
                 Some((task, role)) => {
-                    let known = self.task.as_ref().is_some_and(|(id, ..)| *id == task);
+                    let known = self.task.id() == Some(&task);
                     crumbs.push((task, known.then_some(Page::Task)));
                     crumbs.push((role, None));
                 }
@@ -527,6 +593,9 @@ impl Workspace {
                     ConversationKind::Archive => {
                         crumbs.push(("specifications".into(), Some(Page::Specs)));
                         crumbs.push(("archive".into(), None));
+                    }
+                    ConversationKind::Tasks if self.project.read(cx).chat.comments_on.is_some() => {
+                        crumbs.push(("comments".into(), None));
                     }
                     ConversationKind::Tasks => {
                         crumbs.push(("specifications".into(), Some(Page::Specs)));
@@ -654,10 +723,6 @@ impl Workspace {
     }
 }
 
-fn is_unsaved((_, view, _): &HeldTask, cx: &App) -> bool {
-    view.read(cx).changes.read(cx).has_unsaved_text(cx)
-}
-
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let failure = self.project.read(cx).failure.clone();
@@ -672,13 +737,18 @@ impl Render for Workspace {
                 Some((_, view, _)) => view.clone().into_any_element(),
                 None => self.specs.clone().into_any_element(),
             },
-            (None, page @ (Page::Task | Page::Changes)) => match &self.task {
-                Some((_, view, _)) if page == Page::Changes => {
+            (None, page @ (Page::Task | Page::Changes)) => match self.task.view() {
+                Some(view) if page == Page::Changes => {
                     view.read(cx).changes.clone().into_any_element()
                 }
-                Some((_, view, _)) => view.clone().into_any_element(),
+                Some(view) => view.clone().into_any_element(),
                 None => self.tasks.clone().into_any_element(),
             },
+            (None, Page::Review) => match self.review.view() {
+                Some(view) => view.clone().into_any_element(),
+                None => self.specs.clone().into_any_element(),
+            },
+            (None, Page::Files) => self.files.clone().into_any_element(),
         }
     }
 }

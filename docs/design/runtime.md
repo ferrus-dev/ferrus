@@ -96,12 +96,21 @@ in `src/project/spec_review.rs`, and the session in `src/nano/supervisor/review.
 - Tasks may go on during a review. So the session takes the diff under the canonical approval lock: an
   integration that is not finished may still be rolled back. A call of `read_spec_changes` without an
   offset takes it anew, and offsets are for the diff that was taken last.
-- The report and the ID of the correcting task are a `spec_reviewed` event in `ferrus.db`, which is the
-  only copy. Project memory does not read it.
+- The report, the ID of the correcting task, and the base tree are a `spec_reviewed` event in `ferrus.db`,
+  which is the only copy. Project memory does not read it.
+- The reviewer comments on lines. The host finds the place (`src/nano/supervisor/review/remarks.rs`) by the
+  text of the line first and by its number second, in the diff that the session read. It never refuses a
+  comment for its place: a model that miscounts would only miscount again. What has no place in the diff
+  goes to the end of the report.
+- The changes and the comments of a review are kept in `reviews/<run-id>/` beside `ferrus.db`, apart from the
+  conversation, so that they outlive it. The patch there is for people: it has the files that the model only
+  got listed, at its end.
+- The host adds the comments to the correcting task, with their lines. A comment marked as a note is not
+  added.
 - The correcting task has a `spec_path` and no `milestone_id`. So it completes no milestone, but blocks the
   archive until it ends, and its patch belongs to the next review.
 - The archive removes the kept tree. If the specification gets open milestones again, the next first task
-  keeps a new one, and reviews from before the archive are not shown for it.
+  keeps a new one. Reviews from before the archive stay in the list, and do not count as the last review.
 
 ## Build output in a worktree
 

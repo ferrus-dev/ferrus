@@ -487,9 +487,18 @@ impl Desktop {
             "specs",
             IconName::ScrollText,
             "Specifications",
-            matches!(page, Page::Specs | Page::Spec | Page::WriteSpec) || new_spec,
+            matches!(
+                page,
+                Page::Specs | Page::Spec | Page::WriteSpec | Page::Review
+            ) || new_spec,
         )
         .on_click(move |_, window, cx| target.update(cx, |view, cx| view.open_specs(window, cx)));
+        let target = workspace.clone();
+        let files = go("files", IconName::Files, "Files", page == Page::Files).on_click(
+            move |_, window, cx| {
+                target.update(cx, |view, cx| view.open_files(None, window, cx));
+            },
+        );
         let target = workspace.clone();
         let settings = go(
             "settings",
@@ -523,6 +532,7 @@ impl Desktop {
             .pb_2()
             .child(specs)
             .child(tasks)
+            .child(files)
             .child(settings)
             .child(fresh)
             .children(chats)

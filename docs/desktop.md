@@ -126,10 +126,23 @@ come, so that it judges the part that is there and does not report the rest as m
   listed without their text.
 - It looks for what no single task shows, such as parts that do not fit together or a requirement nobody
   met, and for bugs and missing tests. It cannot run anything, and says what it could not verify.
-- It proposes a report and, if something must be corrected, one task for all of it. Nothing is saved or
-  queued until you approve, and a message asks for another text, as with a draft.
-- The report stays on the page of the specification. Once the correcting task is done, "Review again"
-  reads the whole change anew, with the last report beside it.
+- It proposes a report, comments on single lines and, if something must be corrected, one task for all of
+  it. Nothing is saved or queued until you approve, and a message asks for another text, as with a draft.
+- Once the correcting task is done, "Review again" reads the whole change anew, with the last report and
+  its comments beside it.
+
+The page of the specification lists all its reviews, the last one first. Each opens with its report and the
+whole change as it was reviewed, with the comments of the Supervisor at their lines. You can look at it while
+Nano corrects, and at any time later: it stays when the conversation is deleted and when the specification is
+archived. Reviews from before this was kept have only their report.
+
+- The comments that the task corrects are marked as sent and lead to it. A "note" is only for you to know.
+  "Ask for it" puts it with your own comments, to be sent.
+- You can [comment](#commenting-on-changes) there yourself, and see the files [as they are
+  now](#editing-files) and edit them.
+- A comment is found by the text of its line, since models miscount. If the change does not show that line,
+  the comment is at the nearest one and names the number. A comment on a file that did not change is in the
+  report.
 
 Ferrus keeps the state before the first task from the moment that task is integrated. For older work it
 takes the state the first task started from, as long as Git still has it. When a review is not possible, the
@@ -191,32 +204,50 @@ the first 4 MiB and says so.
 
 ### Commenting on changes
 
-In the changes of a task, click "+" beside a line to comment on it. Drag over the line numbers first to
-comment on several. Comments are saved with the task, so you can go on after a restart. Once the task is
-done, two buttons below the changes send them:
+In the changes of a task or of a review, click "+" beside a line to comment on it. Drag over the line numbers
+first to comment on several. Comments are saved, so you can go on after a restart. The arrows beside their
+number lead from one to the next. Two buttons below the changes send them, for a task once it is done:
 
 - **Send to Nano** makes one task of all comments that were not sent yet, with the lines they are about, and
   turns the queue on. Nano does what they ask and answers questions in its submission.
-- **Through the Supervisor** starts a conversation in which Nano reads the code, asks what is unclear, and
-  proposes the task. Nothing is queued until you approve it. It costs one session, and helps when the
-  comments are short or belong together.
+- **Ask the Supervisor** starts a conversation in which Nano reads the code and answers what you ask. If the
+  comments want something changed, it proposes the task, and nothing is queued until you approve it. It costs
+  one session.
 
-Either task belongs to the specification of the task you commented on, unless that one is archived. A sent
+Either task belongs to the specification of what you commented on, unless that one is archived. A sent
 comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one.
 
 ### Editing files
 
-**Edit** at a file of a finished task opens that file of your project as it is now, near the lines you were
-looking at. Save it with the button or with Cmd+S (Ctrl+S).
+**Edit** at a file of a finished task or of a review opens that file of your project as it is now, near the
+lines you were looking at. Save it with the button or with Cmd+S (Ctrl+S). Any other file is on the page
+[Files](#files).
 
-- "As submitted" shows what the task handed over, and never changes. "As it is now" compares the same files
-  of your project with how they were before the task, so your edits and later tasks are in it. This works as
-  long as Git still has the files from before the task.
+- "As submitted" (for a review, "As reviewed") shows what was handed over, and never changes. "As it is now"
+  compares the same files of your project with how they were before the work, so your edits and later tasks
+  are in it. This works as long as Git still has the files from before the work.
 - A file that something else changed after you opened it is not overwritten. While Ferrus integrates a task
   or runs the checks in your files, saving waits a moment and then asks you to try again.
 - Nothing checks your edits by itself. "Run checks" on the page of the specification does.
 - Text you have not saved stays while you look at other pages, and the application asks before it quits.
 - UTF-8 text up to 1 MiB can be edited. Deleted and binary files cannot.
+
+### Files
+
+**Files** in the sidebar has the files of the project that Git does not ignore, as a tree and by their names.
+A file opens in an editor with highlighting and a search (Cmd+F, Ctrl+F), under the rules of [editing
+files](#editing-files). The page follows the work: when a task has changed the project, the tree and the open
+file are read again, but never over text you have not saved.
+
+To comment, put the cursor on a line or choose several, and press "Comment on line". The comments stand
+beside the text and stay at their lines while the file changes. If the lines themselves were rewritten, the
+comment says so and keeps its old number. You can comment on several files, and send all of it together:
+
+- **Ask the Supervisor** to have something explained or discussed. A task comes out of it only if you want
+  something changed.
+- **Send to Nano** to have it done.
+
+Below the tree is a list of the files with comments. Comments that were sent stay until you delete them.
 
 ### Failed tasks and conditions
 

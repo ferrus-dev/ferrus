@@ -247,6 +247,8 @@ Ferrus deliberately separates repository-local artifacts from machine-local runt
 | `~/.ferrus/projects/<project-id>/repo-graph.db` | Optional derived repository graph. |
 | `~/.ferrus/projects/<project-id>/project-memory.db` | Optional derived project memory. |
 | `~/.ferrus/projects/<project-id>/worktrees/<task-id>/` | Managed Executor Git worktrees. |
+| `~/.ferrus/projects/<project-id>/reviews/<run-id>/` | The changes and the comments of a specification review. |
+| `~/.ferrus/projects/<project-id>/files/COMMENTS.json` | Comments on files, from the desktop application. |
 | `~/.ferrus/projects/<project-id>/nano-mcp.toml` | Optional MCP servers of the project for Nano. |
 | `~/.ferrus/projects/<project-id>/skills.json` | Where the skills installed from a URL came from. |
 | `~/.ferrus/projects/<project-id>/skills-trash/` | Copies of replaced and removed skills. |

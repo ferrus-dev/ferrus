@@ -1,8 +1,12 @@
 //! The review of a whole specification: what its tasks changed, as one diff, and what the review
 //! proposes to save.
 
+mod remarks;
+
 use super::*;
-use crate::git;
+use crate::{comments, git};
+use ferrus::bridge::Sent;
+use remarks::{Remark, listed};
 use serde::Serialize;
 use std::{collections::HashSet, path::Path};
 
@@ -49,6 +53,23 @@ pub(super) const FINISH_SCHEMA: &str = r##"{
             "type": "string",
             "description": "The review in Markdown"
         },
+        "comments": {
+            "type": "array",
+            "description": "The findings, each at its line. The user sees them in the changes, and the host adds them to fix_task",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "line": {"type": "integer", "description": "The line in the file as it is now"},
+                    "end_line": {"type": "integer", "description": "The last line, when it is about several"},
+                    "code": {"type": "string", "description": "The text of that line, copied exactly. The host finds the place by it"},
+                    "text": {"type": "string", "description": "What is wrong, and what follows from it"},
+                    "note": {"type": "boolean", "description": "true when it is for the user only and fix_task does not correct it"}
+                },
+                "required": ["path", "line", "code", "text"],
+                "additionalProperties": false
+            }
+        },
         "fix_task": {
             "type": "string",
             "description": "One complete task in Markdown that corrects what must be corrected. Leave it out when nothing must be"
@@ -63,46 +84,137 @@ pub(super) const FINISH_SCHEMA: &str = r##"{
 pub(super) struct Review {
     pub report: String,
     #[serde(default)]
+    comments: Option<Vec<Remark>>,
+    #[serde(default)]
     pub fix_task: Option<String>,
+    /// What the review read. The comments are on its lines.
+    #[serde(skip)]
+    changes: Changes,
 }
+
+/// What the session adds to the task of a review.
+const TASK_COMMENTS: &str = "
+
+## Comments of the review
+
+This task corrects each of them. The quoted lines are from the changes of the specification, with their numbers at the time of the review. Find the place by its text.
+";
 
 impl Review {
     pub(super) fn parse(arguments: &Value) -> Result<Self> {
         let mut review: Self = serde_json::from_value(arguments.clone())?;
         ensure!(!review.report.trim().is_empty(), "The report is empty");
+        remarks::check(review.remarks())?;
         // Models also say with an empty text that there is nothing to correct.
         review.fix_task = review.fix_task.filter(|task| !task.trim().is_empty());
         Ok(review)
     }
 
-    pub(super) fn preview(&self) -> String {
-        match &self.fix_task {
-            Some(task) => format!("{}\n\nTask to queue:\n\n{task}", self.report),
-            None => self.report.clone(),
-        }
+    fn remarks(&self) -> &[Remark] {
+        self.comments.as_deref().unwrap_or_default()
     }
 
-    pub(super) async fn save(self, run_id: &str, spec_path: String) -> Result<Value> {
-        let task = self.fix_task.as_deref();
-        let task_id = project::save_spec_review(run_id, &spec_path, &self.report, task).await?;
+    pub(super) fn preview(&self) -> String {
+        let mut text = self.report.clone();
+        if !self.remarks().is_empty() {
+            text.push_str("\n\nComments:");
+            text.push_str(&listed(self.remarks()));
+        }
+        if let Some(task) = &self.fix_task {
+            text.push_str(&format!("\n\nTask to queue:\n\n{task}"));
+        }
+        text
+    }
+
+    /// Take what the session has read. A review that says nothing about lines may have read
+    /// nothing, and its changes are kept all the same.
+    pub(super) async fn attach(
+        &mut self,
+        taken: &mut Option<Changes>,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.changes = match taken.take() {
+            Some(changes) => changes,
+            None => Changes::take(scope).await?,
+        };
+        Ok(())
+    }
+
+    pub(super) async fn save(self, scope: &Scope) -> Result<Value> {
+        let spec_path = scope.spec_path.clone();
+        let spec_path = spec_path.context("The review is not for a specification")?;
+        let run_id = scope.binding.run_id();
+        let diff = &self.changes.diff;
+        let files: Vec<_> = self.changes.files.iter().map(|file| &*file.path).collect();
+        let (mut placed, elsewhere) =
+            remarks::place(self.comments.unwrap_or_default(), diff, &files);
+        let mut report = self.report;
+        if !elsewhere.is_empty() {
+            report.push_str("\n\n## Outside of the changes");
+            report.push_str(&listed(&elsewhere));
+        }
+        let to_correct = placed.iter().filter(|comment| comment.is_open());
+        let mut to_do = comments::listed(to_correct, Some(diff));
+        let elsewhere = listed(elsewhere.iter().filter(|remark| !remark.is_note()));
+        if !elsewhere.is_empty() {
+            to_do.push_str("\n### In files that the specification did not change");
+            to_do.push_str(&elsewhere);
+            to_do.push('\n');
+        }
+        let task = self.fix_task.map(|mut task| {
+            if !to_do.is_empty() {
+                task.truncate(task.trim_end().len());
+                task.push_str(TASK_COMMENTS);
+                task.push_str(&to_do);
+            }
+            task
+        });
+
+        let directory = project::review_dir(scope.binding.data_dir(), run_id);
+        let base = self.changes.base.clone();
+        let root = scope.binding.project_root().to_path_buf();
+        let patch = tokio::task::spawn_blocking(move || self.changes.patch(&root)).await??;
+        comments::write(&directory, &placed).await?;
+        tokio::fs::write(directory.join("PATCH.diff"), patch).await?;
+        let task_id =
+            project::save_spec_review(run_id, &spec_path, &report, task.as_deref(), &base).await?;
+        if let Some(id) = &task_id {
+            for comment in placed.iter_mut().filter(|comment| comment.is_open()) {
+                comment.sent = Some(Sent::Task { id: id.clone() });
+            }
+            // The review is saved. Without this the comments only look as if nobody had them.
+            if let Err(error) = comments::write(&directory, &placed).await {
+                tracing::warn!(?error, "failed to mark the comments of a review");
+            }
+        }
         let message = match &task_id {
             Some(id) => format!("Review saved, and task {id} queued."),
             None => "Review saved.".into(),
         };
         Ok(
-            json!({"status":"definition_saved", "message":message, "reviewed":spec_path, "task_id":task_id}),
+            json!({"status":"definition_saved", "message":message, "reviewed":spec_path, "task_id":task_id, "review_id":run_id}),
         )
     }
 }
 
+/// The comments in the arguments of a call that proposes a review, as the user reads them.
+#[cfg(feature = "bridge")]
+pub(crate) fn listed_comments(arguments: &Value) -> Option<String> {
+    let remarks = Vec::<Remark>::deserialize(arguments.get("comments")?).ok()?;
+    (!remarks.is_empty()).then(|| listed(&remarks))
+}
+
 /// What the tasks of a specification changed in the project, all together.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Changes {
     files: Vec<File>,
     diff: String,
+    /// The trees of the project before the first task, and when the changes were read.
+    base: String,
+    now: String,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 struct File {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,17 +307,8 @@ impl Changes {
     /// The user and other tasks may have changed more than `touched` since then.
     fn between(root: &Path, base: &str, touched: &HashSet<String>) -> Result<Self> {
         let now = crate::repository_graph::source::capture_worktree_tree(root)?;
-        let diff = |options: &[&str], paths: &[&str]| {
-            let mut arguments = vec!["--literal-pathspecs", "-c", "core.quotepath=false", "diff"];
-            arguments.extend(["--no-ext-diff", "--no-textconv", "--no-color", "-M"]);
-            // The settings of the user may say otherwise, and the headers lead to the offsets.
-            arguments.extend(["--no-relative", "--src-prefix=a/", "--dst-prefix=b/"]);
-            arguments.extend(options);
-            arguments.extend([base, now.value(), "--"]);
-            arguments.extend(paths);
-            git::output(root, &arguments)
-        };
-        let mut files = counted(&diff(&["--numstat", "-z"], &[])?)?;
+        let now = now.value().to_owned();
+        let mut files = counted(&diff(root, base, &now, &["--numstat", "-z"], &[])?)?;
         files.retain(|file| {
             touched.contains(&file.path)
                 || file
@@ -214,22 +317,9 @@ impl Changes {
                     .is_some_and(|from| touched.contains(from))
         });
 
-        let shown: Vec<_> = files
-            .iter()
-            .filter(|file| file.left_out.is_none())
-            .collect();
-        let mut text = String::new();
-        for batch in shown.chunks(BATCH) {
-            let paths: Vec<_> = batch
-                .iter()
-                .flat_map(|file| file.renamed_from.iter().chain([&file.path]))
-                .map(String::as_str)
-                .collect();
-            let part = diff(&["--patch"], &paths)?;
-            for line in String::from_utf8_lossy(&part).split_inclusive('\n') {
-                text.push_str(&shortened(line));
-            }
-        }
+        let shown = files.iter().filter(|file| file.left_out.is_none());
+        let shown = patch(root, base, &now, shown)?;
+        let text: String = shown.split_inclusive('\n').map(shortened).collect();
 
         let starts: std::collections::HashMap<_, _> = std::iter::once(0)
             .chain(text.match_indices("\ndiff --git ").map(|(at, _)| at + 1))
@@ -240,7 +330,22 @@ impl Changes {
             let header = format!("diff --git a/{from} b/{}", file.path);
             file.offset = starts.get(&*header).copied();
         }
-        Ok(Self { files, diff: text })
+        Ok(Self {
+            files,
+            diff: text,
+            base: base.to_owned(),
+            now,
+        })
+    }
+
+    /// The same changes for the user, with what the model did not get at the end.
+    fn patch(&self, root: &Path) -> Result<String> {
+        let part = |left_out: bool| {
+            let files = self.files.iter();
+            let files = files.filter(|file| file.left_out.is_some() == left_out);
+            patch(root, &self.base, &self.now, files)
+        };
+        Ok(part(false)? + &part(true)?)
     }
 
     fn page(&self, page: &Page) -> Result<Value, ToolError> {
@@ -286,6 +391,38 @@ impl Changes {
         }
         Ok(value)
     }
+}
+
+/// What Git says about two trees, whatever the settings of the user are: the headers lead to the
+/// offsets.
+fn diff(root: &Path, base: &str, now: &str, options: &[&str], paths: &[&str]) -> Result<Vec<u8>> {
+    let mut arguments = vec!["--literal-pathspecs", "-c", "core.quotepath=false", "diff"];
+    arguments.extend(["--no-ext-diff", "--no-textconv", "--no-color", "-M"]);
+    arguments.extend(["--no-relative", "--src-prefix=a/", "--dst-prefix=b/"]);
+    arguments.extend(options);
+    arguments.extend([base, now, "--"]);
+    arguments.extend(paths);
+    git::output(root, &arguments)
+}
+
+fn patch<'a>(
+    root: &Path,
+    base: &str,
+    now: &str,
+    files: impl Iterator<Item = &'a File>,
+) -> Result<String> {
+    let files: Vec<_> = files.collect();
+    let mut text = String::new();
+    for batch in files.chunks(BATCH) {
+        let paths: Vec<_> = batch
+            .iter()
+            .flat_map(|file| file.renamed_from.iter().chain([&file.path]))
+            .map(String::as_str)
+            .collect();
+        let part = diff(root, base, now, &["--patch", "--full-index"], &paths)?;
+        text.push_str(&String::from_utf8_lossy(&part));
+    }
+    Ok(text)
 }
 
 /// The paths in a patch, those that it renamed away included.
@@ -468,6 +605,7 @@ mod tests {
         let changes = Changes {
             files: (0..500).map(file).collect(),
             diff: "+\t\"\u{1f980}\"\n".repeat(20_000),
+            ..Changes::default()
         };
         let mut offset = None;
         let mut text = String::new();
@@ -491,5 +629,14 @@ mod tests {
         let review = Review::parse(&json!({"report":"# Bad", "fix_task":"# Fix"})).unwrap();
         assert!(review.preview().ends_with("Task to queue:\n\n# Fix"));
         assert!(Review::parse(&json!({"report":""})).is_err());
+
+        let comment = json!({"path":"a.rs", "line":2, "code":"x()", "text":"Never called"});
+        let review = json!({"report":"# Bad", "comments":[comment], "fix_task":null});
+        let review = Review::parse(&review).unwrap();
+        let preview = "# Bad\n\nComments:\n\n**`a.rs:2`**\n\nNever called";
+        assert_eq!(review.preview(), preview);
+        assert!(Review::parse(&json!({"report":"# Good", "comments":null})).is_ok());
+        let nothing = json!({"path":"a.rs", "line":2, "code":"x()", "text":""});
+        assert!(Review::parse(&json!({"report":"# Bad", "comments":[nothing]})).is_err());
     }
 }

@@ -166,13 +166,18 @@ Required workflow:
 The report:
   - Starts with a # heading and one sentence: whether the specification is delivered, and what stands in the way
   - For WORK IN PROGRESS, says instead that it covers a part, and whether that part is right to build on
-  - Has the findings, the worst first, each with its file and line, what is wrong, and what follows from it
-  - Says which of them must be corrected
+  - Sums up the findings in a few sentences, the worst first, and does not repeat the comments
+  - Has in full only what has no line, such as a requirement that nobody met
   - Ends with what you could not verify. You can read the project, and cannot run anything
+
+The comments:
+  - Each finding is a comment at its line, with the code of that line copied exactly, what is wrong, and what follows from it
+  - One place, one comment. The user reads them in the changes, and fix_task corrects them all, except those you mark as a note
 
 The fix_task:
   - Only when something must be corrected, one task that corrects all of it. Leave it out otherwise
   - Has the form of the task template, stands on its own without the report, names the files, and says how to tell that it is done
+  - The host adds the comments with their lines to it. Refer to them, and do not repeat them
   - Has nothing that a milestone or task of WORK IN PROGRESS will deliver
 
 HARD RULES:
@@ -392,15 +397,6 @@ pub fn supervisor_spec_prompt() -> &'static str {
 
 pub fn supervisor_archive_spec_prompt(context: &str) -> String {
     format!("{SUPERVISOR_ARCHIVE_SPEC_PROMPT}\nSpec archive context:\n\n{context}")
-}
-
-#[cfg(feature = "bridge")]
-pub fn supervisor_comments_prompt(context: &str) -> String {
-    format!(
-        "{SUPERVISOR_TASK_PROMPT}\n{context}\n\n\
-         Read the code the comments are about, ask if one of them is unclear, and define exactly one \
-         task that does what they ask. Keep what the user means, and name the files."
-    )
 }
 
 #[cfg(feature = "bridge")]

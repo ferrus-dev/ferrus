@@ -10,6 +10,10 @@ pub enum View {
     Task(String),
     /// The saved patch of a task.
     Changes(String),
+    /// A review of a specification, by its ID.
+    Review(String),
+    /// The files of the project, and the one that is open.
+    Files(Option<String>),
     Specs,
     Spec(String),
     /// A specification being written by hand.

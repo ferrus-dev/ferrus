@@ -31,7 +31,7 @@ mod artifacts;
 mod review;
 
 #[cfg(feature = "bridge")]
-pub(crate) use review::touched_by;
+pub(crate) use review::{listed_comments, touched_by};
 
 const AUTHORING_BYTES: usize = 24 * 1024;
 
@@ -303,11 +303,7 @@ impl Operation {
                 value["path"] = path.into();
                 value
             }
-            Self::Review(review) => {
-                let path = scope.spec_path.clone();
-                let path = path.context("The review is not for a specification")?;
-                review.save(scope.binding.run_id(), path).await?
-            }
+            Self::Review(review) => review.save(scope).await?,
         })
     }
 }
@@ -502,11 +498,15 @@ impl Tools for SupervisorTools {
         }
 
         if saves_definition(&call.name) {
-            let operation = match self.scope.operation(call) {
+            let mut operation = match self.scope.operation(call) {
                 Ok(operation) => operation,
                 Err(_) => return ToolOutcome::Failed(ToolError::InvalidArguments),
             };
-            if let Err(error) = operation.preflight(&self.scope).await {
+            let ready = match &mut operation {
+                Operation::Review(review) => review.attach(&mut self.changes, &self.scope).await,
+                _ => operation.preflight(&self.scope).await,
+            };
+            if let Err(error) = ready {
                 return ToolOutcome::Failed(ToolError::Lifecycle(
                     json!({"code":"invalid_definition", "message":error.to_string()}),
                 ));

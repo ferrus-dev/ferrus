@@ -3,15 +3,16 @@
 use crate::{
     changes::{self, Changes},
     fold::{self, Foldable, Folds},
+    held::Unsaved,
     project::{Project, ask},
     theme::{COLUMN_WIDTH, Colors},
     ui,
     usage::UsageView,
 };
-use ferrus::bridge::{Answer, Command, Run, TaskDetails, UsageOf};
+use ferrus::bridge::{Answer, Command, Run, Subject, TaskDetails, UsageOf};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
-    px,
+    AnyElement, App, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{Disableable, scroll::ScrollableElement};
 
@@ -35,6 +36,12 @@ pub struct OpenRun(pub String);
 
 impl EventEmitter<OpenRun> for TaskView {}
 
+impl Unsaved for TaskView {
+    fn has_unsaved_text(&self, cx: &App) -> bool {
+        self.changes.read(cx).has_unsaved_text(cx)
+    }
+}
+
 /// The changes were asked for, from the start or at a file.
 pub struct OpenChanges(pub Option<SharedString>);
 
@@ -47,7 +54,10 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let changes = cx.new(|cx| Changes::new(project.clone(), task_id.clone(), cx));
+        let subject = Subject::Task {
+            id: task_id.clone(),
+        };
+        let changes = cx.new(|cx| Changes::new(project.clone(), subject, cx));
         let id = task_id.clone();
         let of = UsageOf::Task { id };
         let usage = cx.new(|cx| UsageView::new(project.clone(), of, window, cx));
@@ -83,7 +93,8 @@ impl TaskView {
     }
 
     pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let revision = self.changes.read(cx).revision();
+        let comments = self.changes.read(cx).comments.clone();
+        let revision = comments.read(cx).revision();
         let command = Command::ReadTask {
             task_id: self.task_id.clone(),
         };
@@ -96,11 +107,10 @@ impl TaskView {
                 this.details = Some(match answer {
                     Ok(Answer::Task { mut task }) => {
                         let patch = task.patch.take();
-                        let comments = std::mem::take(&mut task.comments);
-                        this.changes.update(cx, |changes, cx| {
-                            changes.set(patch, task.patch_cut, cx);
-                            changes.set_comments(comments, revision, cx);
-                        });
+                        let written = std::mem::take(&mut task.comments);
+                        this.changes
+                            .update(cx, |changes, cx| changes.set(patch, task.patch_cut, cx));
+                        comments.update(cx, |comments, cx| comments.set(written, revision, cx));
                         Ok(task)
                     }
                     Ok(_) => Err("ferrus did not return the task".into()),
@@ -190,7 +200,7 @@ impl TaskView {
         if !changes.is_saved() {
             return None;
         }
-        let unsent = changes.unsent();
+        let unsent = changes.comments.read(cx).open();
 
         let files = changes.files(cx).to_vec();
         let rows: Vec<_> = files

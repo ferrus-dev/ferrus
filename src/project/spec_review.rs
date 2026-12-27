@@ -12,7 +12,12 @@ pub(super) const ARCHIVED: &str = "spec_archived";
 #[cfg(feature = "bridge")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpecReview {
+    /// The run of the session that wrote it.
+    pub id: String,
+    pub spec_path: String,
     pub report: String,
+    /// The tree before the first task of the specification.
+    pub base: Option<String>,
     /// The task that corrects what was found.
     pub task_id: Option<String>,
     pub reviewed_at: String,
@@ -107,6 +112,13 @@ pub(crate) async fn task_base(root: &Path, task_id: &str) -> Result<Option<Strin
     .await?
 }
 
+/// The same tree, if Git still has it.
+#[cfg(feature = "bridge")]
+pub(crate) async fn existing_tree(root: &Path, tree: String) -> Result<Option<String>> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || tree_of(&root, &tree)).await?
+}
+
 #[cfg(feature = "nano-openai")]
 fn tree_of(root: &Path, revision: &str) -> Result<Option<String>> {
     let revision = format!("{revision}^{{tree}}");
@@ -192,13 +204,21 @@ pub(crate) async fn spec_review_blocker(
     })
 }
 
+/// Where the changes and the comments of a review are kept. They outlive its conversation.
+#[cfg(feature = "nano-openai")]
+pub(crate) fn review_dir(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("reviews").join(id)
+}
+
 /// Record what a review found, and queue the task that corrects it. Returns the ID of the task.
+/// `base` is the tree before the first task.
 #[cfg(feature = "nano-openai")]
 pub(crate) async fn save_spec_review(
     run_id: &str,
     spec_path: &str,
     report: &str,
     task: Option<&str>,
+    base: &str,
 ) -> Result<Option<String>> {
     let task_id = match task {
         Some(description) => {
@@ -211,40 +231,48 @@ pub(crate) async fn save_spec_review(
         "spec_path": spec_path,
         "report": report,
         "task_id": task_id,
+        "base": base,
     });
     record_runtime_event(Some(run_id.to_owned()), REVIEWED, payload).await?;
     Ok(task_id)
 }
 
-/// The last review of a specification.
+/// The reviews of all specifications, the last one first.
 #[cfg(feature = "bridge")]
-pub(crate) async fn last_spec_review(spec_path: &str) -> Result<Option<SpecReview>> {
+pub(crate) async fn spec_reviews() -> Result<Vec<SpecReview>> {
     let database_path = current_database_path().await?;
-    let spec_path = spec_path.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<Option<SpecReview>> {
+    tokio::task::spawn_blocking(move || {
         let connection = open_runtime_database(&database_path)?;
         let mut statement = connection.prepare(
-            "SELECT type, created_at, json_extract(payload_json, '$.report'), \
-                    json_extract(payload_json, '$.task_id') \
-             FROM events WHERE type IN (?1, ?2) \
-             AND json_extract(payload_json, '$.spec_path') = ?3 ORDER BY id DESC",
+            "SELECT type, created_at, run_id, json_extract(payload_json, '$.spec_path'), \
+                    json_extract(payload_json, '$.report'), \
+                    json_extract(payload_json, '$.task_id'), \
+                    json_extract(payload_json, '$.base') \
+             FROM events WHERE type IN (?1, ?2) ORDER BY id DESC",
         )?;
-        let mut rows = statement.query(params![REVIEWED, ARCHIVED, spec_path])?;
-        let mut archived = false;
+        let mut rows = statement.query([REVIEWED, ARCHIVED])?;
+        let (mut reviews, mut archived) = (Vec::new(), std::collections::HashSet::new());
         while let Some(row) = rows.next()? {
+            let spec_path: Option<String> = row.get(3)?;
+            let Some(spec_path) = spec_path else {
+                continue;
+            };
             if row.get::<_, String>(0)? == ARCHIVED {
-                archived = true;
+                archived.insert(spec_path);
                 continue;
             }
 
-            return Ok(Some(SpecReview {
+            reviews.push(SpecReview {
+                id: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 reviewed_at: row.get(1)?,
-                report: row.get(2)?,
-                task_id: row.get(3)?,
-                archived,
-            }));
+                report: row.get(4)?,
+                task_id: row.get(5)?,
+                base: row.get(6)?,
+                archived: archived.contains(&spec_path),
+                spec_path,
+            });
         }
-        Ok(None)
+        Ok(reviews)
     })
     .await?
 }

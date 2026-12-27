@@ -79,18 +79,25 @@ in [Desktop application](../desktop.md).
 - `fix_checks` makes an ordinary task of the queue, so the correction has a worktree, a diff, and an
   integration like any other work. The scheduler starts no other task before it ends. When it is complete the
   bridge runs the checks again. This is the only run that the user did not start directly.
-- Comments on the changes of a task are saved whole by the bridge (`src/hq/bridge/comments.rs`) and refer to
-  lines of the saved patch, which never changes. The bridge quotes the lines from that patch itself: the
-  window sends only places and text. A comment records where it was sent, and the next task has only those
-  that were not. The task they are on must be complete: until then its changes are not in the project.
-- Comments become an ordinary task of the queue, or the start of a Supervisor session for one task. That
-  session is bound to a specification without milestones: the host sets the specification, and a task that
-  claims a milestone goes back to Nano.
+- Comments are on a task, on a review, or on the files of the project: the `Subject` in `src/bridge/comments.rs`.
+  All three have the same commands, and `src/comments.rs` keeps and quotes them. The user and the Supervisor
+  write the same kind of comment, and it names its author.
+- The bridge saves the comments on one subject whole (`src/hq/bridge/comments.rs`). On a task and on a review
+  they refer to lines of the saved patch, which never changes, and the bridge quotes the lines from it. On a
+  file they bring their first lines along, and `Comment::follow` finds these again when the file has changed.
+- A comment records where it was sent, and the next task has only those that were not. A note is never sent
+  until the user says so. A task with comments must be complete: until then its changes are not in the project.
+- Comments become an ordinary task of the queue, or the start of a Supervisor session that answers them and
+  proposes at most one task. That session is bound to a specification without milestones: the host sets the
+  specification, and a task that claims a milestone goes back to Nano.
+- The list of files is what Git tracks or would add. Without a repository there is none: Ferrus has no rules of
+  its own for what to leave out.
 - The user edits files of the workspace through the bridge (`src/nano/workspace/user.rs`), with the path
   rules of Nano: inside of the project, no links, nothing of Git or Ferrus. A save names the digest of what
   was read, and holds the canonical approval lock, since an integration may take the same files back.
-- The changes "as they are now" are a diff from the tree the last run of the task started from to a tree of
-  the workspace, limited to the paths in its patch. They are computed on request and stored nowhere.
+- The changes "as they are now" are a diff from the tree the last run of the task started from, or from the
+  base of the review, to a tree of the workspace. It is limited to the paths in the saved patch, computed on
+  request, and stored nowhere.
 - A conversation is archived with an empty file `archived` beside its journal, and deleted with its session
   directory. Its row in `runs` stays, and a run without a journal is not listed. The runs of tasks cannot
   be deleted this way: they are the record of their task.
@@ -125,8 +132,11 @@ in [Desktop application](../desktop.md).
   the program sets it at startup. Change both together.
 - The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
   highlights in the background. A patch it cannot read is shown as plain text, never hidden.
-- Comments are annotations of that `Diff`, and one is written at a time. A page with a comment or a file that is
-  not saved is kept when another task is opened (`Workspace::kept`), and quitting asks first.
+- `desktop/src/comments.rs` has the cards and the buttons of all comments. In changes they are annotations of
+  that `Diff`. In a file they stand beside the editor, which can mark lines and has no room between them.
+  One comment is written at a time.
+- A page with a comment or a file that is not saved is kept when another one is opened (`desktop/src/held.rs`),
+  and quitting asks first.
 - A long text folds through `desktop/src/fold.rs`, which measures it when it is drawn. A page keeps what is
   open, and a text that is only a little longer than the excerpt is shown whole.
 - A button that cannot be used has its reason in view where it is not obvious. A tooltip alone is not found.

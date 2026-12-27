@@ -4,6 +4,7 @@ use super::{io::Output, provider::shown};
 use crate::nano::{
     conversation::{Records, outcome_text},
     session::{EndReason, LimitKind, SessionEvent},
+    supervisor::listed_comments,
     tools::{ToolCall, ToolError, ToolOutcome},
     wire::{self, ObservedEvents},
 };
@@ -282,12 +283,20 @@ fn proposal(call: &ToolCall) -> Option<Proposal> {
         "enqueue_task" => text("/input/spec_path").zip(text("/input/milestone_id")),
         _ => None,
     };
+    let mut whole = text(field)?;
+    if field == "/report"
+        && let Some(comments) = listed_comments(&arguments)
+    {
+        whole.truncate(whole.trim_end().len());
+        whole.push_str("\n\n## Comments");
+        whole.push_str(&comments);
+    }
     let fix_task = match call.name.as_str() {
         "finish_review" => text("/fix_task").filter(|task| !task.trim().is_empty()),
         _ => None,
     };
     Some(Proposal {
-        text: text(field)?,
+        text: whole,
         origin: origin.map(|(spec_path, milestone_id)| Origin {
             spec_path,
             milestone_id,
@@ -303,6 +312,7 @@ fn decided(outcome: &ToolOutcome) -> DraftOutcome {
             (Some(path), task_id) => DraftOutcome::Reviewed {
                 path: path.to_owned(),
                 task_id: task_id.map(str::to_owned),
+                review_id: value["review_id"].as_str().map(str::to_owned),
             },
             (None, Some(task_id)) => DraftOutcome::Queued {
                 task_id: task_id.to_owned(),

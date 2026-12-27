@@ -32,7 +32,7 @@ spec-review session reads everything the tasks changed as [one
 diff](../design/runtime.md#the-review-of-a-specification) with `read_spec_changes`: a call
 without an offset takes the diff anew and lists the files, each with the offset of its part,
 and `next_offset` goes on in pages of up to 20 KiB. `finish_review` takes a Markdown
-`report` and an optional `fix_task`.
+`report`, optional `comments` on lines, and an optional `fix_task`, to which the host adds the comments.
 Tools are selected by the host profile, independently of model requests or supporting documents.
 There is no task lease, Executor submission, task review, or consultation authority.
 

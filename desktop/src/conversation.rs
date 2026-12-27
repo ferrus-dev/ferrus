@@ -1,7 +1,7 @@
 //! The conversation on screen, built from transcript updates.
 
 use ferrus::bridge::{
-    Activity, ConversationKind, DraftOutcome, Entry, ModelChoice, Origin, TranscriptUpdate,
+    Activity, ConversationKind, DraftOutcome, Entry, ModelChoice, Origin, Subject, TranscriptUpdate,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,8 +56,8 @@ pub struct Conversation {
     pub spec: Option<String>,
     /// The IDs of the milestones to prepare tasks for.
     pub milestones: Vec<String>,
-    /// The task whose comments it is to turn into another task.
-    pub comments_on: Option<String>,
+    /// What the comments are on that it is to answer, or to turn into a task.
+    pub comments_on: Option<Subject>,
     pub run_id: Option<String>,
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,
@@ -95,6 +95,7 @@ impl Conversation {
         *self = Self {
             kind: self.kind,
             spec: self.spec.take(),
+            comments_on: self.comments_on.take(),
             run_id: Some(run_id),
             // A new conversation is opened by the message that starts it.
             pending: std::mem::take(&mut self.pending),
@@ -248,6 +249,7 @@ impl Conversation {
                 Some(DraftOutcome::Reviewed {
                     path,
                     task_id: Some(task_id),
+                    ..
                 }) => {
                     tasks.push(task_id.as_str());
                     spec = Some(path.as_str());
@@ -529,6 +531,7 @@ mod tests {
             outcome: DraftOutcome::Reviewed {
                 path: path.into(),
                 task_id: Some("t-002".into()),
+                review_id: None,
             },
         };
         chat.apply(update(vec![saved], Activity::Working));

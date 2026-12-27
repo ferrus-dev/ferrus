@@ -4,6 +4,7 @@ use crate::{
     conversation::{Change, Draft, Item, Tool},
     models,
     project::{Project, ProjectEvent},
+    review::OpenReview,
     specs::OpenSpec,
     tasks::{OpenTask, is_open},
     theme::{COLUMN_WIDTH, Colors},
@@ -44,6 +45,7 @@ pub struct Chat {
 
 impl EventEmitter<OpenSpec> for Chat {}
 impl EventEmitter<OpenTask> for Chat {}
+impl EventEmitter<OpenReview> for Chat {}
 
 /// What follows the entries of the journal.
 enum Extra {
@@ -441,9 +443,18 @@ impl Chat {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(open.clone())))),
                 )
             }
-            Some(DraftOutcome::Reviewed { path, task_id }) => {
+            Some(DraftOutcome::Reviewed {
+                path,
+                task_id,
+                review_id,
+            }) => {
                 let open = path.clone();
+                let review = review_id.clone().map(|id| {
+                    ui::small_button(("open-review", index), "Comments and changes")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenReview(id.clone()))))
+                });
                 saved_as(path, cx)
+                    .children(review)
                     .children(task_id.clone().map(|id| {
                         ui::small_button(("open-task", index), format!("Open {id}"))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))

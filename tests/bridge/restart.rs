@@ -20,17 +20,17 @@ pub(super) fn work(body: &Value) -> Option<Value> {
     let last = messages.last()?;
     let (name, arguments) = if last["role"] != "tool" {
         let task = messages[1].to_string();
-        let command =
-            if task.contains("# Correct it") || task.contains("# Address the comments on t-001") {
-                "echo whole > made.txt; echo half"
-            } else if task.contains("# Make the checks pass") {
-                assert!(task.contains("grep -q ready state.txt"), "{task}");
-                "echo ready > state.txt; echo half"
-            } else if again {
-                "cat made.txt"
-            } else {
-                BUILD
-            };
+        let command = if task.contains("# Correct it") || task.contains("# Address the comments on")
+        {
+            "echo whole > made.txt; echo half"
+        } else if task.contains("# Make the checks pass") {
+            assert!(task.contains("grep -q ready state.txt"), "{task}");
+            "echo ready > state.txt; echo half"
+        } else if again {
+            "cat made.txt"
+        } else {
+            BUILD
+        };
         // Models leave out what they can.
         ("exec", json!({ "command":command }))
     } else {

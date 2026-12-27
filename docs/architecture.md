@@ -53,6 +53,7 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/specs.rs`, `src/templates.rs` | Spec and milestone parsing; embedded artifact templates |
 | `src/checks/` | The configured check runner |
 | `src/agents/` | Launchers and configuration for external agents |
+| `src/comments.rs` | Comments on lines of a change or a file: keeping, placing, and quoting them |
 | `src/build_output.rs` | Build output that Git does not ignore, kept out of tasks |
 | `src/agent_id.rs` | Stable agent IDs and MCP server names |
 | `src/nano/` | The native runtime: engine, providers, managed and HQ adapters, the standalone host |
@@ -67,8 +68,8 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/legacy_state.rs` | Import of the legacy `STATE.json` |
 
 `desktop/src/` has the window: `app.rs` and `workspace.rs` for its frame, a file for each page,
-`usage.rs` for the statistics on two of them, `changes/` for the comments and the editor on the page with
-the changes, `chats.rs` for the conversations in the sidebar, `project.rs` and `link.rs` for the
+`usage.rs` for the statistics on two of them, `comments.rs` and `edit.rs` for the comments and the editor on
+the pages with changes and files, `chats.rs` for the conversations in the sidebar, `project.rs` and `link.rs` for the
 connection to the bridge, and `theme.rs` for the look.
 
 `tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,

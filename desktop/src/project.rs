@@ -7,7 +7,7 @@ use crate::{
 };
 use ferrus::bridge::{
     Activity, Answer, Command, ConversationKind, Event, Level, Milestone, ModelChoice,
-    ProjectState, Provider, Run,
+    ProjectState, Provider, Run, Subject,
 };
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
@@ -230,6 +230,7 @@ impl Project {
         self.chat.choice = None;
         self.chat.kind = self.kind_of(&run_id);
         self.chat.spec = None;
+        self.chat.comments_on = None;
         self.chat.open(run_id.clone());
         self.order(Command::OpenConversation { run_id }, cx);
         cx.emit(ProjectEvent::Chat(Change::Reset));
@@ -292,11 +293,18 @@ impl Project {
         self.say(format!("Prepare {tasks} for {}.", titles.join(", ")), cx);
     }
 
-    /// Have the Supervisor write a task for the comments of the user on this one.
-    pub fn discuss_comments(&mut self, task_id: String, cx: &mut Context<Self>) {
+    /// Have the Supervisor answer the comments, or write a task for them.
+    pub fn discuss_comments(&mut self, on: Subject, cx: &mut Context<Self>) {
         self.new_conversation(ConversationKind::Tasks, cx);
-        let request = format!("Write a task for my comments on {task_id}.");
-        self.chat.comments_on = Some(task_id);
+        let what = match &on {
+            Subject::Task { id } => id,
+            Subject::Review { .. } => "the review",
+            Subject::Files => "the files",
+        };
+        let request = format!(
+            "Look at my comments on {what}. Answer the questions, and write a task if something is to change."
+        );
+        self.chat.comments_on = Some(on);
         self.say(request, cx);
     }
 
@@ -343,7 +351,7 @@ impl Project {
                     Some(run_id) => run_id,
                     None => {
                         let command = match comments_on {
-                            Some(task_id) => Command::DiscussComments { task_id },
+                            Some(on) => Command::DiscussComments { on },
                             None => Command::StartConversation {
                                 kind,
                                 spec,

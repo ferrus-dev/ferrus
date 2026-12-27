@@ -188,19 +188,30 @@ impl Bridge {
                     Ok(Answer::Usage { usage })
                 });
             }
-            Action::ReadCurrentChanges { task_id } => {
+            Action::ReadReview { id } => specs::review(&id, &self.data_dir)
+                .await
+                .map(|review| Answer::Review { review }),
+            Action::ReadCurrentChanges { of } => {
                 let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(
+                    id,
+                    async move { changes::current(&of, root, &data_dir).await },
+                );
+            }
+            Action::ReadComments { on } => comments::read(&on, &self.data_dir)
+                .await
+                .map(|comments| Answer::Comments { comments }),
+            Action::SaveComments { on, comments } => comments::save(&on, &comments, &self.data_dir)
+                .await
+                .map(|()| Answer::Done),
+            Action::SendComments { on } => self.send_comments(&on).await,
+            Action::DiscussComments { on } => self.discuss_comments(&on).await,
+            Action::ListFiles => {
+                let root = self.root.clone();
                 return self.spawn(id, async move {
-                    changes::current(&task_id, root, &data_dir).await
+                    tokio::task::spawn_blocking(move || changes::files(&root)).await?
                 });
             }
-            Action::SaveComments { task_id, comments } => {
-                comments::save(&task_id, &comments, &self.data_dir)
-                    .await
-                    .map(|()| Answer::Done)
-            }
-            Action::SendComments { task_id } => self.send_comments(&task_id).await,
-            Action::DiscussComments { task_id } => self.discuss_comments(&task_id).await,
             Action::ReadFile { path } => crate::nano::workspace::user::read(&self.root, &path)
                 .map(|(text, digest)| Answer::File { text, digest }),
             Action::SaveFile { path, text, digest } => {
@@ -562,46 +573,6 @@ impl Bridge {
         self.checks
             .start(self.root.clone(), self.data_dir.clone())
             .await
-    }
-
-    /// Have the Executor do what the comments on a task ask.
-    async fn send_comments(&mut self, task_id: &str) -> Result<Answer> {
-        let commented = comments::Commented::open(task_id, &self.data_dir).await?;
-        let spec_path = specs::open_path(commented.task.spec_path.as_deref()).await;
-        self.set_queue(true).await?;
-        let task = crate::project::create_pending_task_artifact(
-            &commented.description(),
-            spec_path.as_deref(),
-            None,
-        )
-        .await?;
-        let comments = commented
-            .mark(&protocol::Sent::Task { id: task.id })
-            .await?;
-        Ok(Answer::Comments { comments })
-    }
-
-    /// Have the Supervisor write that task, for the user to approve.
-    async fn discuss_comments(&mut self, task_id: &str) -> Result<Answer> {
-        let commented = comments::Commented::open(task_id, &self.data_dir).await?;
-        let spec = specs::open_path(commented.task.spec_path.as_deref()).await;
-        let origin = spec.iter().map(|path| format!("Spec path: {path}\n\n"));
-        let context = format!("{}{}", origin.collect::<String>(), commented.description());
-        let answer = self
-            .define(&NativeDefinition {
-                mode: DefinitionMode::Task,
-                prompt: agent_manager::supervisor_comments_prompt(&context),
-                spec,
-                milestones: Vec::new(),
-            })
-            .await?;
-        if let Answer::Conversation { run_id } = &answer {
-            let run_id = run_id.clone();
-            commented
-                .mark(&protocol::Sent::Conversation { run_id })
-                .await?;
-        }
-        Ok(answer)
     }
 
     async fn fix_checks(&mut self, spec_path: Option<&str>) -> Result<Answer> {

@@ -10,6 +10,10 @@ pub(super) fn prepared(session: &str) -> Value {
     json!({"tool_calls":[{"index":0, "id":"comments", "type":"function", "function":{"name":"enqueue_task", "arguments":arguments}}]})
 }
 
+fn t_001() -> Subject {
+    Subject::Task { id: "t-001".into() }
+}
+
 fn comment(id: &str, text: &str) -> Comment {
     let line = Line {
         before: false,
@@ -21,26 +25,27 @@ fn comment(id: &str, text: &str) -> Comment {
         start: line,
         end: line,
         text: text.into(),
+        quote: None,
+        by: Author::User,
+        note: false,
         sent: None,
     }
 }
 
 fn save(bridge: &mut Bridge, comments: &[Comment]) {
     let save = Action::SaveComments {
-        task_id: "t-001".into(),
+        on: t_001(),
         comments: comments.to_vec(),
     };
     assert_eq!(bridge.call(save), Ok(Answer::Done));
 }
 
 fn send(bridge: &mut Bridge) -> Result<Answer, String> {
-    let task_id = "t-001".into();
-    bridge.call(Action::SendComments { task_id })
+    bridge.call(Action::SendComments { on: t_001() })
 }
 
 fn now(bridge: &mut Bridge) -> String {
-    let task_id = "t-001".into();
-    match bridge.call(Action::ReadCurrentChanges { task_id }) {
+    match bridge.call(Action::ReadCurrentChanges { of: t_001() }) {
         Ok(Answer::Changes { patch, cut: false }) => patch,
         other => panic!("{other:?}"),
     }
@@ -88,9 +93,8 @@ fn comments_become_a_task_that_the_executor_does() {
 
     // The Supervisor can write the task instead, and the user approves it.
     save(&mut bridge, &[sent.clone(), comment("two", "Better?")]);
-    let task_id = "t-001".into();
-    let Ok(Answer::Conversation { run_id }) = bridge.call(Action::DiscussComments { task_id })
-    else {
+    let discuss = Action::DiscussComments { on: t_001() };
+    let Ok(Answer::Conversation { run_id }) = bridge.call(discuss) else {
         panic!("no conversation");
     };
     let mut entries = Vec::new();
@@ -160,8 +164,60 @@ fn the_user_edits_a_file_and_sees_it_among_the_changes() {
     // Without a trace of the files before the task there is nothing to compare with.
     fs::remove_dir_all(project.root.join(".git")).unwrap();
     bridge.call(Action::InitGit).unwrap();
-    let task_id = "t-001".into();
-    let refusal = bridge.call(Action::ReadCurrentChanges { task_id });
+    let refusal = bridge.call(Action::ReadCurrentChanges { of: t_001() });
     assert!(refusal.unwrap_err().contains("no longer has the files"));
+    assert!(bridge.close());
+}
+
+#[test]
+fn comments_on_files_follow_their_lines_into_a_task() {
+    let (project, mut bridge) = with_task(provider(serve_model()));
+    fs::create_dir(project.root.join("src")).unwrap();
+    fs::write(project.root.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+    let files = bridge.call(Action::ListFiles);
+    let Ok(Answer::Files { files, cut: false }) = files else {
+        panic!("{files:?}");
+    };
+    assert!(files.iter().any(|path| path == "src/a.rs"), "{files:?}");
+    assert!(!files.iter().any(|path| path.starts_with(".ferrus/data")));
+
+    let line = |number| Line {
+        before: false,
+        number,
+    };
+    let on_file = |id: &str, number, quote: &str| Comment {
+        path: "src/a.rs".into(),
+        start: line(number),
+        end: line(number + 1),
+        quote: Some(quote.into()),
+        ..comment(id, "Say more")
+    };
+    let comments = vec![on_file("a", 2, "two\nthree"), on_file("b", 1, "gone\ntwo")];
+    let on = Subject::Files;
+    let save = Action::SaveComments {
+        on: on.clone(),
+        comments: comments.clone(),
+    };
+    assert_eq!(bridge.call(save), Ok(Answer::Done));
+    let read = Action::ReadComments { on: on.clone() };
+    assert_eq!(bridge.call(read), Ok(Answer::Comments { comments }));
+
+    // Two lines came before them. The other place is gone, and goes by its old number.
+    fs::write(project.root.join("src/a.rs"), "new\nnew\none\ntwo\nthree\n").unwrap();
+    let Ok(Answer::Comments { comments }) = bridge.call(Action::SendComments { on }) else {
+        panic!("not sent");
+    };
+    let places: Vec<_> = comments.iter().map(|item| item.start.number).collect();
+    assert_eq!(places, [4, 1]);
+    assert!(comments.iter().all(|item| item.sent.is_some()));
+    let task = fs::read_to_string(project.root.join(".ferrus/tasks/t-002.md")).unwrap();
+    assert!(
+        task.starts_with("# Address the comments on src/a.rs\n"),
+        "{task}"
+    );
+    assert!(
+        task.contains("### 1. `src/a.rs`, lines 4 to 5\n\n```\ntwo\nthree\n```\n\n> Say more\n"),
+        "{task}"
+    );
     assert!(bridge.close());
 }

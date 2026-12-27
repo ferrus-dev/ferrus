@@ -1,24 +1,31 @@
-//! The comments of the user on what a task changed, and the task that comes out of them.
+//! The comments on a task, on a review, and on the files of the project, and the task that comes out
+//! of them.
 
-use super::project::{TASKLESS, title};
+use super::{
+    Bridge,
+    project::{TASKLESS, title},
+    specs,
+};
 use crate::{
+    agents::DefinitionMode,
+    comments,
+    hq::agent_manager::{self, NativeDefinition},
+    nano::workspace::user,
     project::{self as runtime, TaskRecord},
     state::store,
 };
 use anyhow::{Context, Result, ensure};
-use ferrus::bridge::{Comment, Line, Sent};
-use std::path::{Path, PathBuf};
+use ferrus::bridge::{Answer, Comment, Sent, Subject};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
-const FILE: &str = "COMMENTS.json";
 /// All of them go into one task, which Nano reads whole.
 const COMMENTS: usize = 100;
 const TEXT_BYTES: usize = 64 * 1024;
-/// Lines of the patch that a comment brings with it.
-const QUOTED: usize = 40;
 
-const RULES: &str = "The user looked at what that task changed and wrote the comments below. Do what each of them asks, in the project as it is now.
-
-- The quoted lines are from the changes of that task, with their numbers there. The files may have changed since, so find the place by its text
+const RULES: &str = "- The files may have changed since the comments were written, so find each place by its quoted text
 - Change nothing that no comment asks for, except what these changes need to build and to pass the checks
 - If a comment is a question, or you decide against what it asks, answer it in the submission
 
@@ -30,350 +37,244 @@ const RULES: &str = "The user looked at what that task changed and wrote the com
 ## Comments
 ";
 
-/// A task, and what the user wrote about its changes.
-pub(super) struct Commented {
-    pub task: TaskRecord,
-    pub comments: Vec<Comment>,
-    file: PathBuf,
-    patch: String,
-    title: String,
+const DISCUSS: &str = "The comments decide what is wanted. Read the code that they are about first.
+- When a comment asks a question, or for an explanation or an opinion, answer it in the chat. Name the files and lines you rely on. No task comes out of it
+- When the comments ask for changes, define exactly one task that makes all of them. Keep what the user means, name the files, and ask first if a comment is unclear
+- When nothing is to be changed, define no task: answer, and wait for the user
+The task below is what the Executor would get without you.";
+
+/// What the comments are on, with everything a task about them needs.
+struct Commented {
+    comments: Vec<Comment>,
+    directory: PathBuf,
+    /// `None` when they are on files, whose lines the comments have themselves.
+    patch: Option<String>,
+    /// The specification they belong to.
+    spec_path: Option<String>,
+    /// The title and the first paragraph of the task.
+    beginning: String,
 }
 
-pub(super) async fn read(run_dir: &Path) -> Vec<Comment> {
-    let text = tokio::fs::read(run_dir.join(FILE)).await.ok();
-    let comments = text.and_then(|text| serde_json::from_slice(&text).ok());
-    comments.unwrap_or_default()
+/// Where the comments are kept. The subject comes from the frontend.
+async fn directory(on: &Subject, data_dir: &Path) -> Result<PathBuf> {
+    Ok(match on {
+        Subject::Task { id } => runtime::artifact_run_dir(&task(id).await?, data_dir),
+        Subject::Review { id } => {
+            let review = specs::find_review(id).await?;
+            let directory = runtime::review_dir(data_dir, &review.id);
+            // A review from before comments has nothing to put them on.
+            ensure!(
+                directory.is_dir(),
+                "The changes of this review were not kept"
+            );
+            directory
+        }
+        Subject::Files => data_dir.join("files"),
+    })
 }
 
-/// Keep these in place of the ones that are there. `task_id` comes from the frontend.
-pub(super) async fn save(task_id: &str, comments: &[Comment], data_dir: &Path) -> Result<()> {
-    ensure!(
-        comments.len() <= COMMENTS,
-        "One task takes up to {COMMENTS} comments"
-    );
-    let bytes: usize = comments.iter().map(|comment| comment.text.len()).sum();
-    ensure!(
-        bytes <= TEXT_BYTES,
-        "The comments are longer than {} KB together",
-        TEXT_BYTES / 1024
-    );
-    let task = task(task_id).await?;
-    write(&file(&task, data_dir), comments).await
-}
-
-async fn task(task_id: &str) -> Result<TaskRecord> {
+async fn task(id: &str) -> Result<TaskRecord> {
     runtime::list_tasks()
         .await?
         .into_iter()
-        .find(|task| task.id == task_id && task.id != TASKLESS)
-        .with_context(|| format!("Task {task_id} does not exist"))
+        .find(|task| task.id == id && task.id != TASKLESS)
+        .with_context(|| format!("Task {id} does not exist"))
 }
 
-fn file(task: &TaskRecord, data_dir: &Path) -> PathBuf {
-    runtime::artifact_run_dir(task, data_dir).join(FILE)
+pub(super) async fn read(on: &Subject, data_dir: &Path) -> Result<Vec<Comment>> {
+    Ok(comments::read(&directory(on, data_dir).await?).await)
 }
 
-async fn write(file: &Path, comments: &[Comment]) -> Result<()> {
-    let result = async {
-        let text = serde_json::to_vec_pretty(comments)?;
-        // A crash must not leave half of what the user wrote.
-        let new = file.with_extension("json.new");
-        tokio::fs::write(&new, text).await?;
-        tokio::fs::rename(&new, file).await?;
-        anyhow::Ok(())
-    };
-    result.await.context("Cannot save the comments")
+/// Keep these in place of the ones that are there.
+pub(super) async fn save(on: &Subject, comments: &[Comment], data_dir: &Path) -> Result<()> {
+    ensure!(
+        comments.len() <= COMMENTS,
+        "One place keeps up to {COMMENTS} comments. Delete those that are done."
+    );
+    let sizes = comments
+        .iter()
+        .map(|comment| comment.text.len() + comment.quote.as_ref().map_or(0, String::len));
+    ensure!(
+        sizes.sum::<usize>() <= TEXT_BYTES,
+        "The comments are longer than {} KB together",
+        TEXT_BYTES / 1024
+    );
+    comments::write(&directory(on, data_dir).await?, comments).await
 }
 
 impl Commented {
-    /// The task with its comments, when there is something to send.
-    pub(super) async fn open(task_id: &str, data_dir: &Path) -> Result<Self> {
-        let task = task(task_id).await?;
+    /// The comments with their subject, when there is something to send.
+    async fn open(on: &Subject, root: &Path, data_dir: &Path) -> Result<Self> {
+        let directory = directory(on, data_dir).await?;
+        let mut comments = comments::read(&directory).await;
         ensure!(
-            task.status == runtime::TaskStatus::Complete.as_str(),
-            "Task {task_id} is {}. Its comments can be sent once its changes are in your files.",
-            task.status.replace('_', " ")
-        );
-        let run_dir = runtime::artifact_run_dir(&task, data_dir);
-        let comments = read(&run_dir).await;
-        ensure!(
-            comments.iter().any(|comment| comment.sent.is_none()),
+            comments.iter().any(Comment::is_open),
             "There are no comments to send"
         );
-        let run_dir = run_dir.display().to_string();
-        let text = store::read_task_at(&task.path).await.unwrap_or_default();
+        let run_dir = directory.display().to_string();
+        let patch = async {
+            store::read_patch_for_run_dir(&run_dir)
+                .await
+                .unwrap_or_default()
+        };
+        let (patch, spec_path, beginning) = match on {
+            Subject::Task { id } => {
+                let task = task(id).await?;
+                ensure!(
+                    task.status == runtime::TaskStatus::Complete.as_str(),
+                    "Task {id} is {}. Its comments can be sent once its changes are in your files.",
+                    task.status.replace('_', " ")
+                );
+                let text = store::read_task_at(&task.path).await.unwrap_or_default();
+                let title = title(&text).unwrap_or_else(|| id.clone());
+                (Some(patch.await), task.spec_path, about_task(id, &title))
+            }
+            Subject::Review { id } => {
+                let path = specs::find_review(id).await?.spec_path;
+                let beginning = about_review(&path);
+                (Some(patch.await), Some(path), beginning)
+            }
+            Subject::Files => {
+                for comment in comments.iter_mut().filter(|item| item.is_open()) {
+                    // The place may have moved since the comment was written.
+                    if let Ok((text, _)) = user::read(root, &comment.path) {
+                        comment.follow(&text);
+                    }
+                }
+                (None, None, about_files(&comments))
+            }
+        };
+        let spec_path = specs::open_path(spec_path.as_deref()).await;
         Ok(Self {
             comments,
-            file: file(&task, data_dir),
-            patch: store::read_patch_for_run_dir(&run_dir)
-                .await
-                .unwrap_or_default(),
-            title: title(&text).unwrap_or_else(|| task.id.clone()),
-            task,
+            directory,
+            patch,
+            spec_path,
+            beginning,
         })
     }
 
     /// The text of the task that does what the comments ask.
-    pub(super) fn description(&self) -> String {
-        let id = &self.task.id;
-        let mut text = format!(
-            "# Address the comments on {id}\n\nTask {id} was \"{}\". {RULES}",
-            self.title
-        );
-        let unsent = self.comments.iter().filter(|item| item.sent.is_none());
-        for (index, comment) in unsent.enumerate() {
-            let Comment {
-                path, start, end, ..
-            } = comment;
-            let place = if start == end {
-                format!("line {}", numbered(start))
-            } else {
-                format!("lines {} to {}", numbered(start), numbered(end))
-            };
-            text.push_str(&format!("\n### {}. `{path}`, {place}\n\n", index + 1));
-            if let Some(quote) = quote(&self.patch, path, *start, *end) {
-                // Longer than any fence in the quoted lines.
-                let ticks = quote.split(|c| c != '`').map(str::len).max();
-                let fence = "`".repeat(ticks.unwrap_or_default().max(2) + 1);
-                text.push_str(&format!("{fence}diff\n{quote}{fence}\n\n"));
-            }
-            for line in comment.text.trim().lines() {
-                text.push_str(format!("> {line}").trim_end());
-                text.push('\n');
-            }
-        }
-        text
+    fn description(&self) -> String {
+        let unsent = self.comments.iter().filter(|item| item.is_open());
+        let listed = comments::listed(unsent, self.patch.as_deref());
+        format!("{}\n\n{RULES}{listed}", self.beginning)
     }
 
     /// The comments went there. They stay, so the user sees what became of each.
-    pub(super) async fn mark(mut self, sent: &Sent) -> Result<Vec<Comment>> {
-        for comment in &mut self.comments {
-            comment.sent.get_or_insert_with(|| sent.clone());
+    async fn mark(mut self, sent: &Sent) -> Result<Vec<Comment>> {
+        for comment in self.comments.iter_mut().filter(|item| item.is_open()) {
+            comment.sent = Some(sent.clone());
         }
-        write(&self.file, &self.comments).await?;
+        comments::write(&self.directory, &self.comments).await?;
         Ok(self.comments)
     }
 }
 
-fn numbered(line: &Line) -> String {
-    if line.before {
-        format!("{} before the change", line.number)
-    } else {
-        line.number.to_string()
-    }
+fn about_task(id: &str, title: &str) -> String {
+    format!(
+        "# Address the comments on {id}\n\nTask {id} was \"{title}\". The user looked at what it changed and wrote the comments below. Do what each of them asks, in the project as it is now. The quoted lines are from the changes of that task, with their numbers there."
+    )
 }
 
-/// The lines of the patch from `start` to `end`, each with its mark.
-fn quote(patch: &str, path: &str, start: Line, end: Line) -> Option<String> {
-    let mut is_here = false;
-    let (mut before, mut after) = (0, 0);
-    // Lines of the hunk that are still to come, on both sides.
-    let (mut old_left, mut new_left) = (0, 0);
-    let (mut quoted, mut count) = (None::<String>, 0);
-    for line in patch.lines() {
-        if old_left == 0 && new_left == 0 {
-            if quoted.is_some() && line.starts_with("diff --git ") {
-                break;
-            }
-            if let Some(name) = line.strip_prefix("--- ") {
-                is_here = is_name(name, path);
-            } else if let Some(name) = line.strip_prefix("+++ ") {
-                // A renamed file goes by its new name, a deleted one by its old name.
-                is_here = is_name(name, path) || is_here && name == "/dev/null";
-            } else if let Some(((old, old_count), (new, new_count))) = hunk(line) {
-                (before, old_left) = (old, old_count);
-                (after, new_left) = (new, new_count);
-            }
-            continue;
-        }
-
-        let (is_old, is_new) = match line.as_bytes().first() {
-            Some(b'-') => (true, false),
-            Some(b'+') => (false, true),
-            Some(b'\\') => continue,
-            _ => (true, true),
-        };
-        let is = |wanted: Line| {
-            if wanted.before {
-                is_old && wanted.number == before
-            } else {
-                is_new && wanted.number == after
-            }
-        };
-        if is_here {
-            if quoted.is_none() && is(start) {
-                quoted = Some(String::new());
-            }
-            if let Some(text) = &mut quoted {
-                count += 1;
-                if count <= QUOTED {
-                    text.push_str(line);
-                    text.push('\n');
-                }
-                if is(end) {
-                    if count > QUOTED {
-                        text.push_str(&format!("... {} more lines\n", count - QUOTED));
-                    }
-                    return quoted;
-                }
-            }
-        }
-        if is_old {
-            before += 1;
-            old_left -= 1;
-        }
-        if is_new {
-            after += 1;
-            new_left -= 1;
-        }
-    }
-    quoted
+fn about_review(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    format!(
+        "# Address the comments on the review of {name}\n\nThe comments below are on everything that the tasks of {path} had changed when it was reviewed. Do what each of them asks, in the project as it is now. The quoted lines are from those changes, with their numbers at the time."
+    )
 }
 
-/// Whether a header of the patch names this file.
-fn is_name(header: &str, path: &str) -> bool {
-    // A name with spaces has a tab after it.
-    let name = header.trim_end_matches('\t');
-    let name = match name
-        .strip_prefix('"')
-        .and_then(|name| name.strip_suffix('"'))
-    {
-        Some(quoted) => unescaped(quoted),
-        None => name.to_owned(),
+fn about_files(comments: &[Comment]) -> String {
+    let unsent = comments.iter().filter(|item| item.is_open());
+    let paths: BTreeSet<_> = unsent.map(|comment| &*comment.path).collect();
+    let place = match paths.first() {
+        Some(path) if paths.len() == 1 => (*path).to_owned(),
+        _ => format!("{} files", paths.len()),
     };
-    let bare = name.strip_prefix("a/").or(name.strip_prefix("b/"));
-    // Git can be set to write no prefixes.
-    bare == Some(path) || name == path
+    format!(
+        "# Address the comments on {place}\n\nThe user read these files and wrote the comments below. Do what each of them asks."
+    )
 }
 
-/// Git writes the bytes of names outside ASCII as octal numbers.
-fn unescaped(name: &str) -> String {
-    let mut bytes = Vec::new();
-    let mut rest = name.as_bytes();
-    while let [first, tail @ ..] = rest {
-        rest = tail;
-        if *first != b'\\' {
-            bytes.push(*first);
-            continue;
-        }
-        let digits = rest
-            .get(..3)
-            .and_then(|digits| std::str::from_utf8(digits).ok());
-        if let Some(byte) = digits.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
-            bytes.push(byte);
-            rest = &rest[3..];
-        } else if let [escaped, tail @ ..] = rest {
-            bytes.push(match escaped {
-                b't' => b'\t',
-                b'n' => b'\n',
-                other => *other,
-            });
-            rest = tail;
-        }
+impl Bridge {
+    /// Have the Executor do what the comments ask.
+    pub(super) async fn send_comments(&mut self, on: &Subject) -> Result<Answer> {
+        let commented = Commented::open(on, &self.root, &self.data_dir).await?;
+        self.set_queue(true).await?;
+        let task = runtime::create_pending_task_artifact(
+            &commented.description(),
+            commented.spec_path.as_deref(),
+            None,
+        )
+        .await?;
+        let comments = commented.mark(&Sent::Task { id: task.id }).await?;
+        Ok(Answer::Comments { comments })
     }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
 
-/// The first line and the number of lines on both sides of `@@ -1,2 +1,3 @@`.
-fn hunk(line: &str) -> Option<((usize, usize), (usize, usize))> {
-    let (ranges, _) = line.strip_prefix("@@ -")?.split_once(" @@")?;
-    let (old, new) = ranges.split_once(" +")?;
-    let range = |text: &str| {
-        let (start, count) = text.split_once(',').unwrap_or((text, "1"));
-        Some((start.parse().ok()?, count.parse().ok()?))
-    };
-    Some((range(old)?, range(new)?))
+    /// Have the Supervisor answer them, or write that task for the user to approve.
+    pub(super) async fn discuss_comments(&mut self, on: &Subject) -> Result<Answer> {
+        let commented = Commented::open(on, &self.root, &self.data_dir).await?;
+        let spec = commented.spec_path.clone();
+        let origin = spec.iter().map(|path| format!("Spec path: {path}\n\n"));
+        let prompt = format!(
+            "{}\n{DISCUSS}\n\n{}{}",
+            agent_manager::supervisor_task_prompt(),
+            origin.collect::<String>(),
+            commented.description()
+        );
+        let answer = self
+            .define(&NativeDefinition {
+                mode: DefinitionMode::Task,
+                prompt,
+                spec,
+                milestones: Vec::new(),
+            })
+            .await?;
+        if let Answer::Conversation { run_id } = &answer {
+            let run_id = run_id.clone();
+            commented.mark(&Sent::Conversation { run_id }).await?;
+        }
+        Ok(answer)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrus::bridge::Line;
 
-    const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,4 +3,5 @@ fn main() {\n three\n-four\n-five\n+FOUR\n+--- ```\n+FIVE\n six\ndiff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n\\ No newline at end of file\n";
+    const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -4,1 +4,2 @@\n four\n+--- ```\n";
 
-    fn old(number: usize) -> Line {
-        Line {
-            before: true,
-            number,
-        }
-    }
-
-    fn new(number: usize) -> Line {
-        Line {
+    fn comment(id: &str, path: &str, text: &str, sent: Option<Sent>) -> Comment {
+        let line = Line {
             before: false,
-            number,
+            number: 5,
+        };
+        Comment {
+            id: id.into(),
+            path: path.into(),
+            start: line,
+            end: line,
+            text: text.into(),
+            quote: None,
+            by: Default::default(),
+            note: false,
+            sent,
         }
-    }
-
-    #[test]
-    fn a_comment_brings_the_lines_it_is_about() {
-        let quote = |path, start, end| quote(PATCH, path, start, end);
-        assert_eq!(quote("src/a.rs", new(3), new(3)).unwrap(), " three\n");
-        assert_eq!(
-            quote("src/a.rs", old(5), new(5)).unwrap(),
-            "-five\n+FOUR\n+--- ```\n"
-        );
-        assert_eq!(quote("src/a.rs", new(7), new(7)).unwrap(), " six\n");
-        assert_eq!(quote("old", old(1), old(1)).unwrap(), "-gone\n");
-        assert_eq!(quote("src/a.rs", new(99), new(99)), None);
-        assert_eq!(quote("other", new(3), new(3)), None);
-    }
-
-    #[test]
-    fn names_are_found_as_git_writes_them() {
-        assert!(is_name("b/src/a.rs", "src/a.rs") && is_name("src/a.rs", "src/a.rs"));
-        assert!(is_name("b/two words\t", "two words"));
-        assert!(is_name("\"b/\\303\\251 \\\"x\\\".md\"", "\u{e9} \"x\".md"));
-        assert!(!is_name("/dev/null", "src/a.rs") && !is_name("b/src/a.rs", "a.rs"));
-
-        let patch = "--- a/old name\t\n+++ b/new name\t\n@@ -1 +1 @@\n-1\n+2\n";
-        assert_eq!(
-            quote(patch, "new name", old(1), new(1)).unwrap(),
-            "-1\n+2\n"
-        );
-    }
-
-    #[test]
-    fn a_long_quote_says_how_much_is_missing() {
-        let lines: String = (1..=100).map(|line| format!("+{line}\n")).collect();
-        let patch = format!("--- /dev/null\n+++ b/new\n@@ -0,0 +1,100 @@\n{lines}");
-        let quote = quote(&patch, "new", new(11), new(100)).unwrap();
-        assert!(quote.starts_with("+11\n") && quote.ends_with("+50\n... 50 more lines\n"));
     }
 
     #[test]
     fn a_task_has_only_what_was_not_sent_yet() {
-        let comment = |id: &str, text: &str, sent| Comment {
-            id: id.into(),
-            path: "src/a.rs".into(),
-            start: new(5),
-            end: new(5),
-            text: text.into(),
-            sent,
-        };
         let sent = Sent::Task { id: "t-009".into() };
         let commented = Commented {
-            task: TaskRecord {
-                id: "t-002".into(),
-                path: ".ferrus/tasks/t-002.md".into(),
-                spec_path: None,
-                milestone_id: None,
-                status: "complete".into(),
-                paused_status: None,
-                claimed_by: None,
-                lease_until: None,
-                last_heartbeat: None,
-                check_retries: 0,
-                review_cycles: 0,
-                failure_reason: None,
-            },
             comments: vec![
-                comment("a", "Done already", Some(sent)),
-                comment("b", "Why this?\n\n# Not a heading", None),
+                comment("a", "src/a.rs", "Done already", Some(sent)),
+                comment("b", "src/a.rs", "Why this?\n\n# Not a heading", None),
             ],
-            file: PathBuf::new(),
-            patch: PATCH.into(),
-            title: "Keep the todos".into(),
+            directory: PathBuf::new(),
+            patch: Some(PATCH.into()),
+            spec_path: None,
+            beginning: about_task("t-002", "Keep the todos"),
         };
         let text = commented.description();
         assert!(text.starts_with(
@@ -386,5 +287,23 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_task_for_files_names_them() {
+        let one = comment("a", "src/a.rs", "Why?", None);
+        let other = comment("b", "src/b.rs", "Why?", None);
+        let sent = comment(
+            "c",
+            "src/c.rs",
+            "Why?",
+            Some(Sent::Task { id: "t-1".into() }),
+        );
+        let title = |comments: &[Comment]| title(&about_files(comments)).unwrap();
+        assert_eq!(
+            title(&[one.clone(), sent]),
+            "Address the comments on src/a.rs"
+        );
+        assert_eq!(title(&[one, other]), "Address the comments on 2 files");
     }
 }

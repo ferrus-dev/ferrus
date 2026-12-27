@@ -7,6 +7,8 @@ mod agents;
 mod build_output;
 mod checks;
 mod cli;
+#[cfg(feature = "nano-openai")]
+mod comments;
 mod config;
 mod git;
 mod hq;

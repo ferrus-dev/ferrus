@@ -6,6 +6,15 @@ const SPEC: &str = "docs/specs/done.md";
 const REPORT: &str = "# One thing to correct\n\nmade.txt:1 has half of the text.";
 const FIX: &str = "# Correct it\n\nWrite all of made.txt.";
 
+/// As models write them: a wrong number, a remark for the user, and a file that did not change.
+fn remarks() -> Value {
+    json!([
+        {"path":"made.txt", "line":7, "code":"half", "text":"Half of the text is missing"},
+        {"path":"made.txt", "line":1, "code":"half", "text":"Say why", "note":true},
+        {"path":"docs/other.md", "line":2, "code":"half", "text":"Still says half"},
+    ])
+}
+
 /// Plays the reviewer: it reads the changes, and finds one thing wrong until that is corrected.
 pub(super) fn review(body: &Value) -> Option<Value> {
     let tools = body["tools"].as_array()?;
@@ -33,7 +42,8 @@ pub(super) fn review(body: &Value) -> Option<Value> {
             // It is asked for early, and must not call the rest missing.
             let (_, open) = start.split_once("WORK IN PROGRESS. The diff").unwrap();
             assert!(open.contains("- Milestone m2.0: Part") && !open.contains("m1.0"));
-            ("finish_review", json!({"report":REPORT, "fix_task":FIX}))
+            let review = json!({"report":REPORT, "comments":remarks(), "fix_task":FIX});
+            ("finish_review", review)
         } else {
             // Still against the project before the first task, not before the correction.
             assert!(
@@ -43,6 +53,8 @@ pub(super) fn review(body: &Value) -> Option<Value> {
             assert!(start.contains("Task t-002 (complete) was to correct"));
             assert!(!start.contains("WORK IN PROGRESS. The diff"));
             assert!(start.contains("made.txt:1 has half of the text."));
+            assert!(start.contains("- made.txt, line 1: Half of the text is missing"));
+            assert!(start.contains("line 1 (a note, not to be corrected): Say why"));
             (
                 "finish_review",
                 json!({"report":"# Delivered", "fix_task":""}),
@@ -60,6 +72,41 @@ fn spec(bridge: &mut Bridge) -> SpecDetails {
         Ok(Answer::Spec { spec }) => spec,
         other => panic!("{other:?}"),
     }
+}
+
+fn read(bridge: &mut Bridge, id: &str) -> ReviewDetails {
+    match bridge.call(Action::ReadReview { id: id.into() }) {
+        Ok(Answer::Review { review }) => review,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The comments are at their lines, and say which of them the task corrects.
+fn commented(bridge: &mut Bridge, id: &str) {
+    let details = read(bridge, id);
+    assert_eq!((&*details.spec_path, &*details.spec_title), (SPEC, "Done"));
+    let patch = details.patch.unwrap();
+    assert!(patch.contains("\n+half\n") && !patch.contains("notes.md"));
+    let report = &details.review.report;
+    assert!(report.starts_with(REPORT), "{report}");
+    let outside = "\n\n## Outside of the changes\n\n**`docs/other.md:2`**\n\nStill says half";
+    assert!(report.ends_with(outside), "{report}");
+    let task = Sent::Task { id: "t-002".into() };
+    let comments = details.comments.iter().map(|comment| {
+        assert_eq!(
+            (&*comment.path, comment.by),
+            ("made.txt", Author::Supervisor)
+        );
+        assert_eq!((comment.start, comment.end), (comment.end, comment.start));
+        (comment.start.number, &*comment.text, comment.sent.as_ref())
+    });
+    assert_eq!(
+        comments.collect::<Vec<_>>(),
+        [
+            (1, "Half of the text is missing", Some(&task)),
+            (1, "Say why", None)
+        ]
+    );
 }
 
 fn git(project: &Project, arguments: &[&str]) -> String {
@@ -196,7 +243,8 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     completes(&mut bridge, "t-001");
     // One milestone is open, which only stops the archive.
     let ready = spec(&mut bridge);
-    assert_eq!((ready.review_blocker, ready.review), (None, None));
+    assert_eq!(ready.review_blocker, None);
+    assert_eq!(ready.reviews, []);
     assert!(ready.archive_blocker.unwrap().contains("Part (m2.0)"));
     // What the user does meanwhile is not a part of the specification.
     fs::write(project.root.join("notes.md"), "mine, longer\n").unwrap();
@@ -205,10 +253,21 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     let Entry::Draft { text, fix_task, .. } = draft else {
         panic!("no draft");
     };
-    assert_eq!((&*text, fix_task.as_deref()), (REPORT, Some(FIX)));
-    let task_id = Some("t-002".to_owned());
-    let path = SPEC.to_owned();
-    assert_eq!(outcome, DraftOutcome::Reviewed { path, task_id });
+    assert!(text.starts_with(REPORT) && text.contains("\n\n## Comments\n\n**`made.txt:7`**\n"));
+    assert_eq!(fix_task.as_deref(), Some(FIX));
+    let DraftOutcome::Reviewed {
+        path,
+        task_id,
+        review_id: Some(first),
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!((&*path, task_id.as_deref()), (SPEC, Some("t-002")));
+    commented(&mut bridge, &first);
+    let task = fs::read_to_string(project.root.join(".ferrus/tasks/t-002.md")).unwrap();
+    let end = "\n### 1. `made.txt`, line 1\n\n```diff\n+half\n```\n\n> Half of the text is missing\n\n### In files that the specification did not change\n\n**`docs/other.md:2`**\n\nStill says half\n";
+    assert!(task.contains(FIX) && task.ends_with(end), "{task}");
 
     // The queue is on, so the correction runs by itself.
     completes(&mut bridge, "t-002");
@@ -220,16 +279,30 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     fs::write(project.root.join(SPEC), text).unwrap();
     let corrected = spec(&mut bridge);
     assert_eq!(corrected.review_blocker, None);
-    let review = corrected.review.unwrap();
-    assert_eq!(review.report, REPORT);
-    assert_eq!(review.task_id.as_deref(), Some("t-002"));
+    let review = corrected.review().unwrap();
+    assert_eq!(
+        (&review.id, review.task_id.as_deref()),
+        (&first, Some("t-002"))
+    );
+    assert_eq!((review.comments, review.has_changes), (2, true));
+    // The review stays as it was, and shows what became of its lines.
+    let of = Subject::Review { id: first.clone() };
+    let now = bridge.call(Action::ReadCurrentChanges { of });
+    assert!(
+        matches!(&now, Ok(Answer::Changes { patch, .. }) if patch.contains("\n+whole\n")),
+        "{now:?}"
+    );
+    commented(&mut bridge, &first);
 
     let (draft, outcome) = approve(&mut bridge, ConversationKind::Review);
     assert!(matches!(draft, Entry::Draft { fix_task: None, .. }));
-    let path = SPEC.to_owned();
-    let task_id = None;
-    assert_eq!(outcome, DraftOutcome::Reviewed { path, task_id });
-    assert_eq!(spec(&mut bridge).review.unwrap().report, "# Delivered");
+    assert!(matches!(
+        outcome,
+        DraftOutcome::Reviewed { task_id: None, .. }
+    ));
+    let reviews = spec(&mut bridge).reviews;
+    assert_eq!((reviews.len(), &*reviews[0].report), (2, "# Delivered"));
+    assert_eq!((reviews[0].comments, &reviews[1].id), (0, &first));
     assert_eq!(bridge.state.tasks.len(), 2);
 
     let list = ["for-each-ref", "--format=%(refname)", "refs/ferrus/specs"];
@@ -247,13 +320,51 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     spent(&mut bridge);
     let archived = spec(&mut bridge);
     assert!(archived.archived_at.is_some() && archived.review_blocker.is_none());
-    assert_eq!(archived.review.unwrap().report, "# Delivered");
+    assert_eq!(archived.review().unwrap().report, "# Delivered");
     assert!(bridge.call(converse(ConversationKind::Review)).is_err());
 
     // Work that is added later was never reviewed, and has no review to show.
     let more = "# Done\n\n## Milestones\n\n- [x] #1.0 Greet\n  - ID: m1.0\n- [ ] #3.0 More\n  - ID: m3.0\n";
     fs::write(project.root.join(SPEC), more).unwrap();
-    assert_eq!(spec(&mut bridge).review, None);
+    let later = spec(&mut bridge);
+    assert!(later.review().is_none() && later.reviews.iter().all(|review| review.earlier));
+
+    // The old ones can still be read without their conversations, and what they left sent on.
+    let run_id = first.clone();
+    let delete = Action::DeleteConversation { run_id };
+    assert_eq!(bridge.call(delete), Ok(Answer::Done));
+    commented(&mut bridge, &first);
+    // A note is sent only when the user asks for that.
+    let on = Subject::Review { id: first };
+    let send = Action::SendComments { on: on.clone() };
+    let refusal = bridge.call(send).unwrap_err();
+    assert!(refusal.contains("no comments"), "{refusal}");
+    let read = bridge.call(Action::ReadComments { on: on.clone() });
+    let Ok(Answer::Comments { mut comments }) = read else {
+        panic!("{read:?}");
+    };
+    comments[1].note = false;
+    let save = Action::SaveComments {
+        on: on.clone(),
+        comments,
+    };
+    assert_eq!(bridge.call(save), Ok(Answer::Done));
+    let sent = bridge.call(Action::SendComments { on });
+    let Ok(Answer::Comments { comments }) = sent else {
+        panic!("{sent:?}");
+    };
+    let third = Sent::Task { id: "t-003".into() };
+    assert_eq!(comments[1].sent.as_ref(), Some(&third));
+    let task = fs::read_to_string(project.root.join(".ferrus/tasks/t-003.md")).unwrap();
+    assert!(task.starts_with("# Address the comments on the review of done.md\n"));
+    assert!(
+        task.contains("> Say why") && !task.contains("is missing"),
+        "{task}"
+    );
+    completes(&mut bridge, "t-003");
+    let on = Subject::Review { id: "../x".into() };
+    let refusal = bridge.call(Action::ReadComments { on }).unwrap_err();
+    assert!(refusal.contains("does not exist"), "{refusal}");
     assert!(bridge.close());
 }
 

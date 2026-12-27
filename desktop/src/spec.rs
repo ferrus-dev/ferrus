@@ -5,6 +5,7 @@ use crate::{
     fold::{self, Foldable, Folds},
     milestones::{self, OpenChecks, StartMilestones},
     project::{Project, ask},
+    review::{self, OpenReview},
     specs::{Seen, archived_badge, progress},
     tasks::{OpenTask, is_open},
     theme::{COLUMN_WIDTH, Colors},
@@ -16,17 +17,18 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
-use gpui_component::{
-    Disableable, Icon, Sizable, button::Button, scroll::ScrollableElement, text::TextView,
-};
+use gpui_component::{Disableable, Icon, button::Button, scroll::ScrollableElement};
 use gpui_kit_assets::IconName;
+
+/// Reviews listed at first.
+const REVIEWS: usize = 3;
 
 pub struct SpecView {
     project: Entity<Project>,
     path: String,
     details: Option<Result<SpecDetails, String>>,
-    /// The report of the last review is shown whole.
-    review_open: bool,
+    /// All reviews are listed, not only the last ones.
+    reviews_open: bool,
     folds: Folds,
     usage: Entity<UsageView>,
     seen: Seen,
@@ -58,6 +60,7 @@ pub struct ReviewSpec {
 }
 
 impl EventEmitter<ReviewSpec> for SpecView {}
+impl EventEmitter<OpenReview> for SpecView {}
 
 impl SpecView {
     pub fn new(
@@ -79,7 +82,7 @@ impl SpecView {
             project,
             path,
             details: None,
-            review_open: false,
+            reviews_open: false,
             folds: Folds::default(),
             usage,
             seen: Seen::default(),
@@ -148,7 +151,7 @@ impl SpecView {
 
     fn review_button(&self, spec: &SpecDetails, cx: &mut Context<Self>) -> Button {
         let title = spec.title.clone();
-        let label = if spec.review.is_some() {
+        let label = if spec.review().is_some() {
             "Review again"
         } else {
             "Review"
@@ -170,65 +173,83 @@ impl SpecView {
         }
     }
 
-    /// The last review: its report, and the task that corrects what it found.
-    fn review(&self, review: &SpecReview, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.colors();
-        let open = self.review_open;
-        let title = review
-            .report
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("# "))
-            .unwrap_or("Report")
-            .to_owned();
-        let state = self.project.read(cx).state.as_ref();
-        let task = review.task_id.as_ref().map(|id| {
-            let task = state.and_then(|state| state.tasks.iter().find(|task| task.id == *id));
-            let color = task.map_or(colors.dim, |task| ui::status_color(&task.status, cx));
-            let id = id.clone();
-            ui::badge(id.clone(), color, cx)
-                .id("fix-task")
-                .cursor_pointer()
-                .hover(|badge| badge.bg(colors.hover))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
+    /// The reviews, the last one first. Each opens with its report and its comments.
+    fn reviews(&self, reviews: &[SpecReview], cx: &mut Context<Self>) -> Option<AnyElement> {
+        if reviews.is_empty() {
+            return None;
+        }
+
+        let shown = if self.reviews_open {
+            reviews.len()
+        } else {
+            reviews.len().min(REVIEWS)
+        };
+        let rows: Vec<_> = reviews[..shown]
+            .iter()
+            .enumerate()
+            .map(|(index, item)| self.review(index, item, cx))
+            .collect();
+        let more = (reviews.len() > REVIEWS).then(|| {
+            let label = if self.reviews_open {
+                "Show less".to_owned()
+            } else {
+                format!("{} earlier", reviews.len() - shown)
+            };
+            let toggle =
+                ui::small_button("more-reviews", label).on_click(cx.listener(|this, _, _, cx| {
+                    this.reviews_open = !this.reviews_open;
+                    cx.notify();
+                }));
+            div().flex().child(toggle)
         });
-        let head = div()
+        Some(
+            ui::card(cx)
+                .child(ui::caption("Reviews", cx))
+                .child(div().flex().flex_col().children(rows))
+                .children(more)
+                .into_any_element(),
+        )
+    }
+
+    fn review(&self, index: usize, review: &SpecReview, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        let id = review.id.clone();
+        let comments = match review.comments {
+            0 => None,
+            1 => Some("1 comment".to_owned()),
+            count => Some(format!("{count} comments")),
+        };
+        let task = review::task_badge(review, &self.project, cx).map(|(id, badge)| {
+            badge.on_click(cx.listener(move |_, _, _, cx| {
+                // The row under it leads somewhere else.
+                cx.stop_propagation();
+                cx.emit(OpenTask(id.clone()));
+            }))
+        });
+        div()
+            .id(("review", index))
             .flex()
             .items_center()
-            .gap_2()
+            .gap_3()
+            .px(px(8.))
+            .py(px(6.))
+            .mx(px(-8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(|row| row.bg(colors.hover))
             .text_size(px(13.))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenReview(id.clone()))))
             .child(
                 div()
-                    .id("report")
-                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|row| row.text_color(colors.bright))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.review_open = !this.review_open;
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall(),
-                    )
-                    .child(div().min_w_0().truncate().child(title)),
+                    .truncate()
+                    .text_color(colors.bright)
+                    .child(review::title(review)),
             )
+            .children(comments.map(|text| ui::hint(text, cx).flex_none()))
             .children(task)
-            .child(ui::hint(ui::short_date(&review.reviewed_at), cx));
-        ui::card(cx)
-            .child(ui::caption("Last review", cx))
-            .child(head)
-            .when(open, |card| {
-                let report = SharedString::from(review.report.clone());
-                card.child(TextView::markdown("report-text", report).selectable(true))
-            })
+            .child(ui::hint(ui::short_date(&review.reviewed_at), cx).flex_none())
             .into_any_element()
     }
 
@@ -311,7 +332,7 @@ impl Render for SpecView {
                         checks::last_run(&state, &self.project, &spec.path, cx).filter(|_| current),
                     )
                     .children(self.milestones(&spec, cx))
-                    .children(spec.review.as_ref().map(|review| self.review(review, cx)))
+                    .children(self.reviews(&spec.reviews, cx))
                     .child(self.usage.clone())
                     .child(fold::card(
                         "spec-text",

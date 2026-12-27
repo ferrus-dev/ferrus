@@ -1,22 +1,19 @@
-//! What a task changed, file by file: as it was submitted, with the comments of the user, and as the
-//! files are now, where they can be edited.
+//! What a task or a specification changed, file by file: as it was handed over, with the comments on
+//! it, and as the files are now, where they can be edited.
 
 mod comments;
-mod edit;
-
-pub use comments::{DiscussComments, OpenDiscussion};
 
 use crate::{
+    comments::{Comments, or_nothing},
+    edit::{EditFile, Edited},
     project::{Project, ask},
     theme::Colors,
     ui,
 };
-use comments::Comments;
-use edit::{EditFile, Edited};
-use ferrus::bridge::{Answer, Command, Comment, Level};
+use ferrus::bridge::{Answer, Command, Level, Subject};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Global, SharedString, Subscription, Window, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, Context, Div, ElementId, Entity, Global, SharedString, Subscription, Window,
+    div, prelude::*, px, uniform_list,
 };
 use gpui_component::{
     Icon, Sizable,
@@ -30,6 +27,8 @@ use gpui_kit_assets::IconName;
 
 const FILES_WIDTH: f32 = 250.;
 const FILE_HEIGHT: f32 = 44.;
+/// Of a comment among the lines.
+const CARD_WIDTH: f32 = 760.;
 /// Lines of an unreadable patch drawn as plain text.
 const RAW_LINES: usize = 2000;
 
@@ -94,34 +93,41 @@ impl Patch {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
-    /// What the task handed over. It never changes, so comments stay at their lines.
+    /// What was handed over. It never changes, so comments stay at their lines.
     Submitted,
-    /// The same files now, compared with how they were before the task.
+    /// The same files now, compared with how they were before the work.
     Now,
 }
 
 pub struct Changes {
     project: Entity<Project>,
-    task_id: String,
+    subject: Subject,
     submitted: Patch,
     now: Patch,
     side: Side,
-    comments: Comments,
+    pub comments: Entity<Comments>,
+    /// The comment that was looked for last.
+    comment: Option<String>,
     edit: Option<(Entity<EditFile>, Subscription)>,
-    _project: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl Changes {
-    pub fn new(project: Entity<Project>, task_id: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Entity<Project>, subject: Subject, cx: &mut Context<Self>) -> Self {
+        let comments = cx.new(|_| Comments::new(project.clone(), subject.clone()));
         Self {
-            // The status of the task says what can be done here.
-            _project: cx.observe(&project, |_, _, cx| cx.notify()),
+            _changes: [
+                // The status of the task says what can be done here.
+                cx.observe(&project, |_, _, cx| cx.notify()),
+                cx.observe(&comments, |_, _, cx| cx.notify()),
+            ],
             project,
-            task_id,
+            subject,
             submitted: Patch::reading(),
             now: Patch::reading(),
             side: Side::Submitted,
-            comments: Comments::default(),
+            comments,
+            comment: None,
             edit: None,
         }
     }
@@ -135,28 +141,11 @@ impl Changes {
         }
     }
 
-    /// The comments as they were read. `revision` is from before that: if the user changed one
-    /// since, what is here is newer.
-    pub fn set_comments(&mut self, comments: Vec<Comment>, revision: u64, cx: &mut Context<Self>) {
-        if revision == self.comments.revision {
-            self.comments.set(comments);
-            cx.notify();
-        }
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.comments.revision
-    }
-
-    /// Comments that nobody has got yet.
-    pub fn unsent(&self) -> usize {
-        self.comments.unsent()
-    }
-
     /// Whether leaving would lose text of the user.
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
         let edit = self.edit.as_ref();
-        self.comments.has_draft(cx) || edit.is_some_and(|(edit, _)| edit.read(cx).is_changed(cx))
+        self.comments.read(cx).has_draft(cx)
+            || edit.is_some_and(|(edit, _)| edit.read(cx).is_changed(cx))
     }
 
     fn shown(&self) -> &Patch {
@@ -166,10 +155,14 @@ impl Changes {
         }
     }
 
+    /// The status of the task, when it is about one.
     fn status(&self, cx: &App) -> Option<String> {
+        let Subject::Task { id } = &self.subject else {
+            return None;
+        };
         let state = self.project.read(cx).state.as_ref()?;
         let mut tasks = state.tasks.iter();
-        let task = tasks.find(|task| task.id == self.task_id)?;
+        let task = tasks.find(|task| task.id == *id)?;
         Some(task.status.clone())
     }
 
@@ -203,10 +196,10 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let task_id = self.task_id.clone();
+        let of = self.subject.clone();
         ask(
             &self.project,
-            Command::ReadCurrentChanges { task_id },
+            Command::ReadCurrentChanges { of },
             window,
             cx,
             move |this, answer, _, cx| {
@@ -220,7 +213,7 @@ impl Changes {
                         if patch == this.now.text
                             && matches!(this.now.content, Content::Files(_) | Content::Raw(_)) => {}
                     Ok(Answer::Changes { patch, .. }) if patch.is_empty() => {
-                        let reason = "The files are again as they were before this task.";
+                        let reason = "The files are again as they were before this work.";
                         this.now = unknown(reason.into());
                     }
                     Ok(Answer::Changes { patch, cut }) => this.now = Patch::new(patch, cut, cx),
@@ -261,8 +254,8 @@ impl Changes {
         let (project, path, language) =
             (self.project.clone(), file.path().clone(), file.language());
         let edited = path.clone();
-        let edit =
-            cx.new(|cx| EditFile::new(project, path, language, line.unwrap_or(1), window, cx));
+        let edit = cx
+            .new(|cx| EditFile::new(project, path, language, line.unwrap_or(1), None, window, cx));
         let events = cx.subscribe_in(&edit, window, move |this, _, event, window, cx| {
             this.edit = None;
             if let Edited::Saved { line } = event {
@@ -296,14 +289,17 @@ impl Changes {
             .gap_2()
             .child(button(
                 "submitted",
-                "As submitted",
-                "What the task handed over",
+                match self.subject {
+                    Subject::Review { .. } => "As reviewed",
+                    _ => "As submitted",
+                },
+                "How the files were then, with the comments",
                 Side::Submitted,
             ))
             .child(button(
                 "now",
                 "As it is now",
-                "The same files in your project, compared with how they were before the task",
+                "The same files in your project, compared with how they were before this work",
                 Side::Now,
             ))
     }
@@ -350,6 +346,7 @@ impl Changes {
                 bar.child(ui::badge("too long, cut", colors.amber, cx))
             })
             .child(div().flex_1())
+            .children(self.comment_steps(cx))
             .child(step(
                 "previous-change",
                 IconName::ChevronUp,
@@ -366,14 +363,55 @@ impl Changes {
             .child(mode("split", "Split", DiffMode::Split))
     }
 
+    /// The way from comment to comment, which may be far from each other.
+    fn comment_steps(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let count = self.comments.read(cx).all().len();
+        if count == 0 || self.side == Side::Now {
+            return None;
+        }
+
+        let step = |id: &'static str, icon: IconName, tip: &'static str, forward: bool| {
+            Button::new(id)
+                .icon(Icon::new(icon))
+                .ghost()
+                .small()
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| this.next_comment(forward, cx)))
+        };
+        let row = div()
+            .flex()
+            .items_center()
+            .pr_2()
+            .text_color(cx.colors().dim)
+            .child(Icon::new(IconName::MessageSquare).xsmall())
+            .child(ui::mono(count.to_string(), cx).px_1());
+        Some(
+            row.child(step(
+                "previous-comment",
+                IconName::ChevronUp,
+                "Previous comment",
+                false,
+            ))
+            .child(step(
+                "next-comment",
+                IconName::ChevronDown,
+                "Next comment",
+                true,
+            )),
+        )
+    }
+
     fn list(&self, state: &Entity<DiffState>, cx: &App) -> impl IntoElement + use<> {
         let shown = state.clone();
+        // They are on the lines that were handed over.
+        let comments = (self.side == Side::Submitted).then(|| self.comments.clone());
+        let colors = cx.colors();
         div()
             .flex_none()
             .w(px(FILES_WIDTH))
             .h_full()
             .border_r_1()
-            .border_color(cx.colors().border)
+            .border_color(colors.border)
             .child(
                 uniform_list(
                     "changed-files",
@@ -384,7 +422,13 @@ impl Changes {
                             .zip(files)
                             .map(|(index, file)| {
                                 let state = shown.clone();
-                                file_row(index, &file, cx).on_click(move |_, _, cx| {
+                                let count = comments
+                                    .as_ref()
+                                    .map_or(0, |comments| comments.read(cx).count(file.path()));
+                                let count = (count > 0)
+                                    .then(|| ui::badge(count.to_string(), colors.amber, cx));
+                                let row = file_row(index, &file, cx).children(count);
+                                row.on_click(move |_, _, cx| {
                                     state.update(cx, |state, cx| {
                                         state.set_file_collapsed(file.path(), false, cx);
                                         state.scroll_to_file(file.path(), cx);
@@ -550,14 +594,19 @@ impl Changes {
             return diff;
         }
 
-        let written = view.clone();
-        diff.annotations(self.comments.annotations())
-            .decorations(self.comments.decorations(cx))
+        let written = self.comments.clone();
+        let comments = self.comments.read(cx);
+        diff.annotations(comments::annotations(comments))
+            .decorations(comments::decorations(comments, cx))
             .on_add_annotation(move |range, window, cx| {
                 view.update(cx, |this, cx| this.comment_on(range, window, cx));
             })
             .render_annotation(move |annotation, _, cx| {
-                written.update(cx, |this, cx| this.comment_card(annotation.id(), cx))
+                let ElementId::Name(id) = annotation.id() else {
+                    return div().into_any_element();
+                };
+                let card = written.update(cx, |comments, cx| comments.card(id, cx));
+                or_nothing(card.map(|card| card.mx_3().my_2().max_w(px(CARD_WIDTH))))
             })
     }
 }
@@ -572,7 +621,10 @@ impl Render for Changes {
             return edit.clone().into_any_element();
         }
 
-        let done = self.status(cx).as_deref() == Some("complete");
+        let done = match self.subject {
+            Subject::Task { .. } => self.status(cx).as_deref() == Some("complete"),
+            _ => true,
+        };
         let hint = |text: SharedString, cx: &mut Context<Self>| {
             let sides = (self.side == Side::Now).then(|| self.sides(cx));
             div()
@@ -586,7 +638,7 @@ impl Render for Changes {
         };
         match &self.shown().content {
             Content::Reading => hint("Reading the changes...".into(), cx),
-            Content::Missing => hint("No changes are saved for this task.".into(), cx),
+            Content::Missing => hint("No changes were kept.".into(), cx),
             Content::Unknown(reason) => hint(reason.clone(), cx),
             Content::Raw(error) => self.raw(error.clone(), cx),
             Content::Files(state) => {

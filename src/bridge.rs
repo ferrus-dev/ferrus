@@ -7,6 +7,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod comments;
+
+pub use comments::*;
+
 /// Both sides refuse to talk to another version.
 pub const VERSION: u32 = 1;
 /// The longest request line, its newline included. A file that the user edits has up to 1 MiB, and
@@ -102,24 +106,33 @@ pub enum Command {
     ReadUsage {
         of: UsageOf,
     },
-    /// The files a finished task changed, as they are now, compared with how they were before it.
-    ReadCurrentChanges {
-        task_id: String,
+    ReadReview {
+        id: String,
     },
-    /// Replace the comments of the user on the changes of a task.
+    /// The files of a finished task or of a review as they are now, compared with how they were
+    /// before the work.
+    ReadCurrentChanges {
+        of: Subject,
+    },
+    ReadComments {
+        on: Subject,
+    },
+    /// Replace the comments.
     SaveComments {
-        task_id: String,
+        on: Subject,
         comments: Vec<Comment>,
     },
     /// Queue a task that does what the comments not sent yet ask, and turn the queue on.
     SendComments {
-        task_id: String,
+        on: Subject,
     },
-    /// Start a [`ConversationKind::Tasks`] conversation that writes that task, for the user to
-    /// approve.
+    /// Start a [`ConversationKind::Tasks`] conversation about them. The Supervisor explains, or
+    /// writes a task for the user to approve.
     DiscussComments {
-        task_id: String,
+        on: Subject,
     },
+    /// The files of the project that Git does not ignore.
+    ListFiles,
     /// Read a text file of the workspace, to edit it.
     ReadFile {
         path: String,
@@ -280,8 +293,16 @@ pub enum Answer {
         patch: String,
         cut: bool,
     },
+    Review {
+        review: ReviewDetails,
+    },
     Comments {
         comments: Vec<Comment>,
+    },
+    /// In order. `cut` says that there are more.
+    Files {
+        files: Vec<String>,
+        cut: bool,
     },
     File {
         text: String,
@@ -389,18 +410,17 @@ pub struct SpecDetails {
     pub archive_blocker: Option<String>,
     /// Why there is nothing to review, if there is not. Unfinished work is no reason.
     pub review_blocker: Option<String>,
-    /// The last review of the work that is here now.
-    pub review: Option<SpecReview>,
+    /// The last one first.
+    pub reviews: Vec<SpecReview>,
 }
 
-/// What a review of a whole specification found.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SpecReview {
-    /// Markdown.
-    pub report: String,
-    /// The task that corrects it, if something had to be corrected.
-    pub task_id: Option<String>,
-    pub reviewed_at: String,
+impl SpecDetails {
+    /// The last review of the work that is here now.
+    pub fn review(&self) -> Option<&SpecReview> {
+        self.reviews
+            .first()
+            .filter(|review| !review.earlier || self.archived_at.is_some())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -496,34 +516,6 @@ pub struct Conversation {
     pub live: bool,
     /// The user took it out of the list.
     pub archived: bool,
-}
-
-/// What the user wrote about lines that a task changed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Comment {
-    pub id: String,
-    pub path: String,
-    pub start: Line,
-    pub end: Line,
-    pub text: String,
-    /// `None` until it is sent.
-    pub sent: Option<Sent>,
-}
-
-/// A line of a patch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Line {
-    /// The number is that of the file before the change, which is where deleted lines are.
-    pub before: bool,
-    pub number: usize,
-}
-
-/// Where a comment went.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Sent {
-    Task { id: String },
-    Conversation { run_id: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -730,6 +722,8 @@ pub enum DraftOutcome {
     Reviewed {
         path: String,
         task_id: Option<String>,
+        /// The review, if the changes it was about were kept.
+        review_id: Option<String>,
     },
     /// The user asked to change it.
     Declined,

@@ -3,9 +3,10 @@
 #![cfg(feature = "bridge")]
 
 use ferrus::bridge::{
-    Activity, Answer, Command as Action, Comment, ConversationKind, DraftOutcome, Entry, Event,
-    KeyChange, Line, ModelChoice, Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret,
-    Sent, SpecDetails, TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
+    Activity, Answer, Author, Command as Action, Comment, ConversationKind, DraftOutcome, Entry,
+    Event, KeyChange, Line, ModelChoice, Origin, ProjectState, Provider, Request, ReviewDetails,
+    SPEC_BYTES, Secret, Sent, SpecDetails, Subject, TaskDetails, UsageOf, UsageReport, UsageSource,
+    UsedBy, UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
