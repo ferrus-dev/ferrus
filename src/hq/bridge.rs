@@ -26,6 +26,7 @@ mod provider;
 mod servers;
 mod specs;
 mod transcript;
+mod usage;
 
 const TRANSCRIPT_TICK: Duration = Duration::from_millis(100);
 const STATE_TICK: Duration = Duration::from_secs(1);
@@ -41,6 +42,7 @@ struct Bridge {
     queue_running: bool,
     projector: project::Projector,
     checks: checks::Checks,
+    usage: usage::Usage,
     state: Option<ProjectState>,
     state_error: Option<String>,
     /// The last diagnostic already passed on, by run.
@@ -70,6 +72,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         queue_running: false,
         projector: project::Projector::default(),
         checks: checks::Checks::default(),
+        usage: usage::Usage::default(),
         state: None,
         state_error: None,
         notices: HashMap::new(),
@@ -169,6 +172,13 @@ impl Bridge {
             Action::ReadTask { task_id } => project::task_details(&task_id, &self.data_dir)
                 .await
                 .map(|task| Answer::Task { task }),
+            Action::ReadUsage { of } => {
+                let report = self.usage.clone().report(of, self.data_dir.clone());
+                return self.spawn(id, async move {
+                    let usage = report.await?;
+                    Ok(Answer::Usage { usage })
+                });
+            }
             Action::AnswerQuestion { task_id, text } => self
                 .ctx
                 .answer_scoped_human_question_for_task(text, Some(&task_id))
@@ -194,11 +204,14 @@ impl Bridge {
                     Ok(Answer::Checks { toml })
                 });
             }
-            Action::RunChecks => self
-                .checks
-                .start(self.root.clone(), self.data_dir.clone())
-                .await
-                .map(|()| Answer::Done),
+            Action::RunChecks => {
+                if let Some(state) = &self.state {
+                    self.checks.give_up(state);
+                }
+
+                self.run_checks().await.map(|()| Answer::Done)
+            }
+            Action::FixChecks { spec } => self.fix_checks(spec.as_deref()).await,
             Action::StopChecks => {
                 self.checks.stop().await;
                 Ok(Answer::Done)
@@ -515,7 +528,32 @@ impl Bridge {
         Ok(Answer::Done)
     }
 
+    async fn run_checks(&mut self) -> Result<()> {
+        self.checks
+            .start(self.root.clone(), self.data_dir.clone())
+            .await
+    }
+
+    async fn fix_checks(&mut self, spec_path: Option<&str>) -> Result<Answer> {
+        let description = self.checks.correction()?;
+        // Without a queue that can run, the task would only wait.
+        let answer = self.set_queue(true).await?;
+        let task =
+            crate::project::create_pending_task_artifact(&description, spec_path, None).await?;
+        self.ctx.urgent_task = Some(task.id.clone());
+        self.checks.corrected_by(task.id);
+        Ok(answer)
+    }
+
     async fn schedule(&mut self) {
+        let state = self.state.as_ref();
+        if state.is_some_and(|state| self.checks.settle(state))
+            && let Err(error) = self.run_checks().await
+        {
+            let text = format!("The checks did not run again: {error:#}");
+            self.output.notice(Level::Error, text);
+        }
+
         self.report_exits().await;
         self.ctx.reap_exited_headless().await;
         if self.queue_running

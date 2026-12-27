@@ -8,17 +8,13 @@ use crate::{
     ui,
 };
 use ferrus::bridge::{Command, ProjectState, Spec, Task};
-use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
 use gpui_component::{
-    Disableable, Icon, Sizable,
+    Disableable,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     scroll::ScrollableElement,
     switch::Switch,
 };
-use gpui_kit_assets::IconName;
 use std::collections::HashMap;
 
 pub struct Tasks {
@@ -211,18 +207,34 @@ impl Tasks {
             .collect()
     }
 
-    fn list(&self, state: &ProjectState, cx: &mut Context<Self>) -> AnyElement {
+    /// The tasks that the current specification does not show, the newest first.
+    fn others(&self, state: &ProjectState, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = cx.colors();
-        if state.tasks.is_empty() {
-            return ui::hint("No tasks yet.", cx).into_any_element();
+        let current = state.spec.as_ref().map(|spec| &spec.path);
+        let tasks: Vec<_> = state
+            .tasks
+            .iter()
+            .rev()
+            .filter(|task| current.is_none() || task.spec_path.as_ref() != current)
+            .collect();
+        if tasks.is_empty() {
+            let nothing = state.tasks.is_empty() && current.is_none();
+            let hint = nothing.then(|| ui::hint("No tasks yet.", cx).into_any_element());
+            return Vec::from_iter(hint);
         }
-        let rows = state.tasks.iter().rev().enumerate().map(|(index, task)| {
+
+        let caption = if current.is_some() {
+            "Other tasks"
+        } else {
+            "Tasks"
+        };
+        let rows = tasks.into_iter().enumerate().map(|(index, task)| {
             let id = task.id.clone();
             div()
                 .id(("task", index))
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .px_3()
                 .py(px(9.))
                 .when(index > 0, |row| row.border_t_1())
@@ -230,57 +242,40 @@ impl Tasks {
                 .cursor_pointer()
                 .hover(|row| row.bg(colors.hover))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
-                .children(row(task, cx))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(70.))
+                        .flex()
+                        .child(milestones::task_state(task, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.bright)
+                        .child(ui::plain(&task.title)),
+                )
+                .children(milestones::task_end(task, cx))
         });
-        div()
+        let list = div()
             .rounded(px(10.))
             .border_1()
             .border_color(colors.border)
             .bg(colors.panel)
             .overflow_hidden()
-            .children(rows)
-            .into_any_element()
+            .children(rows);
+        vec![
+            ui::caption(caption, cx).pt_2().into_any_element(),
+            list.into_any_element(),
+        ]
     }
 }
 
 /// Whether there is still something to do in this task.
 pub fn is_open(task: &Task) -> bool {
     !matches!(task.status.as_str(), "complete" | "failed" | "reset")
-}
-
-fn row(task: &Task, cx: &App) -> Vec<AnyElement> {
-    let colors = cx.colors();
-    let mut attempts = Vec::new();
-    if task.check_retries > 0 {
-        attempts.push(format!("{} failed checks", task.check_retries));
-    }
-    if task.review_cycles > 0 {
-        attempts.push(format!("{} returned", task.review_cycles));
-    }
-    vec![
-        ui::mono(task.id.clone(), cx)
-            .flex_none()
-            .text_color(colors.dim)
-            .into_any_element(),
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_color(colors.bright)
-            .child(SharedString::from(task.title.clone()))
-            .into_any_element(),
-        ui::hint(attempts.join(", "), cx).into_any_element(),
-        ui::badge(
-            ui::task_status_name(&task.status),
-            ui::status_color(&task.status, cx),
-            cx,
-        )
-        .into_any_element(),
-        Icon::new(IconName::ChevronRight)
-            .xsmall()
-            .text_color(colors.dim)
-            .into_any_element(),
-    ]
 }
 
 /// The specification the project works on now.
@@ -336,8 +331,7 @@ impl Render for Tasks {
                         .as_ref()
                         .map(|spec| current_spec(spec, &state, cx)),
                 )
-                .child(ui::caption("Tasks", cx).pt_2())
-                .child(self.list(&state, cx)),
+                .children(self.others(&state, cx)),
         };
         div()
             .id("tasks")

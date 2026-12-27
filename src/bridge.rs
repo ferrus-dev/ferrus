@@ -88,6 +88,10 @@ pub enum Command {
     ReadTask {
         task_id: String,
     },
+    /// Add up what Nano used, see [`UsageReport`].
+    ReadUsage {
+        of: UsageOf,
+    },
     AnswerQuestion {
         task_id: String,
         text: String,
@@ -113,6 +117,11 @@ pub enum Command {
     RunChecks,
     /// Stop that run.
     StopChecks,
+    /// Queue a task that makes them pass, before all others, and turn the queue on.
+    FixChecks {
+        /// The specification whose work it belongs to, if any.
+        spec: Option<String>,
+    },
     /// Run `git init` in the workspace, unless it is in a repository already.
     InitGit,
     /// Dispatch queued work to Nano, or stop dispatching. Running agents finish either way.
@@ -224,6 +233,9 @@ pub enum Answer {
     Task {
         task: TaskDetails,
     },
+    Usage {
+        usage: UsageReport,
+    },
     Provider {
         provider: Provider,
     },
@@ -284,6 +296,8 @@ pub struct CheckRun {
     pub started_at: String,
     /// `None` while it runs.
     pub result: Option<CheckResult>,
+    /// The task that corrects what the checks found. The checks run again once it is complete.
+    pub fix_task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -442,6 +456,94 @@ pub struct TaskDetails {
     #[serde(default)]
     pub patch_cut: bool,
     pub integration_error: Option<String>,
+}
+
+/// What statistics are about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageOf {
+    Task { id: String },
+    Spec { path: String },
+}
+
+/// What Nano used for a task or a specification, and which part of it used how much.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub total: UsageTotals,
+    /// The oldest first.
+    pub parts: Vec<UsedPart>,
+    /// Runs without a journal of Nano, such as those of another agent.
+    pub uncounted_runs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsedPart {
+    pub by: UsedBy,
+    pub usage: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsedBy {
+    /// One run of the task.
+    Run { id: String },
+    /// All runs of a task of the specification.
+    Task { id: String },
+    /// All conversations of this kind about the specification.
+    Conversations { kind: ConversationKind },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageTotals {
+    /// Requests that got an answer.
+    pub requests: u64,
+    /// Requests that failed. What they used is not known, and is in no other number.
+    pub failed_requests: u64,
+    /// Answers without text and tool calls.
+    pub empty_answers: u64,
+    /// The input of the requests that got one.
+    pub empty_answer_tokens: u64,
+    pub tool_calls: u64,
+    /// Every request sends the whole history again, and all of it counts here.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// The part of the input the server took from its cache. None when it does not say.
+    pub cached_tokens: Option<u64>,
+    /// The part of the output that was reasoning. None when the server does not say.
+    pub reasoning_tokens: Option<u64>,
+    /// The server left out some of the numbers, and a high estimate of Nano stands for them.
+    pub estimated: bool,
+    pub model_seconds: u64,
+    pub tool_seconds: u64,
+    /// The input of the largest request: how full the context got.
+    pub largest_request: u64,
+    /// How much the model takes, when the settings say so.
+    pub context_window: Option<u64>,
+    /// What filled the requests, the most first. The tokens are divided by the length of the text.
+    pub shares: Vec<UsageShare>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageShare {
+    pub source: UsageSource,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    /// The descriptions of the tools Nano may call.
+    Tools,
+    SystemPrompt,
+    /// The task, and what the user said.
+    Messages,
+    /// What the model said, and its tool calls with the code it wrote.
+    Answers,
+    Reasoning,
+    /// What this tool returned.
+    Results {
+        tool: String,
+    },
 }
 
 /// New entries of the shown conversation.

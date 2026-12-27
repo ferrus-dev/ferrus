@@ -349,7 +349,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         let usage = reported.unwrap_or(Usage {
             input_tokens: input,
             output_tokens: streamed.max(response.text.len()) as u64,
-            reported: false,
+            ..Usage::default()
         });
         self.budget.reserved_input_tokens = 0;
         self.budget.reserved_output_tokens = 0;

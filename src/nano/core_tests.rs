@@ -186,6 +186,7 @@ fn response(text: &str, calls: Vec<ToolCall>) -> ProviderEvent {
             input_tokens: 10,
             output_tokens: 5,
             reported: true,
+            ..Default::default()
         }),
     }
 }
@@ -345,6 +346,7 @@ impl Provider for CompactionProvider {
                     input_tokens: 17,
                     output_tokens: 9,
                     reported: true,
+                    ..Default::default()
                 }),
             }
         } else if self.normal_turns < 10 {
@@ -637,6 +639,7 @@ async fn interactive_exhausted_turns_neither_request_nor_accept_more_input() {
                             input_tokens: 1_000_000 - remaining,
                             output_tokens: 0,
                             reported: true,
+                            ..Default::default()
                         });
                     }
                     _ => unreachable!(),

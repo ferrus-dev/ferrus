@@ -76,6 +76,13 @@ in [Desktop application](../desktop.md).
 - `run_checks` runs the saved commands in the workspace of the user, on their command only. It holds the
   canonical approval lock, since an integration changes the same files and may take them back. The result is
   kept in memory, and moves no task.
+- `fix_checks` makes an ordinary task of the queue, so the correction has a worktree, a diff, and an
+  integration like any other work. The scheduler starts no other task before it ends. When it is complete the
+  bridge runs the checks again. This is the only run that the user did not start directly.
+- Usage is counted from the journals of Nano on request (`src/hq/bridge/usage.rs`,
+  `src/nano/statistics.rs`), and is stored nowhere else. The totals are sums of what each model response
+  reported, never the budget of a session, which starts with what the runs before it used. The shares are
+  estimates: the reported input of a request, divided by the bytes of what it was made of.
 - `git init` runs only after the user agrees, and never inside a repository. The window asks before it
   adds a folder; in an open project the bridge does it. Whether there is a repository is asked of Git,
   never of a model.

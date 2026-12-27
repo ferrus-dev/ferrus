@@ -145,6 +145,7 @@ async fn truncated_reasoning_response_continues_to_submit_with_usage_preserved()
                     input_tokens: 10,
                     output_tokens: 4096,
                     reported: true,
+                    ..Default::default()
                 }),
             },
             ProviderEvent::Completed {
@@ -162,6 +163,7 @@ async fn truncated_reasoning_response_continues_to_submit_with_usage_preserved()
                     input_tokens: 10,
                     output_tokens: 20,
                     reported: true,
+                    ..Default::default()
                 }),
             },
         ]),

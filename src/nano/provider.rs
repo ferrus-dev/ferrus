@@ -3,7 +3,7 @@
 use super::tools::{ToolCall, ToolDescriptor, ToolOutcome};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Usage {
     pub input_tokens: u64,
@@ -11,6 +11,13 @@ pub(crate) struct Usage {
 
     /// False is a host estimate, never provider-reported billing data.
     pub reported: bool,
+
+    /// The part of the input that the server took from its prompt cache, when it says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// The part of the output that was reasoning, when the server says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +40,11 @@ pub(crate) struct ModelResponse {
 }
 
 impl ModelResponse {
+    /// Whether the model said nothing and called nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.text.trim().is_empty()
+    }
+
     pub(crate) fn is_final(&self) -> bool {
         self.finish == FinishReason::Stop && self.calls.is_empty() && !self.text.trim().is_empty()
     }

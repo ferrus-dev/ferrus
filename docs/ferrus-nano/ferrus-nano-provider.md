@@ -147,6 +147,8 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   When the remaining allowance cannot reserve the next request, Nano ends with
   `Limit(Tokens)` even if reported usage is below that total. Set `include_usage = false` explicitly if the
   chosen server does not support streamed usage; absent usage is estimated by the engine.
+- Cached input tokens and reasoning tokens are recorded when the server reports them. They are parts of the
+  input and output totals, not additions to them, and change no budget.
 - 429, transient 5xx/transport errors, timeout, and incomplete streams use the engine's
   existing retry budget. Backoff starts at 500 ms and is capped at 30 seconds, including
   numeric `Retry-After`. Waiting is cancellable and counts toward `session_minutes`.

@@ -19,8 +19,12 @@ pub(super) fn work(body: &Value) -> Option<Value> {
     let again = messages[1].to_string().contains("started it again");
     let last = messages.last()?;
     let (name, arguments) = if last["role"] != "tool" {
-        let command = if messages[1].to_string().contains("# Correct it") {
+        let task = messages[1].to_string();
+        let command = if task.contains("# Correct it") {
             "echo whole > made.txt; echo half"
+        } else if task.contains("# Make the checks pass") {
+            assert!(task.contains("grep -q ready state.txt"), "{task}");
+            "echo ready > state.txt; echo half"
         } else if again {
             "cat made.txt"
         } else {

@@ -1,6 +1,7 @@
 //! Schedule Executors, Reviewers, and Consultants within available slots and live task ownership.
 
 use super::super::*;
+use crate::project::TaskStatus;
 
 impl HqContext {
     pub(super) async fn schedule_queued_tasks(&mut self) -> Result<usize> {
@@ -320,9 +321,18 @@ impl HqContext {
         let live_run_task_ids = crate::project::live_active_run_task_ids().await?;
         let max_parallel = executor_parallel_limit(max_parallel).await?;
         let mut ready_tasks = Vec::new();
+        let ended = [TaskStatus::Complete, TaskStatus::Failed, TaskStatus::Reset];
+        let is_first = |task: &TaskRecord| {
+            self.urgent_task.as_ref() == Some(&task.id)
+                && !ended.iter().any(|status| status.as_str() == task.status)
+                && !self.nano_paused_tasks.contains(&task.id)
+        };
+        let first = tasks.iter().find(|task| is_first(task));
+        let first = first.map(|task| task.id.clone());
         for task in tasks.into_iter().filter(|task| {
             is_executor_ready_task_status(&task.status)
                 && !self.nano_paused_tasks.contains(&task.id)
+                && first.as_ref().is_none_or(|first| *first == task.id)
         }) {
             let expected_agent_id = self.executor_agent_id_for_task(&task.id)?;
             if !task_claim_blocks_spawn(&task, &expected_agent_id, now, &live_run_task_ids) {

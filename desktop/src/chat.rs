@@ -659,7 +659,10 @@ impl Chat {
                     .child(
                         ui::mono(
                             if tokens > 0 {
-                                format!("{} tokens   enter send   shift+enter line", short(tokens))
+                                format!(
+                                    "{} tokens   enter send   shift+enter line",
+                                    ui::tokens(tokens)
+                                )
                             } else {
                                 "enter send   shift+enter line".into()
                             },
@@ -910,14 +913,6 @@ fn summary(arguments: &str) -> String {
         .unwrap_or_default()
 }
 
-fn short(tokens: u64) -> String {
-    match tokens {
-        0..1000 => tokens.to_string(),
-        1000..1_000_000 => format!("{}k", tokens / 1000),
-        _ => format!("{:.1}M", tokens as f64 / 1e6),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -928,12 +923,5 @@ mod tests {
         assert_eq!(tool_name("mcp_docs_find_page"), (Some("docs"), "find_page"));
         assert_eq!(summary(r#"{"timeout":1,"command":"ls\npwd"}"#), "ls");
         assert_eq!(summary("not json"), "");
-    }
-
-    #[test]
-    fn token_counts_are_short() {
-        assert_eq!(short(999), "999");
-        assert_eq!(short(36_194), "36k");
-        assert_eq!(short(1_250_000), "1.2M");
     }
 }

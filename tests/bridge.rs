@@ -5,7 +5,7 @@
 use ferrus::bridge::{
     Activity, Answer, Command as Action, ConversationKind, DraftOutcome, Entry, Event, KeyChange,
     ModelChoice, Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret, SpecDetails,
-    TaskDetails, VERSION,
+    TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -258,7 +258,8 @@ fn stream_answer(stream: &mut TcpStream, delta: &Value) {
         "stop"
     };
     let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
-    let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+    let usage = json!({"choices":[], "usage":{"prompt_tokens":1000, "completion_tokens":20, "total_tokens":1020, "prompt_tokens_details":{"cached_tokens":600}}});
+    let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 

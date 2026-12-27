@@ -6,8 +6,9 @@ use crate::{
     project::{Project, ask},
     theme::{COLUMN_WIDTH, Colors},
     ui,
+    usage::UsageView,
 };
-use ferrus::bridge::{Answer, Command, Run, TaskDetails};
+use ferrus::bridge::{Answer, Command, Run, TaskDetails, UsageOf};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
     px,
@@ -25,6 +26,7 @@ pub struct TaskView {
     /// The status the details were read in: another one means other artifacts.
     status: Option<String>,
     folds: Folds,
+    usage: Entity<UsageView>,
     _project: Subscription,
 }
 
@@ -45,6 +47,9 @@ impl TaskView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let id = task_id.clone();
+        let of = UsageOf::Task { id };
+        let usage = cx.new(|cx| UsageView::new(project.clone(), of, window, cx));
         let mut view = Self {
             _project: cx.observe_in(&project, window, |this, _, window, cx| {
                 this.follow(window, cx)
@@ -55,6 +60,7 @@ impl TaskView {
             changes: cx.new(|_| Changes::new()),
             status: None,
             folds: Folds::default(),
+            usage,
         };
         view.follow(window, cx);
         view
@@ -134,12 +140,12 @@ impl TaskView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().w(px(90.)).text_color(colors.bright).child(
-                        match run.role.as_str() {
-                            "supervisor" => "Reviewer",
-                            _ => "Executor",
-                        },
-                    ))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_color(colors.bright)
+                            .child(ui::role_name(&run.role)),
+                    )
                     .child(ui::mono(agent, cx).text_color(colors.dim))
                     .child(
                         ui::mono(ui::short_time(&run.started_at), cx)
@@ -238,7 +244,7 @@ impl Render for TaskView {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(ui::heading(task.title.clone(), cx).text_size(px(17.)))
+                .child(ui::heading(ui::plain(&task.title), cx).text_size(px(17.)))
                 .child(ui::badge(
                     ui::task_status_name(&task.status),
                     ui::status_color(&task.status, cx),
@@ -263,6 +269,7 @@ impl Render for TaskView {
                 .children(self.section("Task", Some(details.task), cx))
                 .children(self.runs(&state.runs, cx))
                 .children(self.changed_files(cx))
+                .child(self.usage.clone())
                 .children(self.section("Integration problem", details.integration_error, cx))
                 .children(self.section("Submission", details.submission, cx))
                 .children(self.section("Why it came back", details.review, cx)),

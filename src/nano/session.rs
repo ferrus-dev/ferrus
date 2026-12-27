@@ -310,6 +310,10 @@ pub(crate) enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
     },
+    /// What the host tells the model after an empty answer.
+    HostMessage {
+        text: String,
+    },
     InputRequested,
     InteractionOpened,
     /// Requests from here on use this model instead of the one the session started with.

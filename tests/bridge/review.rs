@@ -115,6 +115,52 @@ fn approve(bridge: &mut Bridge, kind: ConversationKind) -> (Entry, DraftOutcome)
     }
 }
 
+/// What the specification used is what its tasks and its conversations used.
+fn spent(bridge: &mut Bridge) {
+    let mut read = |of: UsageOf| match bridge.call(Action::ReadUsage { of }) {
+        Ok(Answer::Usage { usage }) => usage,
+        other => panic!("{other:?}"),
+    };
+    let whole = read(UsageOf::Spec { path: SPEC.into() });
+    let by: Vec<_> = whole.parts.iter().map(|part| part.by.clone()).collect();
+    let task = |id: &str| UsedBy::Task { id: id.into() };
+    let conversations = |kind| UsedBy::Conversations { kind };
+    assert_eq!(
+        by,
+        [
+            task("t-001"),
+            conversations(ConversationKind::Review),
+            task("t-002"),
+            conversations(ConversationKind::Archive),
+        ]
+    );
+    // Two requests for each task, two for each review, and one for the archive.
+    let requests: Vec<_> = whole.parts.iter().map(|part| part.usage.requests).collect();
+    assert_eq!(requests, [2, 4, 2, 1]);
+    assert_eq!((whole.total.requests, whole.uncounted_runs), (9, 0));
+    let input = |report: &UsageReport| report.total.input_tokens;
+    assert_eq!(input(&whole), 9 * 1_000);
+    assert_eq!(whole.total.cached_tokens, Some(9 * 600));
+    assert!(!whole.total.estimated && whole.total.context_window.is_none());
+    let shares: u64 = whole.total.shares.iter().map(|share| share.tokens).sum();
+    assert!((8_800..=9_000).contains(&shares), "{shares}");
+    let exec = UsageSource::Results {
+        tool: "exec".into(),
+    };
+    assert!(whole.total.shares.iter().any(|share| share.source == exec));
+
+    let id = "t-001".to_owned();
+    let task = read(UsageOf::Task { id });
+    assert_eq!(input(&task), 2_000);
+    assert!(matches!(
+        &task.parts[..],
+        [UsedPart {
+            by: UsedBy::Run { .. },
+            ..
+        }]
+    ));
+}
+
 fn completes(bridge: &mut Bridge, task_id: &str) {
     bridge.until(|state| {
         let task = state.tasks.iter().find(|task| task.id == task_id);
@@ -198,6 +244,7 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     let (_, outcome) = approve(&mut bridge, ConversationKind::Archive);
     assert_eq!(outcome, DraftOutcome::Saved { path: SPEC.into() });
     assert_eq!(git(&project, &list), "");
+    spent(&mut bridge);
     let archived = spec(&mut bridge);
     assert!(archived.archived_at.is_some() && archived.review_blocker.is_none());
     assert_eq!(archived.review.unwrap().report, "# Delivered");

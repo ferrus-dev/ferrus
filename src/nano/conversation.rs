@@ -46,6 +46,11 @@ impl Records {
 
     /// Pass on a bounded batch of complete new records. Returns whether there were any.
     pub(crate) fn poll(&mut self, mut each: impl FnMut(&Record)) -> Result<bool> {
+        self.replay(|record, _| each(record))
+    }
+
+    /// The same, each record with the session as it was after it.
+    pub(crate) fn replay(&mut self, mut each: impl FnMut(&Record, &Replay)) -> Result<bool> {
         let mut file = match private::read_only_file(&self.path) {
             Ok(file) => file,
             Err(error) if !self.path.exists() => {
@@ -83,7 +88,7 @@ impl Records {
                 "Conversation session mismatch"
             );
             self.replay.apply(&record)?;
-            each(&record);
+            each(&record, &self.replay);
             self.offset += line.len() as u64;
         }
 

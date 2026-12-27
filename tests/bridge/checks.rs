@@ -161,3 +161,49 @@ fn the_model_proposes_checks_without_thinking_and_saves_nothing() {
     assert_eq!(after, before);
     assert!(bridge.close());
 }
+
+#[test]
+fn failed_checks_are_corrected_before_other_work_and_run_again() {
+    let project = Project::new();
+    let mut bridge = Bridge::open(&project);
+    save(&mut bridge, "grep -q ready state.txt");
+    let key = KeyChange::Keep;
+    let provider = provider(serve_model());
+    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    let refusal = bridge.call(Action::FixChecks { spec: None }).unwrap_err();
+    assert!(refusal.contains("did not fail"), "{refusal}");
+
+    fs::write(project.root.join("state.txt"), "broken\n").unwrap();
+    bridge.call(Action::RunChecks).unwrap();
+    report(&mut bridge, false);
+    let refusal = bridge.call(Action::FixChecks { spec: None }).unwrap_err();
+    assert!(refusal.contains("Git repository"), "{refusal}");
+    bridge.call(Action::InitGit).unwrap();
+    let description = "# Make a file".into();
+    bridge.call(Action::EnqueueTask { description }).unwrap();
+    // What is refused does not turn the queue on.
+    bridge.until(|state| state.tasks.len() == 1);
+    assert!(!bridge.state.queue_running);
+    let spec = Some("docs/specs/any.md".to_owned());
+    bridge
+        .call(Action::FixChecks { spec: spec.clone() })
+        .unwrap();
+    assert!(bridge.call(Action::FixChecks { spec: None }).is_err());
+    let fixing = |state: &ProjectState| {
+        let run = state.check_run.as_ref();
+        run.is_some_and(|run| run.fix_task.as_deref() == Some("t-002"))
+    };
+    bridge.until(|state| fixing(state) && state.queue_running);
+
+    assert_eq!(report(&mut bridge, true), "All checks passed.");
+    assert_eq!(bridge.state.check_run.as_ref().unwrap().fix_task, None);
+    let text = fs::read_to_string(project.root.join("state.txt")).unwrap();
+    assert_eq!(text.trim(), "ready");
+    let first = bridge.state.runs.last().unwrap();
+    assert_eq!(first.task_id, "t-002", "{:#?}", bridge.state.runs);
+    let task = bridge.state.tasks.iter().find(|task| task.id == "t-002");
+    assert_eq!(task.unwrap().spec_path, spec);
+    // The queue goes on with what was there before.
+    bridge.until(|state| state.tasks.iter().all(|task| task.status == "complete"));
+    assert!(bridge.close());
+}

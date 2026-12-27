@@ -589,7 +589,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             let usage = reported.unwrap_or(Usage {
                 input_tokens: input_estimate,
                 output_tokens: stream_bytes.max(bytes.len()) as u64,
-                reported: false,
+                ..Usage::default()
             });
 
             self.budget.reserved_input_tokens = 0;
@@ -597,9 +597,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             self.budget.charge(&usage);
             self.retryable_provider_failure = false;
 
-            if response.finish == FinishReason::Length
-                || (response.calls.is_empty() && response.text.trim().is_empty())
-            {
+            if response.finish == FinishReason::Length || response.is_empty() {
                 self.budget.no_progress += 1;
             }
 
@@ -670,6 +668,14 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                 }
 
                 return EndReason::ModelFinished;
+            }
+
+            if response.calls.is_empty() {
+                if let Err(reason) = self.ask_to_go_on(cancellation, deadline).await {
+                    return reason;
+                }
+
+                continue;
             }
 
             for call in response.calls {
@@ -842,7 +848,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         let usage = Usage {
             input_tokens: self.budget.reserved_input_tokens,
             output_tokens: self.budget.reserved_output_tokens,
-            reported: false,
+            ..Usage::default()
         };
 
         self.budget.reserved_input_tokens = 0;
@@ -928,4 +934,5 @@ async fn interrupt<T>(
 }
 
 mod capacity;
+mod empty;
 mod input;

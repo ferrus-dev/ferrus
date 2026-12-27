@@ -9,8 +9,9 @@ use crate::{
     tasks::{OpenTask, is_open},
     theme::{COLUMN_WIDTH, Colors},
     ui,
+    usage::UsageView,
 };
-use ferrus::bridge::{Answer, Command, Milestone, SpecDetails, SpecReview};
+use ferrus::bridge::{Answer, Command, Milestone, SpecDetails, SpecReview, UsageOf};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
     prelude::*, px,
@@ -27,6 +28,7 @@ pub struct SpecView {
     /// The report of the last review is shown whole.
     review_open: bool,
     folds: Folds,
+    usage: Entity<UsageView>,
     seen: Seen,
     _project: Subscription,
 }
@@ -64,6 +66,8 @@ impl SpecView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let of = UsageOf::Spec { path: path.clone() };
+        let usage = cx.new(|cx| UsageView::new(project.clone(), of, window, cx));
         let mut view = Self {
             _project: cx.observe_in(&project, window, |this, project, window, cx| {
                 let state = project.read(cx).state.as_ref();
@@ -77,6 +81,7 @@ impl SpecView {
             details: None,
             review_open: false,
             folds: Folds::default(),
+            usage,
             seen: Seen::default(),
         };
         view.read(window, cx);
@@ -233,7 +238,7 @@ impl SpecView {
         let rows = milestones::rows(&spec.path, &spec.milestones, &state, cx);
         (!rows.is_empty()).then(|| {
             ui::card(cx)
-                .child(ui::caption("Milestones", cx))
+                .child(ui::caption("Milestones and tasks", cx))
                 .children(if starts {
                     milestones::setup(&state, &self.project, cx)
                 } else if spec.archived_at.is_none() {
@@ -302,9 +307,12 @@ impl Render for SpecView {
                     );
                 column
                     .child(div().child(head).child(file))
-                    .children(checks::last_run(&state, &self.project, cx).filter(|_| current))
+                    .children(
+                        checks::last_run(&state, &self.project, &spec.path, cx).filter(|_| current),
+                    )
                     .children(self.milestones(&spec, cx))
                     .children(spec.review.as_ref().map(|review| self.review(review, cx)))
+                    .child(self.usage.clone())
                     .child(fold::card(
                         "spec-text",
                         "Specification",

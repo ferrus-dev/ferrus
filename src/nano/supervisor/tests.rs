@@ -454,6 +454,7 @@ impl Provider for Drafts {
                 input_tokens: 1,
                 output_tokens: 1,
                 reported: true,
+                ..Default::default()
             }),
         }))
     }
@@ -478,6 +479,7 @@ impl Provider for OneCall {
                     input_tokens: 1,
                     output_tokens: 1,
                     reported: true,
+                    ..Default::default()
                 }),
             }))
     }

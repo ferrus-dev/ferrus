@@ -48,6 +48,8 @@ pub(crate) mod provider;
 pub(crate) mod providers;
 pub(crate) mod replay;
 pub(crate) mod session;
+#[cfg(feature = "bridge")]
+pub(crate) mod statistics;
 pub(crate) mod tools;
 pub(crate) mod working_set;
 pub(crate) mod workspace;

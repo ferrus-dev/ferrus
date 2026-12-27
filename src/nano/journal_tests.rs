@@ -93,6 +93,7 @@ fn model_group(journal: &mut FileJournal) -> (Budget, Vec<ToolCall>) {
                     input_tokens: 12,
                     output_tokens: 8,
                     reported: true,
+                    ..Default::default()
                 },
             },
             &budget,

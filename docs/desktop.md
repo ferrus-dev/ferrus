@@ -74,8 +74,8 @@ specifications included. A new conversation starts with what [Settings](#setting
 
 The page lists the specifications in the spec directory of the project, and below them the archive.
 An archived one is marked with the date, and is shown as it was archived, with its Outcome. Open a
-specification to see its milestones, the tasks of each, and its text. A long text shows its beginning, and
-"Read more..." opens the rest, here and on the page of a task.
+specification to see its milestones and tasks, what it [used](#usage), and its text. A long text shows its
+beginning, and "Read more..." opens the rest, here and on the page of a task.
 
 There are two ways to write one. Both save a new file in the spec directory and select it, and neither
 replaces a specification you have.
@@ -134,12 +134,15 @@ ready. This is `/run` of HQ, for any specification that is not archived.
   approve it, and a message asks for another text, as with a draft.
 - "Add and start" also turns the queue on. "Add to the queue" leaves it as it is.
 - Once the task is integrated, its milestone is done, and those that depend on it can start.
-- A milestone with an unfinished task has no button. After a failed task it can be started again, which
-  writes a new task. To go on with the failed one, start it again on [its page](#tasks).
+- A milestone with a task shows how the task is, and a click on the line opens it. After a failed task,
+  "New task" writes another one. To go on with the failed one, start it again on [its page](#tasks).
 - Preparing tasks uses the live conversation about specifications: starting ends another one, after a
   question.
 
 ## Tasks
+
+The page has the milestones of the current specification with their tasks in one list, and below it the
+tasks that belong to no specification or to another one.
 
 Describe a task and add it to the queue. While the queue is on, Nano works on each task in its own
 worktree, runs the configured checks, and submits. Ferrus then merges the changes into your working copy
@@ -163,6 +166,11 @@ submission.
 It changes no task. The page shows whether they passed, and the end of the output of those that did not.
 While Ferrus integrates a task, the run waits for it, and an integration waits for the run.
 
+**Fix** beside a failed result gives the report to Nano as a task of this specification, and turns the queue
+on. No other task starts until this one ends, since it would begin from the same broken files. Once the
+correction is in your files, the checks run again and the result is replaced. If the task fails, the page
+leads to it. Nano is told not to change the checks, and not to weaken a test or a lint.
+
 Open a task to see its text, its runs, the submission, why it came back, and the files it changed. A click on
 a file opens the changes there, in one column or side by side. They come from the patch Ferrus saved
 with the submission, so a task without one has no list of files. Of a very long patch, the window shows
@@ -180,6 +188,29 @@ same milestone.
 - The queue is off each time a project is opened. The agents registered for HQ are not changed.
 - Closing the window stops the agents it started, after a question if any is working. Unfinished
   tasks stay in the queue.
+
+## Usage
+
+The page of a task and the page of a specification show what Nano used: input and output tokens,
+requests, tool calls, the largest request, and the time the model and the tools took. A specification
+counts its tasks and the conversations that wrote, prepared, reviewed, and archived it.
+
+"Where it went..." opens the details:
+
+- What filled the requests: the descriptions of the tools, the instructions of Nano, the task, the answers
+  of the model, its reasoning, and the results of each tool. Every request sends the whole history again,
+  so the same text counts many times. A server reports only the sum, and the window divides it by the
+  length of the text.
+- Each run of the task, or each part of the work on the specification.
+
+Some numbers depend on the server and the settings:
+
+- The share that came from the cache, and the share of reasoning, appear when the server reports them.
+- When the server leaves out its token counts, high estimates of Nano stand for them, and the page says so.
+- The largest request is compared with the context window only when `context_tokens` is set in the
+  [provider file](ferrus-nano/ferrus-nano-provider.md).
+- Failed requests, answers with nothing in them, and runs without a journal of Nano are named, since the
+  totals hide them.
 
 ## Settings
 

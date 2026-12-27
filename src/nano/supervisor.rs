@@ -904,6 +904,15 @@ pub(crate) fn profile_of(input: &str) -> Option<DefinitionMode> {
     .find(|mode| mode.as_str() == name)
 }
 
+/// The specification that the launch request of a taskless session names.
+#[cfg(feature = "bridge")]
+pub(crate) fn spec_of(input: &str) -> Option<&str> {
+    input.lines().find_map(|line| {
+        let path = line.strip_prefix("Spec path: ");
+        path.or_else(|| line.strip_prefix("Spec: ")).map(str::trim)
+    })
+}
+
 fn definition_schema(mode: DefinitionMode) -> Result<Value> {
     Ok(definition_operation(mode)
         .map(|(_, _, schema)| serde_json::from_str(schema))

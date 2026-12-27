@@ -22,7 +22,7 @@ use std::{
 const RUNS: usize = 200;
 const TITLE_CHARS: usize = 120;
 /// The bookkeeping row taskless runs are recorded under.
-const TASKLESS: &str = "current";
+pub(super) const TASKLESS: &str = "current";
 
 /// Reads the state repeatedly, keeping what does not change between reads.
 #[derive(Default)]
@@ -171,7 +171,7 @@ impl Projector {
     }
 }
 
-fn is_nano(run: &RunRecord) -> bool {
+pub(super) fn is_nano(run: &RunRecord) -> bool {
     run.agent.split(':').nth(1) == Some(crate::nano::agent::NAME)
 }
 

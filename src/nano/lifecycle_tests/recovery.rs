@@ -314,6 +314,7 @@ async fn recovery_reconciles_a_sealed_provider_stop_before_new_inference() {
             input_tokens: 10,
             output_tokens: 10,
             reported: false,
+            ..Default::default()
         };
         budget.reserved_input_tokens = 0;
         budget.reserved_output_tokens = 0;

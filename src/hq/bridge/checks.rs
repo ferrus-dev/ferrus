@@ -5,7 +5,7 @@ use crate::{
     server::tools::approve::acquire_canonical_approval_lock_at,
 };
 use anyhow::{Context, Result, bail, ensure};
-use ferrus::bridge::{CheckResult, CheckRun};
+use ferrus::bridge::{CheckResult, CheckRun, ProjectState};
 use std::{
     ops::Range,
     path::PathBuf,
@@ -159,17 +159,81 @@ fn line_end(text: &str, at: usize) -> usize {
         .map_or(text.len(), |line| at + line + 1)
 }
 
+const FIX: &str = "# Make the checks pass
+
+The checks of the project fail in its files as they are now, before any change of this task. Run them, find the cause of each failure, and correct it.
+
+- Correct what the checks complain about, and nothing else. If only the formatting is wrong, run the formatter
+- Never change the checks themselves, and do not remove, skip, or weaken a test or a lint so that they pass
+- Change a test only if it contradicts the specification or the documentation, and say so when you submit
+
+## Acceptance criteria
+
+- All checks of the project pass
+
+## What failed";
+
 /// The run of the checks that the user started last.
 #[derive(Default)]
 pub(super) struct Checks {
     shown: Arc<Mutex<Option<CheckRun>>>,
+    /// The task that corrects what they found.
+    fix: Option<String>,
     running: Option<(Cancellation, JoinHandle<()>)>,
 }
 
 impl Checks {
     pub(super) fn shown(&self) -> Option<CheckRun> {
         let shown = self.shown.lock();
-        shown.unwrap_or_else(PoisonError::into_inner).clone()
+        let run = shown.unwrap_or_else(PoisonError::into_inner).clone();
+        run.map(|run| CheckRun {
+            fix_task: self.fix.clone(),
+            ..run
+        })
+    }
+
+    /// The text of a task that makes the checks pass.
+    pub(super) fn correction(&self) -> Result<String> {
+        ensure!(self.fix.is_none(), "Nano corrects this already");
+        let result = self.shown().and_then(|run| run.result);
+        let failure = result.filter(|result| !result.passed);
+        let report = failure.context("The checks did not fail")?.report;
+        // The log is not in the worktree of the task, and Nano runs the checks itself.
+        let report = report
+            .split("Full log: ")
+            .next()
+            .unwrap_or_default()
+            .trim_end();
+        Ok(format!("{FIX}\n\n{report}\n"))
+    }
+
+    /// The checks run again once this task is complete.
+    pub(super) fn corrected_by(&mut self, task_id: String) {
+        self.fix = Some(task_id);
+    }
+
+    /// Forget the correcting task once it ended. Returns whether the checks are to run again, to
+    /// say how the files are now.
+    pub(super) fn settle(&mut self, state: &ProjectState) -> bool {
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| self.fix.as_ref() == Some(&task.id));
+        let done = task.is_some_and(|task| task.status == "complete");
+        if done {
+            self.fix = None;
+        }
+
+        done && self.shown().is_none_or(|run| run.result.is_some())
+    }
+
+    /// The user runs the checks again after the correction failed, so it can be asked for again.
+    pub(super) fn give_up(&mut self, state: &ProjectState) {
+        let failed = |id: &String| {
+            let mut tasks = state.tasks.iter();
+            tasks.all(|task| task.id != *id || task.status == "failed")
+        };
+        self.fix.take_if(|id| failed(id));
     }
 
     /// Run the commands in the files of the user, as they are now.
@@ -224,7 +288,11 @@ impl Checks {
 }
 
 fn show(shown: &Mutex<Option<CheckRun>>, started_at: String, result: Option<CheckResult>) {
-    *shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(CheckRun { started_at, result });
+    *shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(CheckRun {
+        started_at,
+        result,
+        fix_task: None,
+    });
 }
 
 async fn run(

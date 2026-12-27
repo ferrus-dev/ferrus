@@ -194,6 +194,7 @@ async fn replay_requires_a_final_response_from_the_latest_model_attempt() {
                     input_tokens: 10,
                     output_tokens: 5,
                     reported: true,
+                    ..Default::default()
                 };
                 next.budget.charge(&usage);
                 next.event = SessionEvent::ModelFailed {

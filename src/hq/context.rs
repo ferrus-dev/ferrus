@@ -24,6 +24,7 @@ impl HqContext {
             announced_unavailable_nano_reviews: HashSet::new(),
             nano_view: None,
             nano_paused_tasks: HashSet::new(),
+            urgent_task: None,
             reviews_tasks: true,
             acceptances: std::collections::HashMap::new(),
         }

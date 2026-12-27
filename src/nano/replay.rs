@@ -259,6 +259,15 @@ impl Replay {
                 self.messages.push(Message::User { text: text.clone() });
                 self.final_response_ready = false;
             }
+            SessionEvent::HostMessage { text } => {
+                ensure!(
+                    self.checkpoint_ready()
+                        && !text.trim().is_empty()
+                        && matches!(self.messages.last(), Some(Message::Assistant { response }) if response.is_empty()),
+                    "The host speaks only after an empty answer"
+                );
+                self.messages.push(Message::User { text: text.clone() });
+            }
             SessionEvent::InteractionOpened => {
                 ensure!(
                     self.checkpoint_ready() && !self.interactive,

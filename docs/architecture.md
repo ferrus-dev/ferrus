@@ -67,7 +67,8 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/legacy_state.rs` | Import of the legacy `STATE.json` |
 
 `desktop/src/` has the window: `app.rs` and `workspace.rs` for its frame, a file for each page,
-`project.rs` and `link.rs` for the connection to the bridge, and `theme.rs` for the look.
+`usage.rs` for the statistics on two of them, `project.rs` and `link.rs` for the connection to the bridge,
+and `theme.rs` for the look.
 
 `tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,
 `examples/` the graph evaluation, and `scripts/` the repository checks.

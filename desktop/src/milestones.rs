@@ -3,10 +3,11 @@
 use crate::{project::Project, tasks::OpenTask, theme::Colors, ui};
 use ferrus::bridge::{Command, Milestone, ProjectState, Task};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, SharedString, Stateful,
+    Window, div, prelude::*, px,
 };
-use gpui_component::{Disableable, button::Button};
+use gpui_component::{Disableable, Icon, Sizable, button::Button};
+use gpui_kit_assets::IconName;
 
 /// Nano is to prepare a task for each of these milestones.
 #[derive(Clone)]
@@ -19,7 +20,8 @@ pub struct StartMilestones {
 /// The checks of the project are to be set.
 pub struct OpenChecks;
 
-/// One line for each milestone, and one to start all that are ready.
+/// One line for each milestone and for each other task of the specification, and one to start all
+/// that are ready. A line with a task opens it.
 pub fn rows<V>(
     path: &str,
     milestones: &[Milestone],
@@ -34,35 +36,54 @@ where
         .iter()
         .enumerate()
         .map(|(index, milestone)| {
-            let tasks = tasks_of(path, milestone, &state.tasks)
-                .map(|task| task_badge(index, task, cx))
-                .collect::<Vec<_>>();
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_h(px(24.))
-                .text_size(px(13.))
-                .child(milestone_state(milestone, cx))
-                .child(div().flex_1().min_w_0().child(milestone.title.clone()))
-                .children(tasks)
+            let title = ui::plain(&milestone.title);
+            let mut tasks: Vec<_> = tasks_of(path, milestone, &state.tasks).collect();
+            // The last one says how it is now. The others failed before it.
+            if let Some(task) = tasks.pop() {
+                let earlier: Vec<_> = tasks
+                    .into_iter()
+                    .map(|task| task_badge(index, task, cx))
+                    .collect();
+                let badge = if milestone.completed {
+                    milestone_state(milestone, cx)
+                } else {
+                    task_state(task, cx)
+                };
+                return task_line(badge, title, task, cx)
+                    .children(earlier)
+                    .when(milestone.can_start(), |row| {
+                        let again = ui::small_button(("start", index), "New task");
+                        let milestones = vec![milestone.clone()];
+                        row.child(start_button(again, path, milestones, blocker, cx))
+                    })
+                    .children(task_end(task, cx))
+                    .into_any_element();
+            }
+
+            line(milestone_state(milestone, cx), title)
                 .when(milestone.can_start(), |row| {
                     let start = ui::small_button(("start", index), "Start");
-                    row.child(start_button(
-                        start,
-                        path,
-                        vec![milestone.clone()],
-                        blocker,
-                        cx,
-                    ))
+                    let milestones = vec![milestone.clone()];
+                    row.child(start_button(start, path, milestones, blocker, cx))
                 })
                 .into_any_element()
         })
         .collect();
+    let others = state
+        .tasks
+        .iter()
+        .filter(|task| task.spec_path.as_deref() == Some(path) && !has_line(task, milestones));
+    rows.extend(others.map(|task| {
+        task_line(task_state(task, cx), ui::plain(&task.title), task, cx)
+            .children(task_end(task, cx))
+            .into_any_element()
+    }));
 
     let ready: Vec<_> = milestones
         .iter()
-        .filter(|milestone| milestone.can_start())
+        .filter(|milestone| {
+            milestone.can_start() && tasks_of(path, milestone, &state.tasks).next().is_none()
+        })
         .cloned()
         .collect();
     if ready.len() > 1 {
@@ -88,6 +109,76 @@ where
     rows
 }
 
+/// Whether the line of a milestone shows this task.
+fn has_line(task: &Task, milestones: &[Milestone]) -> bool {
+    let id = task.milestone_id.as_ref();
+    id.is_some_and(|id| milestones.iter().any(|milestone| milestone.id == *id))
+}
+
+fn line(badge: Div, title: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(px(28.))
+        .px_2()
+        .mx(px(-8.))
+        .rounded(px(7.))
+        .text_size(px(13.))
+        .child(div().flex_none().min_w(px(70.)).flex().child(badge))
+        .child(div().flex_1().min_w_0().truncate().child(title))
+}
+
+/// A line that opens its task.
+fn task_line<V: EventEmitter<OpenTask>>(
+    badge: Div,
+    title: String,
+    task: &Task,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let colors = cx.colors();
+    let id = task.id.clone();
+    line(badge, title)
+        .id(SharedString::from(format!("line-{id}")))
+        .cursor_pointer()
+        .hover(|row| row.bg(colors.hover))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
+}
+
+/// The end of a line that opens a task: how often it came back, and its ID.
+pub fn task_end(task: &Task, cx: &App) -> Vec<AnyElement> {
+    let colors = cx.colors();
+    let mut attempts = Vec::new();
+    if task.check_retries > 0 {
+        attempts.push(format!("{} failed checks", task.check_retries));
+    }
+    if task.review_cycles > 0 {
+        attempts.push(format!("{} returned", task.review_cycles));
+    }
+    vec![
+        ui::hint(attempts.join(", "), cx)
+            .flex_none()
+            .into_any_element(),
+        ui::mono(task.id.clone(), cx)
+            .flex_none()
+            .text_color(colors.dim)
+            .into_any_element(),
+        Icon::new(IconName::ChevronRight)
+            .xsmall()
+            .text_color(colors.dim)
+            .into_any_element(),
+    ]
+}
+
+pub fn task_state(task: &Task, cx: &App) -> Div {
+    let name = match task.status.as_str() {
+        "complete" => "done".into(),
+        "pending" => "queued".into(),
+        status => ui::task_status_name(status),
+    };
+    ui::badge(name, ui::status_color(&task.status, cx), cx)
+}
+
 fn start_button<V: EventEmitter<StartMilestones>>(
     button: Button,
     path: &str,
@@ -101,6 +192,7 @@ fn start_button<V: EventEmitter<StartMilestones>>(
         None => button
             .tooltip("Nano writes the task, and you approve it")
             .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
                 cx.emit(StartMilestones {
                     path: path.clone(),
                     milestones: milestones.clone(),
@@ -135,11 +227,15 @@ fn task_badge<V: EventEmitter<OpenTask>>(
         .id(SharedString::from(format!("{index}-{id}")))
         .cursor_pointer()
         .hover(|badge| badge.bg(colors.hover))
-        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            // The line it is in opens another task.
+            cx.stop_propagation();
+            cx.emit(OpenTask(id.clone()));
+        }))
         .into_any_element()
 }
 
-fn milestone_state(milestone: &Milestone, cx: &App) -> gpui::Div {
+fn milestone_state(milestone: &Milestone, cx: &App) -> Div {
     let colors = cx.colors();
     let (name, color) = match milestone {
         Milestone {

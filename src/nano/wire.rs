@@ -669,6 +669,7 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 reported: false,
+                ..Default::default()
             },
             error: Some(ProviderErrorKind::Timeout),
             diagnostic: None,
@@ -687,6 +688,7 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 reported: true,
+                ..Default::default()
             },
         };
         let event = progress(&record).unwrap();

@@ -148,6 +148,35 @@ fn local_time(timestamp: &str, format: &str) -> String {
     )
 }
 
+/// A number of tokens.
+pub fn tokens(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        1000..1_000_000 => format!("{}k", count / 1000),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
+}
+
+pub fn duration(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// A title without the marks of Markdown that a line of text shows as they are.
+pub fn plain(title: &str) -> String {
+    title.replace(['`', '*'], "")
+}
+
+pub fn role_name(role: &str) -> &'static str {
+    match role {
+        "supervisor" => "Reviewer",
+        _ => "Executor",
+    }
+}
+
 pub fn status_name(status: &str) -> String {
     status.replace('_', " ")
 }
@@ -178,6 +207,17 @@ pub fn notify(level: Level, text: impl Into<SharedString>, window: &mut Window, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_and_titles_are_short() {
+        assert_eq!([999, 36_194, 1_250_000].map(tokens), ["999", "36k", "1.2M"]);
+        let durations = [0, 59, 125, 7_260].map(duration);
+        assert_eq!(durations, ["0 s", "59 s", "2 min 5 s", "2 h 1 min"]);
+        assert_eq!(
+            plain("`store` - **Keep** the todos"),
+            "store - Keep the todos"
+        );
+    }
 
     #[test]
     fn a_time_is_short_and_an_unreadable_one_is_kept() {

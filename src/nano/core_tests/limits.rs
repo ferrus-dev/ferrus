@@ -283,3 +283,42 @@ async fn a_model_has_several_tries_to_correct_a_call() {
     let answers = serde_json::to_string(&engine.provider.requests[1].messages).unwrap();
     assert!(answers.contains("value is missing."), "{answers}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_answer_is_not_asked_for_again() {
+    let (_dir, mut engine) = setup(
+        scripted(vec![
+            response("", vec![]),
+            response(" ", vec![]),
+            response("Done", vec![]),
+        ]),
+        limits(),
+    );
+    let began = tokio::time::Instant::now();
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    // The server gets a moment, and a longer one the second time.
+    assert!(began.elapsed() >= Duration::from_millis(250 + 500));
+    let requests = &engine.provider.requests;
+    for (index, request) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            request.messages.len(),
+            requests[0].messages.len() + 2 * index
+        );
+        assert!(
+            matches!(request.messages.last(), Some(Message::User { text }) if text.contains("response was empty"))
+        );
+    }
+    let replay = Replay::from_records(&engine.host.records).unwrap();
+    assert_eq!(replay.budget, end.budget);
+    // The journal has the words of the host too.
+    assert_eq!(replay.messages[..5], requests[2].messages);
+
+    let (_dir, mut engine) = setup(
+        scripted((0..3).map(|_| response("", vec![])).collect()),
+        limits(),
+    );
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::Limit(LimitKind::NoProgress));
+    assert_eq!(end.budget.model_turns, 3);
+}

@@ -95,6 +95,11 @@ preserve text/reasoning, and append the same host continuation cue. A new comple
 required before effects. Consecutive length finishes consume no-progress allowance as well as
 normal inference budgets; successful tool progress can reset that no-progress counter.
 
+A complete response without text and without tool calls consumes no-progress allowance. The same request
+again tends to get the same answer, so the engine appends a host message that says what was wrong, records
+it as `HostMessage`, and waits before the next request: 250 ms at first, doubling up to 8 seconds. Replay accepts
+that record only after an empty response.
+
 The active attempt uses a process-local monotonic clock. After a crash, time since the last
 committed record is unknown. With a time limit, recovery conservatively consumes the remaining
 elapsed allowance and durably ends an unfinished attempt with `Limit(Elapsed)`, including one at a

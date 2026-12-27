@@ -129,6 +129,7 @@ fn previous_intent(f: &Fixture, id: &str, name: &str, plan: Option<EffectPlan>, 
                     input_tokens: 1,
                     output_tokens: 1,
                     reported: true,
+                    ..Default::default()
                 },
             },
             &budget,
@@ -229,6 +230,7 @@ fn script(calls: Vec<ToolCall>) -> Script {
                 input_tokens: 10,
                 output_tokens: 10,
                 reported: true,
+                ..Default::default()
             }),
         }]),
         starts: Arc::new(AtomicUsize::new(0)),

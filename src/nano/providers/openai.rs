@@ -133,6 +133,7 @@ impl Provider for OpenAi {
         self.settings.reasoning_effort = choice.reasoning_effort;
     }
 
+    /// The size of the whole request. The statistics take what is not a message of it for the tools.
     fn estimate_input_tokens(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
         Encoder::new()
             .encode(&self.request(request.clone())?)
@@ -288,6 +289,8 @@ pub(super) fn event_to_provider(event: Event) -> Result<Option<ProviderEvent>, P
                     input_tokens: usage.input,
                     output_tokens: usage.output,
                     reported: true,
+                    cached_input_tokens: usage.cache_read,
+                    reasoning_tokens: usage.reasoning,
                 }),
             }
         }
