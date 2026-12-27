@@ -1,0 +1,234 @@
+//! The review of a whole specification: the project before its first task, and what the review found.
+
+use super::*;
+use crate::git;
+use sha2::{Digest as _, Sha256};
+
+#[cfg(feature = "nano-openai")]
+const REVIEWED: &str = "spec_reviewed";
+pub(super) const ARCHIVED: &str = "spec_archived";
+
+/// What a review found, as the user approved it.
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpecReview {
+    pub report: String,
+    /// The task that corrects what was found.
+    pub task_id: Option<String>,
+    pub reviewed_at: String,
+    /// The specification was archived afterwards. If it is open again, this was about earlier work.
+    pub archived: bool,
+}
+
+/// The patches of the tasks that changed the project for this specification since it was last
+/// archived.
+pub(crate) fn delivered_patches(root: &Path, tasks: &[TaskRecord]) -> Vec<(String, PathBuf)> {
+    tasks
+        .iter()
+        .filter(|task| {
+            task.status == TaskStatus::Complete.as_str()
+                && registry::checkout_task_artifact_path(Path::new(&task.path))
+        })
+        .map(|task| {
+            let run_dir = root.join(run_dir_for_task(&task.id));
+            (task.id.clone(), run_dir.join("PATCH.diff"))
+        })
+        .filter(|(_, patch)| std::fs::metadata(patch).is_ok_and(|file| file.len() > 0))
+        .collect()
+}
+
+/// Keep the project as it was before the first task of a specification changed it. `tree` is the
+/// project before `task_id` did.
+pub(crate) async fn keep_spec_base(
+    root: &Path,
+    spec_path: &str,
+    task_id: &str,
+    tree: &str,
+) -> Result<()> {
+    let tasks = list_tasks_for_spec(spec_path).await?;
+    let (root, spec_path) = (root.to_path_buf(), spec_path.to_owned());
+    let (task_id, tree) = (task_id.to_owned(), tree.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let is_first = delivered_patches(&root, &tasks)
+            .iter()
+            .all(|(other, _)| *other == task_id);
+        // With earlier work this tree would hide it, and a review would not notice.
+        if is_first {
+            git::output(&root, &["update-ref", &base_ref(&spec_path), &tree])?;
+        }
+        Ok(())
+    })
+    .await?
+}
+
+/// The project before the first task of a specification changed it: the tree that
+/// [`keep_spec_base`] kept or, for older work, the one the first task started from. `None` when Git
+/// has neither.
+#[cfg(feature = "nano-openai")]
+pub(crate) async fn spec_base(
+    root: &Path,
+    spec_path: &str,
+    tasks: &[TaskRecord],
+) -> Result<Option<String>> {
+    let database_path = current_database_path().await?;
+    let (root, reference) = (root.to_path_buf(), base_ref(spec_path));
+    let tasks = tasks.to_vec();
+    tokio::task::spawn_blocking(move || {
+        if let Some(tree) = tree_of(&root, &reference)? {
+            return Ok(Some(tree));
+        }
+
+        let delivered: Vec<_> = delivered_patches(&root, &tasks)
+            .into_iter()
+            .map(|(task_id, _)| task_id)
+            .collect();
+        let connection = open_runtime_database(&database_path)?;
+        match first_baseline(&connection, &delivered)? {
+            Some(tree) => tree_of(&root, &tree),
+            None => Ok(None),
+        }
+    })
+    .await?
+}
+
+#[cfg(feature = "nano-openai")]
+fn tree_of(root: &Path, revision: &str) -> Result<Option<String>> {
+    let revision = format!("{revision}^{{tree}}");
+    let arguments = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &revision,
+    ];
+    let (found, tree) = git::run(root, &arguments, &[])?;
+    Ok(found.then(|| String::from_utf8_lossy(&tree).trim().to_owned()))
+}
+
+/// The tree that the worktree of the first completed task was made from. It has what the user had
+/// then, and nothing of the other tasks, since none was complete.
+#[cfg(feature = "nano-openai")]
+fn first_baseline(connection: &Connection, delivered: &[String]) -> Result<Option<String>> {
+    let mut completed = connection.prepare(
+        "SELECT json_extract(payload_json, '$.task_id') FROM events \
+         WHERE type = 'task_status_changed' \
+         AND json_extract(payload_json, '$.status') = 'complete' ORDER BY id",
+    )?;
+    let mut rows = completed.query([])?;
+    let first = loop {
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let task_id: String = row.get(0)?;
+        if delivered.contains(&task_id) {
+            break task_id;
+        }
+    };
+    let baseline = connection
+        .query_row(
+            "SELECT json_extract(events.payload_json, '$.baseline_tree') AS tree \
+             FROM events JOIN runs ON runs.id = events.run_id \
+             WHERE runs.task_id = ?1 AND events.type = 'run_started' AND tree IS NOT NULL \
+             ORDER BY events.id DESC LIMIT 1",
+            [first],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(baseline)
+}
+
+pub(super) async fn forget_spec_base_best_effort(root: &Path, spec_path: &str) {
+    let (root, reference) = (root.to_path_buf(), base_ref(spec_path));
+    let forgotten = tokio::task::spawn_blocking(move || {
+        // Git succeeds when there is no such reference.
+        git::output(&root, &["update-ref", "-d", &reference])
+    });
+    if let Ok(Err(error)) = forgotten.await {
+        warn!(
+            ?error,
+            spec_path, "failed to forget the project before a specification"
+        );
+    }
+}
+
+fn base_ref(spec_path: &str) -> String {
+    let digest = Sha256::digest(spec_path.replace('\\', "/").as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("refs/ferrus/specs/{name}")
+}
+
+/// Why there is nothing to review for a specification, if there is not. It may still be worked on.
+#[cfg(feature = "bridge")]
+pub(crate) async fn spec_review_blocker(
+    root: &Path,
+    spec_path: &str,
+    tasks: &[TaskRecord],
+) -> Result<Option<String>> {
+    let (workspace, linked) = (root.to_path_buf(), tasks.to_vec());
+    let delivered =
+        tokio::task::spawn_blocking(move || delivered_patches(&workspace, &linked)).await?;
+    Ok(if delivered.is_empty() {
+        Some("none of its tasks has changed the project yet".into())
+    } else if spec_base(root, spec_path, tasks).await?.is_none() {
+        Some("Git no longer has the project as it was before the first task".into())
+    } else {
+        None
+    })
+}
+
+/// Record what a review found, and queue the task that corrects it. Returns the ID of the task.
+#[cfg(feature = "nano-openai")]
+pub(crate) async fn save_spec_review(
+    run_id: &str,
+    spec_path: &str,
+    report: &str,
+    task: Option<&str>,
+) -> Result<Option<String>> {
+    let task_id = match task {
+        Some(description) => {
+            let task = create_pending_task_artifact(description, Some(spec_path), None).await?;
+            Some(task.id)
+        }
+        None => None,
+    };
+    let payload = serde_json::json!({
+        "spec_path": spec_path,
+        "report": report,
+        "task_id": task_id,
+    });
+    record_runtime_event(Some(run_id.to_owned()), REVIEWED, payload).await?;
+    Ok(task_id)
+}
+
+/// The last review of a specification.
+#[cfg(feature = "bridge")]
+pub(crate) async fn last_spec_review(spec_path: &str) -> Result<Option<SpecReview>> {
+    let database_path = current_database_path().await?;
+    let spec_path = spec_path.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<Option<SpecReview>> {
+        let connection = open_runtime_database(&database_path)?;
+        let mut statement = connection.prepare(
+            "SELECT type, created_at, json_extract(payload_json, '$.report'), \
+                    json_extract(payload_json, '$.task_id') \
+             FROM events WHERE type IN (?1, ?2) \
+             AND json_extract(payload_json, '$.spec_path') = ?3 ORDER BY id DESC",
+        )?;
+        let mut rows = statement.query(params![REVIEWED, ARCHIVED, spec_path])?;
+        let mut archived = false;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(0)? == ARCHIVED {
+                archived = true;
+                continue;
+            }
+
+            return Ok(Some(SpecReview {
+                reviewed_at: row.get(1)?,
+                report: row.get(2)?,
+                task_id: row.get(3)?,
+                archived,
+            }));
+        }
+        Ok(None)
+    })
+    .await?
+}

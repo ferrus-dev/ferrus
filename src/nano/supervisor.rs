@@ -11,6 +11,7 @@ use super::{
     native::NativeTools,
     provider::Provider,
     providers::openai::OpenAi,
+    replay::saves_definition,
     session::*,
     tools::*,
     wire::Decision,
@@ -27,6 +28,7 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
 mod artifacts;
+mod review;
 
 const AUTHORING_BYTES: usize = 24 * 1024;
 
@@ -35,7 +37,8 @@ pub(crate) struct Definition {
     pub mode: DefinitionMode,
     pub prompt: Option<String>,
     pub task_count: usize,
-    /// The specification to archive or to prepare tasks for, in place of the selected one.
+    /// The specification to archive, to review, or to prepare tasks for, in place of the selected
+    /// one.
     pub spec: Option<String>,
     /// The milestones of `spec` to prepare tasks for, one task for each.
     pub milestones: Vec<String>,
@@ -45,7 +48,8 @@ pub(crate) struct Definition {
 struct Scope {
     binding: Binding,
     mode: DefinitionMode,
-    archive_path: Option<String>,
+    /// The specification an archive or a review session is for.
+    spec_path: Option<String>,
     /// The launch named the specification, so the selection may be another.
     named: bool,
     /// The only milestones a task may be for, when the launch named them.
@@ -82,10 +86,10 @@ impl Scope {
             matches!(&self.binding, Binding::Interactive { definition: Some(mode), .. } if *mode == self.mode),
             "Supervisor profile requires a matching taskless Supervisor binding"
         );
-        if self.mode == DefinitionMode::Archive && !self.named {
+        if is_for_one_spec(self.mode) && !self.named {
             ensure!(
-                project::read_project_selection().await?.selected_spec == self.archive_path,
-                "Selected archive specification changed; start a new archive session"
+                project::read_project_selection().await?.selected_spec == self.spec_path,
+                "The selected specification changed; start a new session"
             );
         }
 
@@ -100,18 +104,24 @@ impl Scope {
                 (Operation::Enqueue(_), DefinitionMode::Task)
                     | (Operation::Spec(_), DefinitionMode::Spec)
                     | (Operation::Archive(_), DefinitionMode::Archive)
+                    | (Operation::Review(_), DefinitionMode::SpecReview)
             ),
             "Tool is unavailable in this Supervisor profile"
         );
         if let Operation::Archive(input) = &operation {
             ensure!(
-                self.archive_path.as_deref() == Some(input.spec_path.as_str()),
+                self.spec_path.as_deref() == Some(input.spec_path.as_str()),
                 "Archive request must target the specification pinned at launch"
             );
         }
 
         Ok(operation)
     }
+}
+
+/// These sessions work on one specification, and end with one proposal for it.
+fn is_for_one_spec(mode: DefinitionMode) -> bool {
+    matches!(mode, DefinitionMode::Archive | DefinitionMode::SpecReview)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,6 +144,7 @@ enum Operation {
     Enqueue(TaskInput),
     Spec(String),
     Archive(ArchiveInput),
+    Review(review::Review),
 }
 
 impl Operation {
@@ -151,6 +162,7 @@ impl Operation {
             Self::Archive(input) => {
                 format!("Specification: {}\n\n{}", input.spec_path, input.outcome)
             }
+            Self::Review(review) => review.preview(),
         }
     }
 
@@ -210,6 +222,7 @@ impl Operation {
                 );
                 Self::Archive(input)
             }
+            review::FINISH => Self::Review(review::Review::parse(arguments)?),
             _ => anyhow::bail!("Not an authoring operation"),
         })
     }
@@ -243,7 +256,7 @@ impl Operation {
         Ok(())
     }
 
-    async fn run(self) -> Result<Value> {
+    async fn run(self, scope: &Scope) -> Result<Value> {
         let saved = |message: String| json!({"status":"definition_saved", "message":message});
         Ok(match self {
             Self::Enqueue(input) => {
@@ -266,12 +279,13 @@ impl Operation {
                 value["path"] = path.into();
                 value
             }
+            Self::Review(review) => {
+                let path = scope.spec_path.clone();
+                let path = path.context("The review is not for a specification")?;
+                review.save(scope.binding.run_id(), path).await?
+            }
         })
     }
-}
-
-fn authoring_name(name: &str) -> bool {
-    matches!(name, "enqueue_task" | "create_spec" | "archive_spec")
 }
 
 fn readable(name: &str) -> bool {
@@ -285,6 +299,8 @@ struct SupervisorTools {
     operation_schema: Value,
     native: NativeTools<commands::TrustedLocal>,
     scope: Scope,
+    /// What a review session has read last.
+    changes: Option<review::Changes>,
     goal: usize,
     saved: usize,
     pending: Option<tokio::task::JoinHandle<Result<Value>>>,
@@ -315,7 +331,7 @@ impl SupervisorTools {
             Ok(super::workspace::instruction_file(root, path, 12 * 1024)?.map(|(text, _)| text))
         };
         let selected = match (self.scope.mode, &self.scope.milestones) {
-            (DefinitionMode::Archive, _) => self.scope.archive_path.clone(),
+            (mode, _) if is_for_one_spec(mode) => self.scope.spec_path.clone(),
             (_, Some(milestones)) => Some(milestones.spec_path.clone()),
             _ => project::read_project_selection().await?.selected_spec,
         };
@@ -325,7 +341,7 @@ impl SupervisorTools {
             Vec::new()
         };
         let mut skipped_failed_tasks = 0;
-        if self.scope.mode == DefinitionMode::Archive {
+        if is_for_one_spec(self.scope.mode) {
             let count = tasks.len();
             tasks.retain(|task| task.status != "failed");
             skipped_failed_tasks = count - tasks.len();
@@ -376,8 +392,12 @@ impl Tools for SupervisorTools {
             });
         }
 
-        if self.scope.mode == DefinitionMode::Archive {
+        if is_for_one_spec(self.scope.mode) {
             tools.push(artifacts::descriptor());
+        }
+
+        if self.scope.mode == DefinitionMode::SpecReview {
+            tools.push(review::changes_descriptor());
         }
 
         tools
@@ -392,7 +412,15 @@ impl Tools for SupervisorTools {
             artifacts::parse(arguments)
                 .map(|_| ())
                 .map_err(|_| ToolError::InvalidArguments)
-        } else if authoring_name(name) {
+        } else if name == review::CHANGES {
+            review::Page::parse(arguments).map(|_| ())
+        } else if name == review::FINISH {
+            review::Review::parse(arguments)
+                .map(|_| ())
+                .map_err(|error| ToolError::Arguments {
+                    message: error.to_string(),
+                })
+        } else if saves_definition(name) {
             self.scope
                 .operation(&ValidatedCall {
                     call_id: String::new(),
@@ -444,7 +472,12 @@ impl Tools for SupervisorTools {
             };
         }
 
-        if authoring_name(&call.name) {
+        if call.name == review::CHANGES {
+            return review::read_changes(&mut self.changes, &self.scope, &call.arguments, stop)
+                .await;
+        }
+
+        if saves_definition(&call.name) {
             let operation = match self.scope.operation(call) {
                 Ok(operation) => operation,
                 Err(_) => return ToolOutcome::Failed(ToolError::InvalidArguments),
@@ -465,7 +498,7 @@ impl Tools for SupervisorTools {
                 )
                 .await?;
                 scope.check().await?;
-                operation.run().await
+                operation.run(&scope).await
             }));
             self.finish_operation().await
         } else if call.name == "definition_context" {
@@ -542,7 +575,7 @@ struct SupervisorHost {
 impl Host for SupervisorHost {
     async fn authorize(&mut self, call: &ValidatedCall) -> Result<(), ToolError> {
         self.scope.check().await.map_err(|_| ToolError::Denied)?;
-        if authoring_name(&call.name) {
+        if saves_definition(&call.name) {
             let operation = self.scope.operation(call).map_err(|_| ToolError::Denied)?;
             operation.preflight(&self.scope).await.map_err(|error| {
                 ToolError::Lifecycle(
@@ -671,7 +704,8 @@ async fn run_bound(
     config: PathBuf,
     model: Option<String>,
 ) -> Result<()> {
-    let settings = super::agent::load_config(&config, model.as_deref())?;
+    let settings =
+        super::agent::load_config(&config, super::agent::Role::Supervisor, model.as_deref())?;
     let limits = settings.limits();
     let journal = FileJournal::create(binding.data_dir(), binding.run_id(), Quotas::default())?;
     let stop = Cancellation::default();
@@ -783,11 +817,11 @@ async fn prepare<P: Provider, J: Journal>(
     );
     ensure!(
         match mode {
-            DefinitionMode::Archive => milestones.is_empty(),
+            mode if is_for_one_spec(mode) => milestones.is_empty(),
             DefinitionMode::Task => spec.is_some() != milestones.is_empty(),
             _ => spec.is_none() && milestones.is_empty(),
         },
-        "Only an archive session, or a task session with its milestones, is for one specification"
+        "Only an archive or a review, or a task session with its milestones, is for one specification"
     );
     ensure!(
         milestones.is_empty() || milestones.len() == task_count,
@@ -805,20 +839,21 @@ async fn prepare<P: Provider, J: Journal>(
                 spec_path,
                 ids: milestones,
             }),
-        archive_path: match spec {
+        spec_path: match spec {
             Some(spec) => Some(spec),
             None => project::read_project_selection().await?.selected_spec,
         },
     };
     ensure!(
-        mode != DefinitionMode::Archive || scope.archive_path.is_some(),
-        "Archive mode requires a selected specification"
+        !is_for_one_spec(mode) || scope.spec_path.is_some(),
+        "This mode requires a selected specification"
     );
     scope.check().await?;
     let tools = SupervisorTools {
         operation_schema: definition_schema(mode)?,
         native,
         scope: scope.clone(),
+        changes: None,
         goal: match mode {
             DefinitionMode::Plan => 0,
             DefinitionMode::Task => task_count,
@@ -863,6 +898,7 @@ pub(crate) fn profile_of(input: &str) -> Option<DefinitionMode> {
         DefinitionMode::Task,
         DefinitionMode::Spec,
         DefinitionMode::Archive,
+        DefinitionMode::SpecReview,
     ]
     .into_iter()
     .find(|mode| mode.as_str() == name)
@@ -894,6 +930,11 @@ fn definition_operation(
             "archive_spec",
             "Propose an Outcome for the selected specification. The host displays it for user review and archives only after confirmation.",
             archive_spec::INPUT_SCHEMA,
+        )),
+        DefinitionMode::SpecReview => Some((
+            review::FINISH,
+            review::FINISH_DESCRIPTION,
+            review::FINISH_SCHEMA,
         )),
     }
 }

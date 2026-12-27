@@ -1,6 +1,6 @@
 //! Typed projection of a Nano journal for the conversation view.
 
-use super::io::Output;
+use super::{io::Output, provider::shown};
 use crate::nano::{
     conversation::{Records, outcome_text},
     session::{EndReason, LimitKind, SessionEvent},
@@ -8,7 +8,7 @@ use crate::nano::{
     wire::{self, ObservedEvents},
 };
 use anyhow::Result;
-use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, Origin, TranscriptUpdate};
+use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, ModelChoice, Origin, TranscriptUpdate};
 use std::path::PathBuf;
 
 const ENTRY_BYTES: usize = 256 * 1024;
@@ -21,6 +21,7 @@ pub(super) struct Shown {
     records: Records,
     reset: bool,
     progress: Progress,
+    model: Option<ModelChoice>,
     tokens: u64,
     live: bool,
     rejected: Option<String>,
@@ -81,6 +82,7 @@ impl Shown {
                 activity: Activity::Starting,
                 draft: None,
             },
+            model: None,
             tokens: 0,
             live: false,
             rejected: None,
@@ -111,7 +113,8 @@ impl Shown {
     pub(super) fn poll(&mut self, live: bool, running: bool) -> Result<Option<TranscriptUpdate>> {
         let mut entries = Vec::new();
         let mut accepted = Vec::new();
-        let (progress, tokens) = (&mut self.progress, &mut self.tokens);
+        let (progress, model) = (&mut self.progress, &mut self.model);
+        let tokens = &mut self.tokens;
         let mut changed = self.reset;
         for _ in 0..BATCHES {
             let more = self.records.poll(|record| {
@@ -121,6 +124,10 @@ impl Shown {
                 } = &record.event
                 {
                     accepted.push(id.clone());
+                }
+
+                if let Some(choice) = model_of(&record.event) {
+                    *model = Some(choice);
                 }
 
                 entries.extend(progress.follow(&record.event));
@@ -152,10 +159,21 @@ impl Shown {
             accepted,
             rejected: self.rejected.take(),
             activity: self.progress.activity.clone(),
+            model: self.model.clone(),
             tokens: self.tokens,
             live,
         }))
     }
+}
+
+/// The model that the requests after this event go to.
+fn model_of(event: &SessionEvent) -> Option<ModelChoice> {
+    let choice = match event {
+        SessionEvent::Started { provider, .. } => provider.as_ref()?.choice(),
+        SessionEvent::ModelChosen { choice } => choice.clone(),
+        _ => return None,
+    };
+    Some(shown(choice.model, choice.reasoning_effort))
 }
 
 fn activity_of(event: &SessionEvent) -> Option<Activity> {
@@ -219,13 +237,12 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
                 None => format!("{error:?}"),
             },
         },
-        SessionEvent::ToolIntent { call_id, call, .. }
-            if let Some((text, origin)) = proposal(call) =>
-        {
+        SessionEvent::ToolIntent { call_id, call, .. } if let Some(proposal) = proposal(call) => {
             Entry::Draft {
                 id: call_id.clone(),
-                text,
-                origin,
+                text: proposal.text,
+                origin: proposal.origin,
+                fix_task: proposal.fix_task,
             }
         }
         SessionEvent::ToolIntent { call_id, call, .. } => Entry::ToolCall {
@@ -242,13 +259,21 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
     })
 }
 
-/// The text a call proposes to save, and the milestone it is for when it is a task. Nano shows it
-/// whole: its size is limited.
-fn proposal(call: &ToolCall) -> Option<(String, Option<Origin>)> {
+struct Proposal {
+    text: String,
+    /// The milestone it is for when it is a task.
+    origin: Option<Origin>,
+    /// The task that comes with a review.
+    fix_task: Option<String>,
+}
+
+/// What a call proposes to save. Nano shows it whole: its size is limited.
+fn proposal(call: &ToolCall) -> Option<Proposal> {
     let field = match call.name.as_str() {
         "create_spec" => "/markdown",
         "archive_spec" => "/input/outcome",
         "enqueue_task" => "/input/description",
+        "finish_review" => "/report",
         _ => return None,
     };
     let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
@@ -257,22 +282,32 @@ fn proposal(call: &ToolCall) -> Option<(String, Option<Origin>)> {
         "enqueue_task" => text("/input/spec_path").zip(text("/input/milestone_id")),
         _ => None,
     };
-    Some((
-        text(field)?,
-        origin.map(|(spec_path, milestone_id)| Origin {
+    let fix_task = match call.name.as_str() {
+        "finish_review" => text("/fix_task").filter(|task| !task.trim().is_empty()),
+        _ => None,
+    };
+    Some(Proposal {
+        text: text(field)?,
+        origin: origin.map(|(spec_path, milestone_id)| Origin {
             spec_path,
             milestone_id,
         }),
-    ))
+        fix_task,
+    })
 }
 
 fn decided(outcome: &ToolOutcome) -> DraftOutcome {
     match outcome {
-        ToolOutcome::Success(value) => match value["task_id"].as_str() {
-            Some(task_id) => DraftOutcome::Queued {
+        ToolOutcome::Success(value) => match (value["reviewed"].as_str(), value["task_id"].as_str())
+        {
+            (Some(path), task_id) => DraftOutcome::Reviewed {
+                path: path.to_owned(),
+                task_id: task_id.map(str::to_owned),
+            },
+            (None, Some(task_id)) => DraftOutcome::Queued {
                 task_id: task_id.to_owned(),
             },
-            None => DraftOutcome::Saved {
+            (None, None) => DraftOutcome::Saved {
                 path: value["path"].as_str().unwrap_or_default().to_owned(),
             },
         },

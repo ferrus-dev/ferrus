@@ -2,7 +2,7 @@
 
 use super::{
     private,
-    provider::{ProviderSettings, ReasoningEffort},
+    provider::{ModelChoice, ProviderSettings, ReasoningEffort, valid_model},
     session::Limits,
 };
 use anyhow::{Context, Result, ensure};
@@ -25,13 +25,16 @@ pub(crate) struct Config {
     pub context_tokens: Option<u64>,
     /// Optional per-response ceiling; otherwise the engine selects a budgeted cap.
     pub max_output_tokens: Option<u64>,
-    /// Cumulative input/output allowance for a work phase, not the context window.
-    #[serde(default = "default_session_tokens")]
-    pub session_tokens: u64,
+    /// Cumulative input/output allowance for a work phase, not the context window. Omit for no limit.
+    pub session_tokens: Option<u64>,
+    /// How many requests a work phase may make. Omit for no limit.
+    pub session_requests: Option<u64>,
     /// How many minutes a session may take, its waits for the user included. Omit for no limit.
     pub session_minutes: Option<u64>,
     pub temperature: Option<f64>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// What the Supervisor uses in place of `model` and `reasoning_effort`.
+    pub supervisor: Option<ModelChoice>,
     #[serde(default = "default_timeout")]
     pub request_timeout_ms: u64,
     #[serde(default = "default_wire")]
@@ -59,16 +62,13 @@ fn default_enabled() -> bool {
     true
 }
 
-fn default_session_tokens() -> u64 {
-    Limits::default().tokens
-}
-
 fn default_timeout() -> u64 {
     120_000
 }
 
+/// Each piece of a streamed answer comes in an envelope many times its size.
 fn default_wire() -> usize {
-    4 * 1024 * 1024
+    64 * 1024 * 1024
 }
 
 fn default_event() -> usize {
@@ -88,6 +88,7 @@ impl Config {
     pub(crate) fn limits(&self) -> Limits {
         Limits {
             tokens: self.session_tokens,
+            model_turns: self.session_requests,
             elapsed_ms: self
                 .session_minutes
                 .map(|minutes| minutes.saturating_mul(60_000)),
@@ -128,9 +129,7 @@ impl Config {
         );
 
         ensure!(
-            !self.model.trim().is_empty()
-                && self.model.len() <= 256
-                && !self.model.chars().any(char::is_control),
+            valid_model(&self.model) && self.supervisor.as_ref().is_none_or(ModelChoice::is_valid),
             "Invalid model identifier"
         );
 
@@ -149,7 +148,15 @@ impl Config {
             "Invalid temperature"
         );
 
-        ensure!(self.session_tokens > 0, "Invalid session token budget");
+        ensure!(
+            self.session_tokens.is_none_or(|limit| limit > 0),
+            "Invalid session token budget"
+        );
+
+        ensure!(
+            self.session_requests.is_none_or(|limit| limit > 0),
+            "Invalid session request limit"
+        );
 
         ensure!(
             self.session_minutes

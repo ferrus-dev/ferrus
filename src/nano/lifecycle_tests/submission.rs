@@ -55,7 +55,7 @@ async fn live_lm_studio_managed_graph_edit_check_and_submit() {
         identity(RUN),
         Limits {
             elapsed_ms: Some(if case.is_some() { 600_000 } else { 180_000 }),
-            model_turns: if case.is_some() { 32 } else { 12 },
+            model_turns: Some(if case.is_some() { 32 } else { 12 }),
             tokens: config.session_tokens,
             ..Limits::default()
         },

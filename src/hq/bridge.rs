@@ -5,16 +5,21 @@
 //! a conversation or runs the queue.
 
 use super::*;
-use crate::{agents::DefinitionMode, config::HqAgentConfig};
+use crate::{
+    agents::DefinitionMode,
+    config::HqAgentConfig,
+    nano::agent::{Role, validate_config},
+};
 use agent_manager::NativeDefinition;
 use ferrus::bridge::{
-    self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
-    Request,
+    self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ModelChoice,
+    ProjectState, Request,
 };
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod checks;
 mod io;
 mod project;
 mod provider;
@@ -35,6 +40,7 @@ struct Bridge {
     shown: Option<transcript::Shown>,
     queue_running: bool,
     projector: project::Projector,
+    checks: checks::Checks,
     state: Option<ProjectState>,
     state_error: Option<String>,
     /// The last diagnostic already passed on, by run.
@@ -63,11 +69,14 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         shown: None,
         queue_running: false,
         projector: project::Projector::default(),
+        checks: checks::Checks::default(),
         state: None,
         state_error: None,
         notices: HashMap::new(),
     };
-    bridge.use_nano(None);
+    bridge.use_nano();
+    // Each task has the checks. A review of every one costs more than it finds.
+    bridge.ctx.reviews_tasks = false;
 
     let mut transcript_tick = interval(TRANSCRIPT_TICK);
     let mut state_tick = interval(STATE_TICK);
@@ -86,7 +95,9 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         }
     };
 
+    bridge.checks.stop().await;
     bridge.ctx.shutdown_all_headless().await;
+    bridge.ctx.finish_acceptances().await;
     drop(bridge);
     writer.finish().await;
     result
@@ -100,10 +111,11 @@ fn interval(period: Duration) -> tokio::time::Interval {
 
 impl Bridge {
     /// Select Nano for both roles in this process only; `ferrus.toml` keeps its agents.
-    fn use_nano(&mut self, model: Option<String>) {
+    /// The Nano settings say which model each role uses.
+    fn use_nano(&mut self) {
         let agent = HqAgentConfig {
             agent: crate::nano::agent::NAME.into(),
-            model,
+            model: None,
         };
         self.ctx.set_hq_config(&HqConfig {
             supervisor: agent.clone(),
@@ -127,8 +139,7 @@ impl Bridge {
                 kind,
                 spec,
                 milestones,
-                model,
-            } => self.start_conversation(kind, spec, milestones, model).await,
+            } => self.start_conversation(kind, spec, milestones).await,
             Action::OpenConversation { run_id } => self.open_conversation(run_id),
             Action::CloseConversation => {
                 self.shown = None;
@@ -139,6 +150,7 @@ impl Bridge {
                 input_id,
                 text,
             } => self.send_message(&run_id, input_id, text),
+            Action::ChooseModel { run_id, choice } => self.choose_model(&run_id, &choice),
             Action::CancelConversation { run_id } => self.cancel_conversation(&run_id),
             Action::SaveDraft { run_id, draft_id } => self.save_draft(&run_id, draft_id),
             Action::ListSpecs => specs::list().await.map(|specs| Answer::Specs { specs }),
@@ -162,9 +174,37 @@ impl Bridge {
                 .answer_scoped_human_question_for_task(text, Some(&task_id))
                 .await
                 .map(|()| Answer::Done),
+            Action::RestartTask { task_id } => {
+                let restarted = project::restart_task(&task_id).await;
+                if restarted.is_ok() {
+                    self.ctx.nano_paused_tasks.remove(&task_id);
+                }
+
+                restarted.map(|()| Answer::Done)
+            }
             Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
+            Action::ReadChecks => checks::read().await.map(|toml| Answer::Checks { toml }),
+            Action::SaveChecks { toml } => checks::save(&toml)
+                .await
+                .map(|toml| Answer::Checks { toml }),
+            Action::SuggestChecks { toml } => {
+                let root = self.root.clone();
+                return self.spawn(id, async move {
+                    let toml = checks::suggest(&root, &toml).await?;
+                    Ok(Answer::Checks { toml })
+                });
+            }
+            Action::RunChecks => self
+                .checks
+                .start(self.root.clone(), self.data_dir.clone())
+                .await
+                .map(|()| Answer::Done),
+            Action::StopChecks => {
+                self.checks.stop().await;
+                Ok(Answer::Done)
+            }
             Action::InitGit => project::init_repository().await.map(|()| Answer::Done),
-            Action::SetQueue { running, model } => self.set_queue(running, model).await,
+            Action::SetQueue { running } => self.set_queue(running).await,
             Action::ReadProvider => provider::read().map(|provider| Answer::Provider { provider }),
             Action::SaveProvider { provider, key } => {
                 provider::save(&provider, &key).map(|provider| Answer::Provider { provider })
@@ -261,7 +301,6 @@ impl Bridge {
         kind: ConversationKind,
         spec: Option<String>,
         milestones: Vec<String>,
-        model: Option<String>,
     ) -> Result<Answer> {
         // A specification that is not ready for it must not end the conversation in its place.
         let definition = match (kind, spec) {
@@ -287,7 +326,16 @@ impl Bridge {
                     milestones,
                 })
             }
-            (ConversationKind::Archive | ConversationKind::Tasks, None) => {
+            (ConversationKind::Review, Some(path)) => Some(NativeDefinition {
+                mode: DefinitionMode::SpecReview,
+                prompt: specs::review_prompt(&path).await?,
+                spec: Some(path),
+                milestones: Vec::new(),
+            }),
+            (
+                ConversationKind::Archive | ConversationKind::Tasks | ConversationKind::Review,
+                None,
+            ) => {
                 anyhow::bail!("Which specification is it for?")
             }
         };
@@ -298,7 +346,6 @@ impl Bridge {
         self.end_conversation(&name).await?;
         // A bridge that crashed leaves a run holding the workspace slot until recovery.
         crate::project::recover_runtime_state().await?;
-        self.use_nano(model);
         self.ctx.reap_exited_headless().await;
         if let Some(definition) = definition {
             if definition.mode == DefinitionMode::Spec {
@@ -317,8 +364,8 @@ impl Bridge {
         self.open_conversation(view.run_id.clone())
     }
 
-    /// The same session as `/spec`, `/archive-spec`, or `/run` in HQ, with its confirmations in the
-    /// frontend.
+    /// The same session as `/spec`, `/archive-spec`, or `/run` in HQ, or the review of a whole
+    /// specification, with its confirmations in the frontend.
     async fn start_definition(
         &mut self,
         name: String,
@@ -393,6 +440,13 @@ impl Bridge {
         Ok(Answer::Done)
     }
 
+    /// Only this session changes its model: the queue and other conversations keep theirs.
+    fn choose_model(&self, run_id: &str, choice: &ModelChoice) -> Result<Answer> {
+        self.live_control(run_id)?
+            .choose(provider::chosen(choice)?)?;
+        Ok(Answer::Done)
+    }
+
     fn save_draft(&self, run_id: &str, draft_id: String) -> Result<Answer> {
         let control = self.live_control(run_id)?;
         // A session that has just ended may still be alive for a moment.
@@ -440,20 +494,17 @@ impl Bridge {
         Ok(Answer::Done)
     }
 
-    async fn set_queue(&mut self, running: bool, model: Option<String>) -> Result<Answer> {
+    async fn set_queue(&mut self, running: bool) -> Result<Answer> {
         if running && !self.queue_running {
-            // Without worktrees Nano would edit the workspace, and could not review the result.
+            // Without worktrees Nano would edit the workspace itself.
             anyhow::ensure!(
                 project::has_repository().await,
                 "Tasks need a Git repository. Create one in this project first."
             );
-            anyhow::ensure!(
-                project::graph_enabled().await?,
-                "Nano reviews need the repository graph. Turn it on first."
-            );
-            self.use_nano(model);
-            crate::nano::agent::validate_config(None, None)
-                .context("Set up the model provider in Settings first")?;
+            for role in [Role::Executor, Role::Supervisor] {
+                validate_config(None, role, None)
+                    .context("Set up the model provider in Settings first")?;
+            }
             crate::project::recover_runtime_state().await?;
             reconcile_agent_pids().await;
             self.ctx.seed_completed_task_announcements().await?;
@@ -465,7 +516,7 @@ impl Bridge {
     }
 
     async fn schedule(&mut self) {
-        self.report_exits();
+        self.report_exits().await;
         self.ctx.reap_exited_headless().await;
         if self.queue_running
             && let Err(error) = self.ctx.reconcile_runtime_schedule().await
@@ -477,22 +528,22 @@ impl Bridge {
         }
     }
 
-    /// A process that dies before its journal ends has no other way to say why.
-    fn report_exits(&mut self) {
+    /// Say why a process ended badly: a failed task knows, and any other has only its log.
+    async fn report_exits(&mut self) {
         for handle in self.ctx.headless.values() {
-            let Some(code) = *handle.exit_rx.borrow() else {
+            let exit = *handle.exit_rx.borrow();
+            let Some(code) = exit.filter(|code| *code != 0) else {
                 continue;
             };
-            if code != 0 {
-                self.output.notice(
-                    Level::Error,
-                    format!(
-                        "{} exited with code {code}. {}",
-                        handle.task_id.as_deref().unwrap_or("Nano"),
-                        io::log_hint(&handle.log_path)
-                    ),
-                );
-            }
+            let name = handle.task_id.as_deref().unwrap_or("Nano");
+            let text = match project::failure(handle.task_id.as_deref()).await {
+                Some(reason) => format!("{name} failed. {reason}"),
+                None => format!(
+                    "{name} exited with code {code}. {}",
+                    io::log_hint(&handle.log_path)
+                ),
+            };
+            self.output.notice(Level::Error, text);
         }
     }
 
@@ -558,6 +609,10 @@ impl Bridge {
             .await
         {
             Ok(state) => {
+                let state = ProjectState {
+                    check_run: self.checks.shown(),
+                    ..state
+                };
                 self.state_error = None;
                 if self.state.as_ref() != Some(&state) {
                     self.output.send(Event::Project {

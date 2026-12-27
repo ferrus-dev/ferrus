@@ -28,10 +28,11 @@ impl Default for Quotas {
     fn default() -> Self {
         Self {
             record_bytes: 512 * 1024,
-            journal_bytes: 16 * 1024 * 1024,
+            journal_bytes: 64 * 1024 * 1024,
             artifact_bytes: 1024 * 1024,
-            total_bytes: 32 * 1024 * 1024,
-            files: 256,
+            total_bytes: 96 * 1024 * 1024,
+            // Every turn leaves a checkpoint, and turns are not limited by default.
+            files: 16 * 1024,
         }
     }
 }

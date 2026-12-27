@@ -88,7 +88,7 @@ async fn uncompactable_request_reports_session_token_limit() {
         })
         .unwrap();
     let mut bounds = limits();
-    bounds.tokens = input - 1;
+    bounds.tokens = Some(input - 1);
     let (_dir, mut engine) = setup(provider, bounds);
     let end = run(&mut engine, &Cancellation::default()).await;
     assert_eq!(end.reason, EndReason::Limit(LimitKind::Tokens));
@@ -248,4 +248,38 @@ async fn only_a_configured_time_limit_ends_a_wait_for_the_user() {
             limit.is_none()
         );
     }
+}
+
+#[tokio::test]
+async fn without_configured_limits_only_the_work_ends_a_session() {
+    // More than the turns, tool calls, and stored checkpoints once allowed by default.
+    let turns = 260;
+    let mut script: Vec<_> = (0..turns)
+        .map(|turn| response("", vec![call("edit", turn)]))
+        .collect();
+    script.push(response("Done", vec![]));
+    let (_dir, mut engine) = setup(scripted(script), Limits::default());
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    assert!(end.durable);
+    assert_eq!(end.budget.tool_calls, turns as u64);
+}
+
+#[tokio::test]
+async fn a_model_has_several_tries_to_correct_a_call() {
+    let wrong = |id: &str| {
+        let mut call = call(id, 1);
+        call.arguments = "{}".into();
+        response("", vec![call])
+    };
+    let mut turns: Vec<_> = ["a", "b", "c", "d", "e"].map(wrong).into();
+    turns.push(response("", vec![call("right", 1)]));
+    turns.push(response("Done", vec![]));
+    let (_dir, mut engine) = setup(scripted(turns), Limits::default());
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    assert_eq!(engine.tools.effects.lock().unwrap().len(), 1);
+
+    let answers = serde_json::to_string(&engine.provider.requests[1].messages).unwrap();
+    assert!(answers.contains("value is missing."), "{answers}");
 }

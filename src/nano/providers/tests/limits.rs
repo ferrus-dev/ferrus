@@ -76,7 +76,7 @@ async fn unknown_context_does_not_limit_engine_requests_to_the_old_default() {
     assert_eq!(requests[0].1["messages"][1]["content"], text);
     assert_eq!(
         requests[0].1["max_tokens"],
-        Limits::default().response_bytes
+        crate::nano::session::OUTPUT_TOKENS
     );
     assert!(requests[0].1.get("temperature").is_none());
     assert!(crate::nano::replay::Replay::from_records(&engine.host.records).is_ok());

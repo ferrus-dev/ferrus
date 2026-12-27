@@ -271,7 +271,7 @@ impl Config {
         Self::from_toml(&contents)
     }
 
-    fn from_toml(contents: &str) -> Result<Self> {
+    pub(crate) fn from_toml(contents: &str) -> Result<Self> {
         let raw: RawConfig = toml::from_str(contents).context("Failed to parse ferrus.toml")?;
         raw.try_into()
     }

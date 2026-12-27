@@ -1,5 +1,6 @@
 //! Managed process entry point. Stdout is reserved for the versioned event stream.
 
+use super::agent::Role;
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -97,7 +98,7 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             config,
             model,
         } => {
-            super::agent::validate_config(config.as_deref(), model.as_deref())?;
+            super::agent::validate_config(config.as_deref(), Role::Supervisor, model.as_deref())?;
             #[cfg(feature = "nano-openai")]
             {
                 let config = super::agent::config_path(config.as_deref())?;
@@ -163,7 +164,12 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         !no_native_context || seeds.is_empty(),
         "Native prefetch requires native context tools"
     );
-    super::agent::validate_config(config.as_deref(), model.as_deref())?;
+    let role = if supervise {
+        Role::Supervisor
+    } else {
+        Role::Executor
+    };
+    super::agent::validate_config(config.as_deref(), role, model.as_deref())?;
     #[cfg(feature = "nano-openai")]
     // Keep the session state off the CLI/main-thread stack, especially on Windows.
     return Box::pin(launch(
@@ -214,6 +220,10 @@ async fn launch(
     interactive: bool,
     profile: Profile,
 ) -> Result<()> {
+    let role = match profile {
+        Profile::Executor | Profile::Taskless => Role::Executor,
+        Profile::Supervisor | Profile::Definition(_) => Role::Supervisor,
+    };
     let taskless = matches!(profile, Profile::Taskless | Profile::Definition(_));
     let supervise = matches!(profile, Profile::Supervisor);
     let definition = match profile {
@@ -228,7 +238,7 @@ async fn launch(
         journal::{FileJournal, Quotas},
         native::NativeTools,
         providers::openai::OpenAi,
-        session::{EndReason, SessionIdentity},
+        session::{EndReason, LimitKind, SessionIdentity},
         tools::Cancellation,
         wire::{self, CommandKind, Event, ObservedJournal, Output},
         workspace,
@@ -238,9 +248,9 @@ async fn launch(
         sync::{Arc, Mutex},
         time::Duration,
     };
-    let settings = super::agent::load_config(&config, model.as_deref())?;
+    let settings = super::agent::load_config(&config, role, model.as_deref())?;
     let limits = settings.limits();
-    let token_limit = limits.tokens;
+    let configured = limits.clone();
     let working_set = working_set && settings.working_set_enabled;
     let native_context = native_context && settings.native_context_enabled;
     anyhow::ensure!(
@@ -311,6 +321,16 @@ async fn launch(
                         .is_err()
                     {
                         input_output.publish(Event::Error { code: rejection });
+                    }
+                }
+                Ok(Some(CommandKind::Choose(choice))) if choice.is_valid() => {
+                    if commands_tx
+                        .try_send(super::session::SessionCommand::Choose(choice))
+                        .is_err()
+                    {
+                        input_output.publish(Event::Error {
+                            code: "choice_refused".into(),
+                        });
                     }
                 }
                 Ok(Some(CommandKind::Decide(decision))) => {
@@ -400,11 +420,15 @@ async fn launch(
             end.durable,
             "Nano session could not durably record its outcome"
         );
-        if end.reason == EndReason::Limit(super::session::LimitKind::Tokens) {
-            anyhow::bail!(
-                "Nano cannot reserve another request within the work-phase token budget ({} consumed, {token_limit} limit). Configure session_tokens in nano.toml for a new work phase; context_tokens is the per-request window",
+        match (&end.reason, configured.tokens, configured.model_turns) {
+            (EndReason::Limit(LimitKind::Tokens), Some(limit), _) => anyhow::bail!(
+                "Nano cannot reserve another request within the work-phase token budget ({} consumed, {limit} limit). Configure session_tokens in nano.toml for a new work phase; context_tokens is the per-request window",
                 end.budget.tokens()
-            );
+            ),
+            (EndReason::Limit(LimitKind::ModelTurns), _, Some(limit)) => anyhow::bail!(
+                "Nano made the {limit} requests a work phase may make. Configure session_requests in nano.toml for a new work phase"
+            ),
+            _ => {}
         }
 
         anyhow::ensure!(

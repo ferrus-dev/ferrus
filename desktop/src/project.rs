@@ -6,7 +6,8 @@ use crate::{
     locate::Ferrus,
 };
 use ferrus::bridge::{
-    Activity, Answer, Command, ConversationKind, Event, Level, Milestone, ProjectState, Run,
+    Activity, Answer, Command, ConversationKind, Event, Level, Milestone, ModelChoice,
+    ProjectState, Provider, Run,
 };
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
@@ -19,6 +20,9 @@ pub struct Project {
     pub info: ferrus::bridge::Project,
     pub state: Option<ProjectState>,
     pub chat: Conversation,
+    /// The Nano settings and the models of the server, as a conversation page last read them.
+    pub provider: Option<Provider>,
+    pub models: Vec<String>,
     /// Why the project cannot be used, once its process has ended.
     pub failure: Option<SharedString>,
     ferrus: Ferrus,
@@ -44,6 +48,8 @@ impl Project {
             info,
             state: None,
             chat: Conversation::default(),
+            provider: None,
+            models: Vec::new(),
             failure: None,
             ferrus,
             link: None,
@@ -83,7 +89,7 @@ impl Project {
 
     fn receive(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         match incoming {
-            Incoming::Event(event) => self.handle(event, cx),
+            Incoming::Event(event) => self.handle(*event, cx),
             Incoming::Closed(reason) => {
                 // Dropping the link also fails the requests that still wait.
                 self.link = None;
@@ -148,11 +154,74 @@ impl Project {
         .detach();
     }
 
+    /// Read the Nano settings and the models of the server again.
+    pub fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        let provider = self.request(Command::ReadProvider);
+        let models = self.request(Command::ListModels {
+            base_url: None,
+            key: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Answer::Provider { provider }) = provider.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.provider = Some(provider);
+                    cx.notify();
+                });
+            }
+            // Without a list the model in use is the only choice. Settings say what is wrong.
+            let models = match models.await {
+                Ok(Answer::Models { models }) => models,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.models = models;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The model of the conversation on screen: chosen, in use, or the one it will start with.
+    pub fn model(&self) -> Option<&ModelChoice> {
+        let settings = self.provider.as_ref().filter(|saved| saved.configured);
+        self.chat
+            .choice
+            .as_ref()
+            .or(self.chat.model.as_ref())
+            .or(settings.map(|saved| saved.choice(self.chat.kind)))
+    }
+
+    /// Use another model in this conversation only. One that has not started keeps it until then.
+    pub fn choose_model(&mut self, choice: ModelChoice, cx: &mut Context<Self>) {
+        self.chat.choice = Some(choice.clone());
+        cx.notify();
+        let Some(run_id) = self.chat.run_id.clone() else {
+            return;
+        };
+        let chosen = self.request(Command::ChooseModel {
+            run_id: run_id.clone(),
+            choice: choice.clone(),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = chosen.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.chat.run_id == Some(run_id) && this.chat.choice == Some(choice) {
+                        this.chat.choice = None;
+                    }
+                    cx.emit(ProjectEvent::Notice(Level::Error, error.into()));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn open_conversation(&mut self, run_id: String, cx: &mut Context<Self>) {
         if self.chat.run_id.as_ref() == Some(&run_id) {
             return;
         }
         self.chat.pending.clear();
+        self.chat.choice = None;
         self.chat.kind = self.kind_of(&run_id);
         self.chat.spec = None;
         self.chat.open(run_id.clone());
@@ -189,6 +258,16 @@ impl Project {
         );
     }
 
+    /// Have Nano review everything that the tasks of a specification changed.
+    pub fn review(&mut self, path: String, title: &str, cx: &mut Context<Self>) {
+        self.new_conversation(ConversationKind::Review, cx);
+        self.chat.spec = Some(path);
+        self.say(
+            format!("Review \"{title}\": everything its tasks changed, as a whole."),
+            cx,
+        );
+    }
+
     /// Have Nano write a task for each of these milestones, for the user to approve.
     pub fn start_milestones(
         &mut self,
@@ -221,6 +300,7 @@ impl Project {
         let kind = self.chat.kind;
         let spec = self.chat.spec.clone();
         let milestones = self.chat.milestones.clone();
+        let choice = self.chat.choice.clone();
         cx.spawn(async move |this, cx| {
             let sent = async {
                 let run_id = match run_id {
@@ -230,7 +310,6 @@ impl Project {
                             kind,
                             spec,
                             milestones,
-                            model: None,
                         };
                         let answer = this
                             .update(cx, |this, _| this.request(command))
@@ -239,15 +318,21 @@ impl Project {
                         let Answer::Conversation { run_id } = answer else {
                             return Err("ferrus did not open a conversation".to_owned());
                         };
-                        this.update(cx, |this, cx| {
+                        let choose = this.update(cx, |this, cx| {
                             // Its first entries can arrive before this answer does.
                             if this.chat.run_id.as_ref() != Some(&run_id) {
                                 this.chat.open(run_id.clone());
                                 cx.emit(ProjectEvent::Started(run_id.clone()));
                                 cx.emit(ProjectEvent::Chat(Change::Reset));
                             }
-                        })
-                        .map_err(|_| GONE.to_owned())?;
+                            // It may have been chosen while the conversation started.
+                            let choice = this.chat.choice.clone().or(choice)?;
+                            let run_id = run_id.clone();
+                            Some(this.request(Command::ChooseModel { run_id, choice }))
+                        });
+                        if let Some(chosen) = choose.map_err(|_| GONE.to_owned())? {
+                            chosen.await?;
+                        }
                         run_id
                     }
                 };
@@ -275,6 +360,27 @@ impl Project {
         .detach();
     }
 
+    /// Put a failed task back to work, which takes a running queue.
+    pub fn restart_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        let restarted = self.request(Command::RestartTask { task_id });
+        cx.spawn(async move |this, cx| {
+            let started = async {
+                restarted.await?;
+                this.update(cx, |this, _| {
+                    this.request(Command::SetQueue { running: true })
+                })
+                .map_err(|_| GONE.to_owned())?
+                .await
+            };
+            if let Err(error) = started.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(ProjectEvent::Notice(Level::Error, error.into()));
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Save the draft on screen, once the queue runs when a task is to start at once.
     pub fn save_draft(&mut self, start: bool, cx: &mut Context<Self>) {
         let (Some(run_id), Some(draft)) = (&self.chat.run_id, self.chat.undecided()) else {
@@ -285,12 +391,7 @@ impl Project {
             run_id: run_id.clone(),
             draft_id: draft_id.clone(),
         };
-        let queue = start.then(|| {
-            self.request(Command::SetQueue {
-                running: true,
-                model: None,
-            })
-        });
+        let queue = start.then(|| self.request(Command::SetQueue { running: true }));
         let change = self.chat.save(Some(draft_id));
         cx.emit(ProjectEvent::Chat(change));
         cx.notify();

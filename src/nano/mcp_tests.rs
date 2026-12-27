@@ -359,11 +359,19 @@ async fn peer_results_fail_closed_and_keep_native_names_reserved() {
     let mut oversized = direct_peer("oversize", startup_timeout_ms, &[])
         .await
         .unwrap();
-    assert!(matches!(
-        oversized.execute(&call(), &Cancellation::default()).await,
-        ToolOutcome::Unknown(ToolError::OutputLimit)
-    ));
-    assert!(oversized.servers[0].client.is_none());
+    let ToolOutcome::Success(cut) = oversized.execute(&call(), &Cancellation::default()).await
+    else {
+        panic!("a long result is no failure");
+    };
+    let start = cut["text"].as_str().unwrap();
+    assert!(start.starts_with("xxx") && cut["note"].as_str().unwrap().contains("too long"));
+    assert_eq!(
+        cut["omitted_bytes"].as_u64().unwrap() as usize + start.len(),
+        100 * 1024
+    );
+    assert!(serde_json::to_vec(&cut).unwrap().len() <= MAX_RESULT_BYTES);
+    // The server goes on, and so does the session.
+    assert!(oversized.servers[0].client.is_some());
     assert!(oversized.shutdown().await);
 
     let mut invalid_output = direct_peer("invalid-output", startup_timeout_ms, &[])

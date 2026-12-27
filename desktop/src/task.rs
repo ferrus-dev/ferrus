@@ -2,16 +2,17 @@
 
 use crate::{
     changes::{self, Changes},
+    fold::{self, Foldable, Folds},
     project::{Project, ask},
     theme::{COLUMN_WIDTH, Colors},
     ui,
 };
 use ferrus::bridge::{Answer, Command, Run, TaskDetails};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
-use gpui_component::{Disableable, scroll::ScrollableElement, text::TextView};
+use gpui_component::{Disableable, scroll::ScrollableElement};
 
 /// Changed files listed on the page. All of them are listed beside the changes.
 const FILES: usize = 8;
@@ -23,6 +24,7 @@ pub struct TaskView {
     pub changes: Entity<Changes>,
     /// The status the details were read in: another one means other artifacts.
     status: Option<String>,
+    folds: Folds,
     _project: Subscription,
 }
 
@@ -52,6 +54,7 @@ impl TaskView {
             details: None,
             changes: cx.new(|_| Changes::new()),
             status: None,
+            folds: Folds::default(),
         };
         view.follow(window, cx);
         view
@@ -88,6 +91,34 @@ impl TaskView {
                 Err(error) => Err(error),
             });
         });
+    }
+
+    /// Why the task failed, and the way to go on.
+    fn failure(&self, reason: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.colors();
+        let task_id = self.task_id.clone();
+        // On the left, where a message in the corner does not cover it.
+        let restart = ui::small_button("restart", "Start again").on_click(cx.listener(
+            move |this, _, _, cx| {
+                let task_id = task_id.clone();
+                this.project
+                    .update(cx, |project, cx| project.restart_task(task_id, cx));
+            },
+        ));
+        ui::callout(colors.danger, cx)
+            .child(reason.unwrap_or_else(|| "The task failed.".into()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(restart)
+                    .child(ui::hint(
+                        "Nano goes on from the files it left, with fresh limits.",
+                        cx,
+                    )),
+            )
+            .into_any_element()
     }
 
     fn runs(&self, runs: &[Run], cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -179,14 +210,22 @@ impl TaskView {
     }
 }
 
-fn section(title: &'static str, text: Option<&String>, cx: &App) -> Option<AnyElement> {
-    let text = text.filter(|text| !text.trim().is_empty())?;
-    Some(
-        ui::card(cx)
-            .child(ui::caption(title, cx))
-            .child(TextView::markdown(title, text.clone()).selectable(true))
-            .into_any_element(),
-    )
+impl Foldable for TaskView {
+    fn folds(&mut self) -> &mut Folds {
+        &mut self.folds
+    }
+}
+
+impl TaskView {
+    fn section(
+        &mut self,
+        title: &'static str,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let text = text.filter(|text| !text.trim().is_empty())?;
+        Some(fold::card(title, title, text, self, cx))
+    }
 }
 
 impl Render for TaskView {
@@ -201,14 +240,14 @@ impl Render for TaskView {
                 .gap_3()
                 .child(ui::heading(task.title.clone(), cx).text_size(px(17.)))
                 .child(ui::badge(
-                    ui::status_name(&task.status),
+                    ui::task_status_name(&task.status),
                     ui::status_color(&task.status, cx),
                     cx,
                 ))
         });
         let failure = task
-            .and_then(|task| task.failure.clone())
-            .map(|reason| ui::callout(colors.danger, cx).child(reason));
+            .filter(|task| task.status == "failed")
+            .map(|task| self.failure(task.failure.clone(), cx));
         let column = div()
             .w_full()
             .max_w(px(COLUMN_WIDTH))
@@ -217,20 +256,16 @@ impl Render for TaskView {
             .gap_4()
             .children(head)
             .children(failure);
-        let column = match &self.details {
+        let column = match self.details.clone() {
             None => column.child(ui::hint("Reading the task...", cx)),
-            Some(Err(error)) => column.child(ui::callout(colors.danger, cx).child(error.clone())),
+            Some(Err(error)) => column.child(ui::callout(colors.danger, cx).child(error)),
             Some(Ok(details)) => column
-                .children(section("Task", Some(&details.task), cx))
+                .children(self.section("Task", Some(details.task), cx))
                 .children(self.runs(&state.runs, cx))
                 .children(self.changed_files(cx))
-                .children(section(
-                    "Integration problem",
-                    details.integration_error.as_ref(),
-                    cx,
-                ))
-                .children(section("Submission", details.submission.as_ref(), cx))
-                .children(section("Review", details.review.as_ref(), cx)),
+                .children(self.section("Integration problem", details.integration_error, cx))
+                .children(self.section("Submission", details.submission, cx))
+                .children(self.section("Why it came back", details.review, cx)),
         };
         div()
             .id("task")

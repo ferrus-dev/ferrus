@@ -331,7 +331,7 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
         insert_event_in_transaction(
             &transaction,
             None,
-            "spec_archived",
+            spec_review::ARCHIVED,
             &serde_json::json!({
                 "spec_path": spec_path_for_db,
                 "archive_dir": archive_dir_for_db,
@@ -351,6 +351,10 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
     let tasks_for_cleanup = tasks.clone();
     tokio::task::spawn_blocking(move || cleanup_checkout_archive_artifacts(&tasks_for_cleanup))
         .await??;
+    if let Ok(root) = canonical_project_root().await {
+        forget_spec_base_best_effort(&root, &spec_path).await;
+    }
+
     let archive_dir_for_handoff = archive_dir_text.clone();
     let database_path = registration.database_path.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {

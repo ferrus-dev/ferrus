@@ -133,7 +133,7 @@ impl Fixture {
                 scope: Scope {
                     binding: self.binding.clone(),
                     mode,
-                    archive_path: project::read_project_selection()
+                    spec_path: project::read_project_selection()
                         .await
                         .unwrap()
                         .selected_spec,
@@ -142,6 +142,7 @@ impl Fixture {
                 },
                 goal: 1,
                 saved: 0,
+                changes: None,
                 pending: None,
             },
             journal,
@@ -177,15 +178,27 @@ async fn profile_tools_and_exact_run_role_are_independent_of_model_requests() {
         (DefinitionMode::Task, Some("enqueue_task")),
         (DefinitionMode::Spec, Some("create_spec")),
         (DefinitionMode::Archive, Some("archive_spec")),
+        (DefinitionMode::SpecReview, Some(review::FINISH)),
     ] {
         let fixture = Fixture::new(mode).await;
         let (tools, _journal) = fixture.tools(mode).await;
         let names: Vec<_> = tools.descriptors().into_iter().map(|t| t.name).collect();
         assert_eq!(
             names.iter().any(|name| name == artifacts::NAME),
-            mode == DefinitionMode::Archive
+            is_for_one_spec(mode)
         );
-        for name in ["enqueue_task", "create_spec", "archive_spec"] {
+        assert_eq!(
+            names.iter().any(|name| name == review::CHANGES),
+            mode == DefinitionMode::SpecReview
+        );
+        for name in [
+            "enqueue_task",
+            "create_spec",
+            "archive_spec",
+            review::FINISH,
+        ] {
+            // The journal takes no other result for the end of the session.
+            assert!(saves_definition(name));
             assert_eq!(names.contains(&name.to_string()), operation == Some(name));
         }
 
@@ -505,7 +518,7 @@ async fn engine_journals_intent_before_approval_and_stops_after_confirmed_author
             scope: Scope {
                 binding: fixture.binding.clone(),
                 mode: DefinitionMode::Task,
-                archive_path: None,
+                spec_path: None,
                 named: false,
                 milestones: None,
             },
@@ -623,7 +636,7 @@ async fn specification_and_approved_archive_use_existing_selection_and_provenanc
     let scope = Scope {
         binding: fixture.binding.clone(),
         mode: DefinitionMode::Archive,
-        archive_path: Some(path.clone()),
+        spec_path: Some(path.clone()),
         named: false,
         milestones: None,
     };
@@ -633,6 +646,7 @@ async fn specification_and_approved_archive_use_existing_selection_and_provenanc
         scope,
         goal: 1,
         saved: 0,
+        changes: None,
         pending: None,
     };
     let context = archive.definition_context().await.unwrap();
@@ -963,3 +977,5 @@ async fn supervisor_failure_keeps_private_diagnostics_beside_the_journal() {
 
 #[path = "tests/milestones.rs"]
 mod milestones_tests;
+#[path = "tests/review.rs"]
+mod review_tests;

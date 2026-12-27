@@ -93,6 +93,11 @@ queues report an error; queued input is authoritative only once `UserInput` has 
 HQ supplies an optional `input_id` in steering frames and the journal records that ID on acceptance.
 Identified queue rejections survive progress/preview coalescing. Frames and old journals without
 input IDs remain readable.
+A `choose` command has a model and an optional reasoning level. It waits in the same queue and applies
+at the same safe boundary: a response that is being written is finished by the model that started it.
+Nano commits `ModelChosen` before the first request to the new model, and ignores a choice that changes
+nothing. The history, the budget, and the other provider settings stay. A full queue reports an error, and
+the session keeps its model.
 Cancellation bypasses queued steering. Stdout remains structured protocol; stderr remains diagnostics.
 HQ uses `ferrus nano run --interactive --taskless` for direct conversations. Task-bound launches
 use `--interactive` alone. Both use the private HQ protocol, not a standalone terminal UI.

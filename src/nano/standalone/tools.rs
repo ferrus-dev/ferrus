@@ -208,6 +208,10 @@ impl Tools for StandaloneTools {
     }
 
     async fn interrupted(&mut self) -> Option<ToolOutcome> {
+        if let Some(outcome) = self.coding.interrupted().await {
+            return Some(outcome);
+        }
+
         #[cfg(feature = "nano-mcp")]
         if let Some(mcp) = &mut self.mcp {
             return mcp.interrupted().await;

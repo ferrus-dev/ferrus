@@ -529,12 +529,14 @@ impl Desktop {
                 ConversationKind::Spec => "New specification".into(),
                 ConversationKind::Archive => "Archiving".into(),
                 ConversationKind::Tasks => "New tasks".into(),
+                ConversationKind::Review => "Reviewing".into(),
             });
             let icon = match chat.kind {
                 ConversationKind::Work => None,
                 ConversationKind::Spec => Some(IconName::ScrollText),
                 ConversationKind::Archive => Some(IconName::Archive),
                 ConversationKind::Tasks => Some(IconName::ListTodo),
+                ConversationKind::Review => Some(IconName::SearchCheck),
             };
             entry(("chat", index), active, cx)
                 .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(colors.dim)))

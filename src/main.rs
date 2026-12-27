@@ -4,9 +4,11 @@
 
 mod agent_id;
 mod agents;
+mod build_output;
 mod checks;
 mod cli;
 mod config;
+mod git;
 mod hq;
 mod legacy_state;
 mod shared;

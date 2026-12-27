@@ -676,6 +676,10 @@ pub(crate) struct HqContext {
     announced_unavailable_nano_reviews: HashSet<String>,
     nano_view: Option<crate::nano::conversation::View>,
     nano_paused_tasks: HashSet<String>,
+    /// Whether a Supervisor reviews each submission. Otherwise the host accepts what passes the checks.
+    reviews_tasks: bool,
+    /// Submissions the host is integrating, by task.
+    acceptances: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
 }
 
 mod context;

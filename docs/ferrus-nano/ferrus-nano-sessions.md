@@ -58,15 +58,20 @@ Defaults are initial safety limits, not calibrated performance targets:
 
 | Resource | Default |
 | --- | --- |
-| Model attempts, including retries | 64 |
-| Total reported/estimated/reserved tokens | 1,000,000 |
-| Tool calls, including rejected calls | 256 |
+| Model attempts, including retries | No limit; `session_requests` sets one |
+| Total reported/estimated/reserved tokens | No limit; `session_tokens` sets one |
+| Tool calls, including rejected calls | No limit |
 | Provider retries | 3 |
-| Consecutive failed or repeated calls / empty model turns | 3 |
+| Consecutive failed or repeated calls / empty model turns | 8 |
 | Elapsed time | No limit; `session_minutes` sets one |
 | Serialized context | 256 KiB |
-| Completed response and streamed fragments | 64 KiB |
+| Completed response and streamed fragments | 192 KiB |
+| Output one request asks for | 65,536 tokens |
 | Tool result | 32 KiB |
+
+A call whose arguments a tool refuses is answered with what is wrong: the missing fields, those of
+another type or out of range, and the list of what the tool takes. The answer is made from the schema
+of the tool and does not repeat the arguments.
 
 Empty streaming fragments consume a minimum byte of the streaming allowance; buffered fragments
 also yield so cancellation can run. The host checks context, call, and token budgets before new
@@ -124,10 +129,10 @@ ASCII tokens. Directories and files are owner-only: Unix uses 0700/0600 and veri
 ownership; Windows uses a protected owner-rights DACL without inherited grants. Reopen rejects
 symlinks, unexpected file types, and broad permissions. The writer holds an OS file lock.
 
-Per-session defaults are 512 KiB per JSON record, 16 MiB journal, 1 MiB per artifact, 32 MiB total
-storage, and 256 files. Artifacts and checkpoints share the byte/file quota. Serialization is
-bounded while writing into memory. Artifact writes are immutable; this slice performs no automatic
-retention/deletion or raw-session ingestion into project memory.
+Per-session defaults are 512 KiB per JSON record, 64 MiB journal, 1 MiB per artifact, 96 MiB total
+storage, and 16,384 files. Every turn leaves a checkpoint file. Artifacts and checkpoints share the
+byte/file quota. Serialization is bounded while writing into memory. Artifact writes are immutable;
+this slice performs no automatic retention/deletion or raw-session ingestion into project memory.
 Command spools use their separate session disk allowance and are not charged against journal
 storage on reopen; recovery validates that the spool directory remains private.
 

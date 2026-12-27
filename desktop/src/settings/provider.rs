@@ -1,55 +1,19 @@
 //! The model server and the limits of Nano, the same for every project.
 
-use super::field;
+use super::{field, model::ModelField};
 use crate::{
     project::{Project, ask},
     theme::Colors,
     ui,
 };
-use ferrus::bridge::{
-    Answer, Command, KeyChange, Level, Provider, REASONING_LEVELS, Secret, same_server,
-};
-use gpui::{AnyElement, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use ferrus::bridge::{Answer, Command, KeyChange, Level, Provider, Secret, same_server};
+use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
 use gpui_component::{
-    Disableable, Icon, IndexPath,
+    Disableable, Icon,
     button::Button,
     input::{Input, InputEvent, InputState},
-    searchable_list::{SearchableListItem, SearchableVec},
-    select::{Select, SelectEvent, SelectState},
 };
 use gpui_kit_assets::IconName;
-
-const SERVER_DEFAULT: &str = "server default";
-
-/// A row of the list of models.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Choice {
-    Listed(String),
-    /// The list does not have it: the user enters its ID.
-    Another,
-}
-
-impl SearchableListItem for Choice {
-    type Value = Self;
-
-    fn title(&self) -> SharedString {
-        match self {
-            Self::Listed(id) => id.clone().into(),
-            Self::Another => "Enter another ID...".into(),
-        }
-    }
-
-    fn value(&self) -> &Self::Value {
-        self
-    }
-
-    fn matches(&self, query: &str) -> bool {
-        match self {
-            Self::Listed(id) => id.to_lowercase().contains(&query.to_lowercase()),
-            Self::Another => true,
-        }
-    }
-}
 
 pub struct ProviderSettings {
     project: Entity<Project>,
@@ -58,80 +22,62 @@ pub struct ProviderSettings {
     key: Entity<InputState>,
     /// Saving removes the saved key.
     forget_key: bool,
-    /// The ID of the model, chosen or entered.
-    model: Entity<InputState>,
-    choices: Entity<SelectState<SearchableVec<Choice>>>,
-    reasoning: Entity<SelectState<Vec<SharedString>>>,
-    minutes: Entity<InputState>,
+    executor: Entity<ModelField>,
+    supervisor: Entity<ModelField>,
+    /// In the order of [`LIMITS`].
+    limits: [Entity<InputState>; 3],
     /// What is in the settings file. Until the form differs it follows the file.
     saved: Option<Provider>,
     models: Option<Result<Vec<String>, String>>,
-    /// The user enters the ID of the model although there is a list.
-    entering: bool,
     looking: bool,
     saving: bool,
-    _events: [Subscription; 4],
+    _events: Vec<Subscription>,
 }
+
+/// What a session can be limited in.
+const LIMITS: [&str; 3] = ["minutes", "tokens", "requests"];
 
 impl ProviderSettings {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:1234/v1"));
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let choices =
-            cx.new(|cx| SelectState::new(options(&[], ""), None, window, cx).searchable(true));
-        let levels = std::iter::once(SERVER_DEFAULT)
-            .chain(REASONING_LEVELS)
-            .map(SharedString::from)
-            .collect();
-        let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("No limit"));
-        Self {
-            _events: [
-                // What is wrong with the limit is said under the field.
-                cx.subscribe(&minutes, |_, _, event, cx| {
+        let limits =
+            LIMITS.map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("No limit")));
+        // What is wrong with a limit is said under the fields.
+        let mut events: Vec<_> = limits
+            .iter()
+            .map(|limit| {
+                cx.subscribe(limit, |_, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
-                }),
-                cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.look(window, cx),
-                    // The saved key may be for the server that was named before.
-                    InputEvent::Change => this.describe_key(window, cx),
-                    _ => {}
-                }),
-                cx.subscribe_in(&key, window, |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.look(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                }),
-                cx.subscribe_in(&choices, window, |this, _, event, window, cx| {
-                    let SelectEvent::Confirm(choice) = event;
-                    match choice {
-                        Some(Choice::Listed(id)) => {
-                            let id = id.clone();
-                            this.model
-                                .update(cx, |model, cx| model.set_value(id, window, cx));
-                        }
-                        Some(Choice::Another) => {
-                            this.entering = true;
-                            this.model.update(cx, |model, cx| model.focus(window, cx));
-                        }
-                        None => {}
-                    }
-                    cx.notify();
-                }),
-            ],
-            model: cx.new(|cx| InputState::new(window, cx).placeholder("The ID of the model")),
-            reasoning: cx
-                .new(|cx| SelectState::new(levels, Some(IndexPath::default()), window, cx)),
-            minutes,
+                })
+            })
+            .collect();
+        events.extend([
+            cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.look(window, cx),
+                // The saved key may be for the server that was named before.
+                InputEvent::Change => this.describe_key(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&key, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.look(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+        ]);
+        Self {
+            _events: events,
+            executor: cx.new(|cx| ModelField::new("Executor", false, window, cx)),
+            supervisor: cx.new(|cx| ModelField::new("Supervisor", true, window, cx)),
+            limits,
             project,
             url,
             key,
             forget_key: false,
-            choices,
             saved: None,
             models: None,
-            entering: false,
             looking: false,
             saving: false,
         }
@@ -168,21 +114,27 @@ impl ProviderSettings {
     }
 
     fn show(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
-        let minutes = provider
-            .session_minutes
-            .map_or_else(String::new, |minutes| minutes.to_string());
-        for (input, text) in [
-            (&self.url, provider.base_url.clone()),
-            (&self.model, provider.model.clone()),
-            (&self.minutes, minutes),
-            (&self.key, String::new()),
-        ] {
+        let limits = [
+            provider.session_minutes,
+            provider.session_tokens,
+            provider.session_requests,
+        ]
+        .map(|limit| limit.map_or_else(String::new, |limit| limit.to_string()));
+        let texts = [provider.base_url.clone(), String::new()].into_iter();
+        for (input, text) in [&self.url, &self.key]
+            .into_iter()
+            .chain(&self.limits)
+            .zip(texts.chain(limits))
+        {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        let level = provider.reasoning_effort.clone();
-        let level = level.map_or_else(|| SERVER_DEFAULT.into(), SharedString::from);
-        self.reasoning.update(cx, |reasoning, cx| {
-            reasoning.set_selected_value(&level, window, cx);
+        self.executor.update(cx, |field, cx| {
+            field.show(&provider.executor, false, window, cx);
+        });
+        self.supervisor.update(cx, |field, cx| {
+            let own = provider.supervisor.as_ref();
+            let choice = own.unwrap_or(&provider.executor);
+            field.show(choice, own.is_none(), window, cx);
         });
         self.forget_key = false;
         self.saved = Some(provider);
@@ -190,18 +142,16 @@ impl ProviderSettings {
         self.list(window, cx);
     }
 
-    /// Offer the models of the server, with the one in use always among them.
+    /// Offer the models of the server for both roles.
     fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let models = match &self.models {
-            Some(Ok(models)) => models.as_slice(),
-            _ => &[],
+            None => None,
+            Some(Ok(models)) => Some(models.as_slice()),
+            Some(Err(_)) => Some(&[][..]),
         };
-        let chosen = self.model.read(cx).value().trim().to_owned();
-        let options = options(models, &chosen);
-        self.choices.update(cx, |choices, cx| {
-            choices.set_items(options, window, cx);
-            choices.set_selected_value(&Choice::Listed(chosen), window, cx);
-        });
+        for field in [&self.executor, &self.supervisor] {
+            field.update(cx, |field, cx| field.list(models, window, cx));
+        }
     }
 
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,17 +185,25 @@ impl ProviderSettings {
 
     /// The settings as they stand in the form.
     fn form(&self, cx: &gpui::App) -> Result<Provider, String> {
-        let level = self.reasoning.read(cx).selected_value();
+        let [session_minutes, session_tokens, session_requests] = self.limits(cx)?;
         Ok(Provider {
             base_url: self.url.read(cx).value().trim().into(),
-            model: self.model.read(cx).value().trim().into(),
-            reasoning_effort: level
-                .filter(|level| *level != SERVER_DEFAULT)
-                .map(|level| level.to_string()),
-            session_minutes: minutes(&self.minutes.read(cx).value())?,
+            executor: self.executor.read(cx).value(cx).unwrap_or_default(),
+            supervisor: self.supervisor.read(cx).value(cx),
+            session_minutes,
+            session_tokens,
+            session_requests,
             configured: self.saved.as_ref().is_none_or(|saved| saved.configured),
             has_key: self.saved.as_ref().is_some_and(|saved| saved.has_key),
         })
+    }
+
+    fn limits(&self, cx: &gpui::App) -> Result<[Option<u64>; 3], String> {
+        let mut limits = [None; 3];
+        for ((limit, input), unit) in limits.iter_mut().zip(&self.limits).zip(LIMITS) {
+            *limit = parse_limit(&input.read(cx).value(), unit)?;
+        }
+        Ok(limits)
     }
 
     fn key_change(&self, cx: &gpui::App) -> KeyChange {
@@ -340,7 +298,6 @@ impl ProviderSettings {
                 this.saving = false;
                 match answer {
                     Ok(Answer::Provider { provider }) => {
-                        this.entering = false;
                         this.show(provider, window, cx);
                         ui::notify(
                             Level::Success,
@@ -358,31 +315,18 @@ impl ProviderSettings {
     }
 }
 
-fn options(models: &[String], chosen: &str) -> SearchableVec<Choice> {
-    SearchableVec::from(rows(models, chosen))
-}
-
-fn rows(models: &[String], chosen: &str) -> Vec<Choice> {
-    let unlisted = !chosen.is_empty() && models.iter().all(|model| model != chosen);
-    unlisted
-        .then(|| chosen.to_owned())
-        .into_iter()
-        .chain(models.iter().cloned())
-        .map(Choice::Listed)
-        .chain(std::iter::once(Choice::Another))
-        .collect()
-}
-
-/// The time limit in the field, where nothing is no limit.
-fn minutes(text: &str) -> Result<Option<u64>, String> {
-    let text = text.trim();
-    if text.is_empty() {
+/// The limit in a field, where nothing is no limit. Long numbers may have spaces.
+fn parse_limit(text: &str, unit: &str) -> Result<Option<u64>, String> {
+    let digits: String = text.split_whitespace().collect();
+    if digits.is_empty() {
         return Ok(None);
     }
 
-    match text.parse() {
-        Ok(minutes) if minutes > 0 => Ok(Some(minutes)),
-        _ => Err("Enter a whole number of minutes, or nothing for no limit.".into()),
+    match digits.parse() {
+        Ok(limit) if limit > 0 => Ok(Some(limit)),
+        _ => Err(format!(
+            "Enter a whole number of {unit}, or nothing for no limit."
+        )),
     }
 }
 
@@ -397,20 +341,7 @@ impl Render for ProviderSettings {
             )),
             _ => None,
         };
-        let model = if self.entering || problem.is_some() {
-            Input::new(&self.model).into_any_element()
-        } else {
-            Select::new(&self.choices)
-                .placeholder(if self.looking {
-                    "Asking the server for its models..."
-                } else {
-                    "Choose a model"
-                })
-                .search_placeholder("Find a model")
-                .accessibility_label("Model")
-                .into_any_element()
-        };
-        let limit = minutes(&self.minutes.read(cx).value()).err();
+        let limit = self.limits(cx).err();
         let unconfigured = self.saved.as_ref().is_some_and(|saved| !saved.configured);
         div()
             .flex()
@@ -431,12 +362,12 @@ impl Render for ProviderSettings {
             .child(self.key_field(cx))
             .child(
                 field(
-                    "Model",
+                    "Executor",
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(model))
+                        .child(div().flex_1().min_w_0().child(self.executor.clone()))
                         .child(
                             Button::new("refresh-models")
                                 .icon(Icon::new(IconName::RefreshCw))
@@ -445,31 +376,38 @@ impl Render for ProviderSettings {
                                 .accessibility_label("Refresh the list of models")
                                 .loading(self.looking)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.entering = false;
                                     this.look(window, cx);
                                 })),
                         ),
-                    None,
+                    Some("Works on tasks, and answers in chats."),
                     cx,
                 )
                 .children(problem),
             )
             .child(field(
-                "Reasoning",
-                Select::new(&self.reasoning).accessibility_label("Reasoning"),
-                None,
+                "Supervisor",
+                self.supervisor.clone(),
+                Some("Writes specifications and tasks with you, and answers the questions of the Executor."),
                 cx,
             ))
             .child(
                 field(
-                    "Session time limit",
-                    Input::new(&self.minutes).suffix(ui::hint("minutes", cx)),
+                    "Session limits",
+                    div()
+                        .flex()
+                        .gap_2()
+                        .children(self.limits.iter().zip(LIMITS).map(|(limit, unit)| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(limit).suffix(ui::hint(unit, cx)))
+                        })),
                     None,
                     cx,
                 )
                 .child(match &limit {
                     Some(problem) => ui::hint(problem.clone(), cx).text_color(colors.danger),
-                    None => ui::hint("Empty is no limit. A session stops when its time is up, and the time it waits for you counts too.", cx),
+                    None => ui::hint("Empty is no limit. Minutes include the time Nano waits for you, and tokens the whole history, which goes with every request.", cx),
                 }.text_size(px(12.))),
             )
             .child(
@@ -493,28 +431,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_model_in_use_is_always_among_the_choices() {
-        let listed = |id: &str| Choice::Listed(id.into());
-        let models = ["a".to_owned(), "b".to_owned()];
-        assert_eq!(
-            rows(&models, "b"),
-            [listed("a"), listed("b"), Choice::Another]
-        );
-        assert_eq!(
-            rows(&models, "c"),
-            [listed("c"), listed("a"), listed("b"), Choice::Another]
-        );
-        assert_eq!(rows(&[], ""), [Choice::Another]);
-        assert!(listed("Qwen").matches("qw") && !listed("Qwen").matches("x"));
-        assert!(Choice::Another.matches("x"));
-    }
-
-    #[test]
-    fn an_empty_time_limit_is_none() {
-        assert_eq!(minutes(" "), Ok(None));
-        assert_eq!(minutes(" 90 "), Ok(Some(90)));
-        for text in ["0", "-1", "1.5", "an hour"] {
-            assert!(minutes(text).is_err(), "{text}");
+    fn an_empty_limit_is_none() {
+        assert_eq!(parse_limit(" ", "minutes"), Ok(None));
+        assert_eq!(parse_limit(" 90 ", "minutes"), Ok(Some(90)));
+        assert_eq!(parse_limit("2 000 000", "tokens"), Ok(Some(2_000_000)));
+        for text in ["0", "-1", "1.5", "1,5", "an hour"] {
+            assert!(parse_limit(text, "minutes").is_err(), "{text}");
         }
     }
 }

@@ -144,7 +144,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                 cancellation.cancel();
                 String::new()
             }
-            SessionCommand::Steer { .. } | SessionCommand::Interact => {
+            SessionCommand::Steer { .. } | SessionCommand::Interact | SessionCommand::Choose(_) => {
                 anyhow::bail!("Expected session start")
             }
         };
@@ -237,88 +237,6 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         })
     }
 
-    fn accept_input(&mut self, command: SessionCommand) -> Result<bool, EndReason> {
-        if matches!(
-            command,
-            SessionCommand::Cancel | SessionCommand::Start { .. }
-        ) {
-            return Err(EndReason::Cancelled);
-        }
-
-        if !self.interactive {
-            if !self.commit(SessionEvent::InteractionOpened) {
-                return Err(EndReason::JournalFailed);
-            }
-
-            self.interactive = true;
-        }
-
-        let SessionCommand::Steer { text, input_id } = command else {
-            return Ok(false);
-        };
-        if text.trim().is_empty()
-            || text.len() > super::wire::FRAME_BYTES
-            || input_id
-                .as_ref()
-                .is_some_and(|id| !super::journal::valid_id(id))
-        {
-            return Err(EndReason::ProviderProtocol);
-        }
-
-        self.input_capacity(&text)?;
-        let previous_no_progress = std::mem::replace(&mut self.budget.no_progress, 0);
-        if !self.commit(SessionEvent::UserInput {
-            text: text.clone(),
-            input_id,
-        }) {
-            self.budget.no_progress = previous_no_progress;
-            return Err(EndReason::JournalFailed);
-        }
-
-        self.previous_call = None;
-        self.latest_steering = Some(self.messages.len());
-        self.messages.push(Message::User { text });
-        self.journal
-            .checkpoint()
-            .map_err(|_| EndReason::JournalFailed)?;
-        Ok(true)
-    }
-
-    fn drain_input(&mut self) -> Result<bool, EndReason> {
-        let mut accepted = false;
-        for _ in 0..8 {
-            let command = self
-                .commands
-                .as_mut()
-                .and_then(|commands| commands.try_recv().ok());
-            let Some(command) = command else { break };
-            accepted |= self.accept_input(command)?;
-        }
-
-        Ok(accepted)
-    }
-
-    async fn wait_for_input(
-        &mut self,
-        cancellation: &Cancellation,
-        deadline: Option<Instant>,
-    ) -> Result<(), EndReason> {
-        loop {
-            let Some(commands) = self.commands.as_mut() else {
-                return Err(EndReason::Cancelled);
-            };
-            match interrupt(commands.recv(), cancellation, deadline).await {
-                Ok(Some(command)) => {
-                    if self.accept_input(command)? {
-                        return Ok(());
-                    }
-                }
-                Ok(None) => return Err(EndReason::Cancelled),
-                Err(reason) => return Err(reason),
-            }
-        }
-    }
-
     async fn drive(&mut self, cancellation: &Cancellation, deadline: Option<Instant>) -> EndReason {
         loop {
             if let Some(reason) = self.stop(cancellation, deadline) {
@@ -366,7 +284,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                 return EndReason::ProviderProtocol;
             }
 
-            let mut remaining = self.limits.tokens.saturating_sub(self.budget.tokens());
+            let mut remaining = self.limits.tokens_left(&self.budget);
             let window = self
                 .provider
                 .settings()
@@ -461,7 +379,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                     Ok(summary) => summary,
                     Err(reason) => return reason,
                 };
-                remaining = self.limits.tokens.saturating_sub(self.budget.tokens());
+                remaining = self.limits.tokens_left(&self.budget);
                 output_reservation = output_reservation.min(remaining / 2);
                 if output_reservation == 0 {
                     return EndReason::Limit(LimitKind::Tokens);
@@ -759,7 +677,11 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                     return reason;
                 }
 
-                if self.budget.tool_calls >= self.limits.tool_calls {
+                if self
+                    .limits
+                    .tool_calls
+                    .is_some_and(|limit| self.budget.tool_calls >= limit)
+                {
                     return EndReason::Limit(LimitKind::ToolCalls);
                 }
 
@@ -831,7 +753,9 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                     .ok()
                     .map(|call| (call.name.clone(), call.arguments.clone()));
 
-                if !matches!(outcome, ToolOutcome::Success(_))
+                if super::commands::is_waiting(&call.name, &outcome) {
+                    // It is counted neither way.
+                } else if !matches!(outcome, ToolOutcome::Success(_))
                     || (fingerprint.is_some() && fingerprint == self.previous_call)
                 {
                     self.budget.no_progress += 1;
@@ -882,14 +806,24 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             return Err(ToolError::UnknownTool);
         }
 
-        let arguments: serde_json::Value =
-            serde_json::from_str(&call.arguments).map_err(|_| ToolError::InvalidArguments)?;
-
-        if !arguments.is_object() {
-            return Err(ToolError::InvalidArguments);
-        }
-
-        self.tools.validate(&call.name, &arguments)?;
+        // A model corrects a call only if it learns what is wrong with it.
+        let explain = |arguments: Option<&serde_json::Value>| {
+            self.tools
+                .descriptors()
+                .iter()
+                .find(|tool| tool.name == call.name)
+                .map_or(ToolError::InvalidArguments, |tool| tool.explain(arguments))
+        };
+        let arguments = serde_json::from_str(&call.arguments)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| explain(None))?;
+        self.tools
+            .validate(&call.name, &arguments)
+            .map_err(|error| match error {
+                ToolError::InvalidArguments => explain(Some(&arguments)),
+                error => error,
+            })?;
 
         Ok(ValidatedCall {
             call_id: call_id.into(),
@@ -934,7 +868,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             Some(EndReason::Cancelled)
         } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             Some(EndReason::Limit(LimitKind::Elapsed))
-        } else if self.budget.tokens() >= self.limits.tokens {
+        } else if self.limits.tokens_left(&self.budget) == 0 {
             Some(EndReason::Limit(LimitKind::Tokens))
         } else if self.budget.no_progress >= self.limits.no_progress {
             Some(EndReason::Limit(LimitKind::NoProgress))
@@ -994,3 +928,4 @@ async fn interrupt<T>(
 }
 
 mod capacity;
+mod input;

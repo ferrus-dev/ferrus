@@ -132,6 +132,39 @@ async fn instructions_are_scoped_lazy_reloaded_and_bounded() {
 }
 
 #[tokio::test]
+async fn a_long_skill_is_loaded_in_part_and_says_where_it_goes_on() {
+    use crate::nano::instructions::{Instructions, Limits};
+    let _guard = crate::test_support::cwd_lock().lock().unwrap();
+    let f = Fixture::new().await;
+    let session = FerrusSession::bind(f.launch()).await.unwrap();
+    let directory = f.root.join(".agents/skills/long");
+    std::fs::create_dir_all(&directory).unwrap();
+    let skill: String = (1..=1500)
+        .map(|line| format!("{line}: \"what\" to do in this case\n"))
+        .collect();
+    assert!(skill.len() > 32 * 1024);
+    std::fs::write(directory.join("SKILL.md"), &skill).unwrap();
+
+    let set = Instructions::new(session, Limits::default())
+        .unwrap()
+        .load(&[], &["long".into()])
+        .await
+        .unwrap();
+    // It has to fit the answer of a tool.
+    assert!(set.constraint_text(31 * 1024).is_ok());
+    let document = set.documents.last().unwrap();
+    let next = document.next_line.unwrap();
+    assert!(document.text.len() > 16 * 1024);
+    let rest: String = skill.split_inclusive('\n').skip(next - 1).collect();
+    assert_eq!(format!("{}{rest}", document.text), skill);
+    assert!(
+        set.documents[..set.documents.len() - 1]
+            .iter()
+            .all(|document| document.next_line.is_none())
+    );
+}
+
+#[tokio::test]
 async fn instruction_recovery_requires_current_task_and_rejection() {
     use crate::nano::instructions::{Instructions, Limits};
     let _guard = crate::test_support::cwd_lock().lock().unwrap();

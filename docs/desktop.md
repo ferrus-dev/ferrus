@@ -1,7 +1,7 @@
 # Desktop application
 
 A window over your Ferrus projects: pick one on the left, talk to Nano about it, write and archive
-specifications, and queue tasks that Nano implements and reviews. The application is experimental, is
+specifications, and queue tasks that Nano implements. The application is experimental, is
 built from source, and works with [Nano](ferrus-nano/ferrus-nano-launch.md) only. External agents stay
 in [HQ](cli-and-runtime.md).
 
@@ -38,6 +38,7 @@ offers to set up what it lacks: `ferrus init` where Ferrus does not know it yet,
 is not in a Git repository. You can go on without Git, and the page with the tasks then offers it again.
 
 Opening a project only reads it. Nothing calls a model until you send a message or turn on the queue.
+The page of a conversation and the settings only ask the server for its list of models.
 Projects stay connected after you switch to another one, and a dot marks those where Nano is working.
 
 ## Getting around
@@ -58,11 +59,23 @@ A chat is a [direct conversation](ferrus-nano/ferrus-nano-interactive.md) in the
 Nano reads and edits your files, not a worktree. A project has one live chat. Starting another ends
 it, and ended chats stay readable. The stop button ends the chat as well, as `/cancel` does in HQ.
 
+### Choosing the model
+
+The model and its reasoning effort are under the input of every conversation, the ones about
+specifications included. A new conversation starts with what [Settings](#settings) say for its role.
+
+- A choice is for that conversation only. The settings, the queue, and other conversations keep theirs,
+  and the next conversation starts from the settings again.
+- It can be changed while Nano works: the response that is being written is finished by the model that
+  started it, and the next request goes to the new one.
+- An ended conversation, and each run of a task, shows the model it used last.
+
 ## Specifications
 
 The page lists the specifications in the spec directory of the project, and below them the archive.
 An archived one is marked with the date, and is shown as it was archived, with its Outcome. Open a
-specification to see its milestones, the tasks of each, and the whole text.
+specification to see its milestones, the tasks of each, and its text. A long text shows its beginning, and
+"Read more..." opens the rest, here and on the page of a task.
 
 There are two ways to write one. Both save a new file in the spec directory and select it, and neither
 replaces a specification you have.
@@ -88,6 +101,29 @@ delivered and proposes the Outcome section. Nothing is archived until you press 
 and a message asks for another text, as with a draft. If another specification is the current one, it
 stays current.
 
+### Reviewing the whole change
+
+**Review** on the page of a specification has the Supervisor read everything its finished tasks changed.
+It costs one session and is optional: nothing waits for it, not even the archive.
+
+It is best once all milestones and tasks are done, and until then a hint beside the button says so. You
+can ask for one earlier, as soon as a task has changed the project. Nano is then told what is still to
+come, so that it judges the part that is there and does not report the rest as missing.
+
+- Nano gets one diff, from your project before the first task to your project now. It has only the files
+  that the tasks changed, in their present state. Lock files, binary files, and very long changes are
+  listed without their text.
+- It looks for what no single task shows, such as parts that do not fit together or a requirement nobody
+  met, and for bugs and missing tests. It cannot run anything, and says what it could not verify.
+- It proposes a report and, if something must be corrected, one task for all of it. Nothing is saved or
+  queued until you approve, and a message asks for another text, as with a draft.
+- The report stays on the page of the specification. Once the correcting task is done, "Review again"
+  reads the whole change anew, with the last report beside it.
+
+Ferrus keeps the state before the first task from the moment that task is integrated. For older work it
+takes the state the first task started from, as long as Git still has it. When a review is not possible, the
+reason stands beside the button. Archiving forgets the kept state and keeps the report.
+
 ### Starting milestones
 
 A milestone whose dependencies are done has a "Start" button, on the page of its specification and,
@@ -97,25 +133,48 @@ ready. This is `/run` of HQ, for any specification that is not archived.
 - Nano reads the specification and proposes one task for each milestone. Nothing is queued until you
   approve it, and a message asks for another text, as with a draft.
 - "Add and start" also turns the queue on. "Add to the queue" leaves it as it is.
-- Once the task is reviewed and integrated, its milestone is done, and those that depend on it can start.
-- A milestone with an unfinished task has no button. After a failed task it can be started again.
+- Once the task is integrated, its milestone is done, and those that depend on it can start.
+- A milestone with an unfinished task has no button. After a failed task it can be started again, which
+  writes a new task. To go on with the failed one, start it again on [its page](#tasks).
 - Preparing tasks uses the live conversation about specifications: starting ends another one, after a
   question.
 
 ## Tasks
 
 Describe a task and add it to the queue. While the queue is on, Nano works on each task in its own
-worktree, runs the configured checks, submits, and reviews the submission in a separate session.
-An approved change is integrated into your working copy. A question from Nano appears above the queue.
+worktree, runs the configured checks, and submits. Ferrus then merges the changes into your working copy
+and runs the checks there. A question from Nano appears above the queue.
 
-Open a task to see its text, its runs, the submission, the review, and the files it changed. A click on
+Nobody reviews a single task: the checks decide, and you can look at the changes of each. A review is
+for the [whole specification](#reviewing-the-whole-change). Without checks nothing tests the work, and the
+window says so and leads to [their place in Settings](#settings). HQ still has a Supervisor review every
+submission.
+
+- If the changes conflict with your files, or the checks fail there, your files stay as they were and the
+  task goes back to Nano with the report, up to `limits.max_review_cycles` times.
+- If Ferrus itself cannot take the changes over, the task fails and says why. The work stays in its
+  worktree.
+- Build output does not become part of a task. Nano adds a directory that Git does not ignore to the
+  `.gitignore` of the project, which you see among the changes, when it is marked as a cache (as the
+  `target` of Cargo is), a Python virtual environment, `node_modules`, or `__pycache__`. Such directories
+  in your own files are not copied into worktrees.
+
+**Run checks** on the page of a specification runs the same commands in your own files, as they are now.
+It changes no task. The page shows whether they passed, and the end of the output of those that did not.
+While Ferrus integrates a task, the run waits for it, and an integration waits for the run.
+
+Open a task to see its text, its runs, the submission, why it came back, and the files it changed. A click on
 a file opens the changes there, in one column or side by side. They come from the patch Ferrus saved
 with the submission, so a task without one has no list of files. Of a very long patch, the window shows
 the first 4 MiB and says so.
 
-- Nano reviews frozen submissions, which needs the
-  [repository graph](cli-and-runtime.md#repository-graph-and-project-memory). When it is off, the
-  window offers to turn it on in `ferrus.toml`.
+A failed task says why it failed. "Start again" queues it once more, and turns the queue on: Nano goes on
+from the files it left, with the report if it came back, and with fresh limits. Clear the
+cause first, for example a limit in Settings. A task cannot start again while another one works on the
+same milestone.
+
+- The [repository graph](cli-and-runtime.md#repository-graph-and-project-memory) helps Nano to find code.
+  Tasks run without it. When it is off, the window offers to turn it on in `ferrus.toml`.
 - Tasks need a Git repository, with or without commits, since each has a worktree. In a folder that is in
   none, the queue does not start, and the window offers to run `git init`.
 - The queue is off each time a project is opened. The agents registered for HQ are not changed.
@@ -124,17 +183,34 @@ the first 4 MiB and says so.
 
 ## Settings
 
-**Model.** The server, its API key, the model, reasoning effort, and session time limit Nano uses,
-shared by every project on this computer. This is Nano's [provider
+**Model.** The server, its API key, the models with their reasoning effort, and the session limits
+Nano uses, shared by every project on this computer. This is Nano's [provider
 file](ferrus-nano/ferrus-nano-provider.md); the window keeps the settings in it that it does not show.
 
-- The list of models comes from the server when you open the page. The button beside it asks again, for
+- The Executor works on tasks and answers in chats. The Supervisor writes specifications and tasks with
+  you, reviews, archives, and answers the questions of the Executor. It uses the model of the Executor
+  until you choose another one.
+- The lists of models come from the server when you open the page. The button beside them asks again, for
   example after you changed the address. A model the server does not list can be entered by its ID.
+- Saved models are for what starts afterwards. A live conversation keeps the one it has.
 - An API key goes into a file of its own beside the provider file, readable only by you. The window shows
   that there is one, never the key, and it is not sent before you save or refresh the list of models. A
   key is for one server: saving another address without a new key removes it.
-- There is no session time limit unless you set one. The time Nano waits for you counts as well. The
-  [other limits of a session](ferrus-nano/ferrus-nano-sessions.md#budgets) stay.
+- A session has no limit of time, tokens, or requests unless you set one. The time Nano waits for you
+  counts, and so does the history, which every request sends again. For a server that costs money, set a
+  limit. A task that reaches one fails, and can be started again. The [other limits of a
+  session](ferrus-nano/ferrus-nano-sessions.md#budgets) stay.
+
+**Checks.** The commands that test the work of each task in this project: the `[checks]` table of
+`ferrus.toml`, with its comments. Saving replaces only that table, and refuses a text that is not one.
+
+- "Suggest" has the model of the Supervisor write the commands, in one short request with reasoning off.
+  Nano goes by the names of the files in the project and the beginning of those that say how it is built,
+  such as `Cargo.toml`, `go.mod`, or a `.csproj`.
+- A comment says what you want instead. Write `# Rust checks` in the field, for example for a project that
+  is still empty, and press "Suggest".
+- A suggestion replaces the text in the field, and nothing is saved or run until you do it. Read it first:
+  these commands run on your computer.
 
 **MCP servers.** Servers for this project, over HTTP or as a program on this computer. "Check"
 connects and lists the tools, and you choose which of them Nano may call. The

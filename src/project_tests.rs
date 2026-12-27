@@ -64,5 +64,8 @@ mod graph_and_schema;
 mod migration_and_archive;
 #[path = "project_tests/recovery_and_runs.rs"]
 mod recovery_and_runs;
+#[cfg(feature = "bridge")]
+#[path = "project_tests/restart.rs"]
+mod restart;
 #[path = "project_tests/task_lifecycle.rs"]
 mod task_lifecycle;

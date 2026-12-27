@@ -2,7 +2,7 @@
 
 use super::{
     journal::Journal,
-    provider::ProviderErrorKind,
+    provider::{ModelChoice, ProviderErrorKind},
     session::{Budget, EndReason, Record, SessionEvent},
 };
 use anyhow::{Result, ensure};
@@ -97,6 +97,8 @@ pub(crate) enum CommandKind {
         input_id: Option<String>,
     },
     Decide(Decision),
+    /// Continue with another model, from the next request on.
+    Choose(ModelChoice),
 }
 
 /// The user's answer to a proposed definition. It names the call whose content was on screen, so
@@ -588,6 +590,14 @@ mod tests {
             Some(CommandKind::Decide(Decision {
                 call_id: "call-3".into(),
                 approved: true
+            }))
+        );
+        let choose = b"{\"version\":1,\"command\":{\"choose\":{\"model\":\"local/model\",\"reasoning_effort\":\"high\"}}}\n";
+        assert_eq!(
+            read_command(&mut Cursor::new(choose)).unwrap(),
+            Some(CommandKind::Choose(ModelChoice {
+                model: "local/model".into(),
+                reasoning_effort: Some(crate::nano::provider::ReasoningEffort::High),
             }))
         );
         for invalid in [

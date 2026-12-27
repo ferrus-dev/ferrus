@@ -184,6 +184,14 @@ impl InputWriter {
             .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
     }
 
+    #[cfg(feature = "bridge")]
+    pub(crate) fn choose(&self, choice: super::provider::ModelChoice) -> Result<()> {
+        ensure!(choice.is_valid(), "Invalid model identifier");
+        self.sender
+            .try_send(CommandKind::Choose(choice))
+            .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }

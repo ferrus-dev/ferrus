@@ -175,7 +175,15 @@ pub(super) async fn merge_trees(
         .arg(theirs_commit)
         .output()
         .await?;
-    git_stdout(output, "three-way merge approved task")
+    // Git reserves this code for conflicts.
+    let conflicts = output.status.code() == Some(1);
+    git_stdout(output, "three-way merge approved task").map_err(|error| {
+        if conflicts {
+            SubmissionMisfit(error.to_string()).into()
+        } else {
+            error
+        }
+    })
 }
 
 #[derive(Debug)]
@@ -425,6 +433,15 @@ pub(super) async fn materialize_tree(
 ) -> Result<()> {
     let index = TemporaryIntegrationIndex::new();
     read_tree(project_root, index.path(), current_tree, false).await?;
+    // Without the state of the present files Git writes all of them again, which loses their times and
+    // the permissions of private ones. It exits with 1 when a file differs, and that is no failure.
+    approval_git_command()
+        .arg("-C")
+        .arg(project_root)
+        .env("GIT_INDEX_FILE", index.path())
+        .args(["update-index", "-q", "--refresh"])
+        .output()
+        .await?;
     read_tree(project_root, index.path(), target_tree, true).await
 }
 

@@ -263,11 +263,13 @@ async fn register_role(
     let agent_name = agent.name();
     match agent {
         Agent::Nano => {
-            anyhow::ensure!(
-                role == ROLE_EXECUTOR || role == ROLE_SUPERVISOR,
-                "Unsupported Nano role"
-            );
-            crate::nano::agent::validate_config(None, model)
+            use crate::nano::agent::{Role, validate_config};
+            let role = match role {
+                ROLE_EXECUTOR => Role::Executor,
+                ROLE_SUPERVISOR => Role::Supervisor,
+                _ => anyhow::bail!("Unsupported Nano role"),
+            };
+            validate_config(None, role, model)
         }
         Agent::ClaudeCode => register_claude_code(role, agent_name, model, update_agent_docs).await,
         Agent::Codex => register_codex(role, agent_name, model, update_agent_docs).await,

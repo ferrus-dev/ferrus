@@ -17,11 +17,7 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
     )
     .unwrap();
     let mut bridge = Bridge::open(&project);
-    let provider = Provider {
-        base_url: serve_model(),
-        model: "small".into(),
-        ..Provider::default()
-    };
+    let provider = provider(serve_model());
     bridge
         .call(Action::SaveProvider {
             provider,
@@ -32,7 +28,6 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
         kind: ConversationKind::Tasks,
         spec: Some(PARTS.into()),
         milestones: milestones.iter().map(|id| (*id).into()).collect(),
-        model: None,
     };
     for (milestones, reason) in [
         (&["m1.0", "m1.1"][..], "waiting for"),
@@ -70,6 +65,7 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
                     id: id.clone(),
                     text,
                     origin,
+                    fix_task: None,
                 };
                 assert_eq!(entry, expected);
                 break id;
@@ -84,9 +80,7 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
         };
         assert_eq!(bridge.call(save), Ok(Answer::Done));
     }
-    until(&mut bridge, &mut entries, |activity| {
-        matches!(activity, Activity::Ended { .. })
-    });
+    until(&mut bridge, &mut entries, |activity| is_finished(activity));
 
     let outcomes: Vec<_> = entries
         .iter()

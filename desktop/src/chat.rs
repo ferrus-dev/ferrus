@@ -2,6 +2,7 @@
 
 use crate::{
     conversation::{Change, Draft, Item, Tool},
+    models,
     project::{Project, ProjectEvent},
     specs::OpenSpec,
     tasks::{OpenTask, is_open},
@@ -25,6 +26,8 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 use std::collections::HashSet;
 
+mod picker;
+
 /// Rows laid out beyond the visible ones, so that scrolling does not flicker.
 const OVERDRAW: f32 = 600.;
 const COMPOSER_ROWS: usize = 8;
@@ -32,6 +35,7 @@ const COMPOSER_ROWS: usize = 8;
 pub struct Chat {
     project: Entity<Project>,
     composer: Entity<TextareaState>,
+    model: Entity<picker::ModelPicker>,
     list: ListState,
     /// Cards the user opened or closed, by index. Tool calls start closed, drafts open.
     toggled: HashSet<usize>,
@@ -71,6 +75,7 @@ impl Chat {
             cx.observe(&project, |_, _, cx| cx.notify()),
         ];
         let mut chat = Self {
+            model: cx.new(|cx| picker::ModelPicker::new(project.clone(), window, cx)),
             project,
             composer,
             list,
@@ -96,7 +101,12 @@ impl Chat {
             ConversationKind::Tasks if project.chat.undecided().is_some() => {
                 "What should change in the task"
             }
-            ConversationKind::Archive | ConversationKind::Tasks => "Say more, or answer Nano",
+            ConversationKind::Review if project.chat.undecided().is_some() => {
+                "What should change in the review"
+            }
+            ConversationKind::Archive | ConversationKind::Tasks | ConversationKind::Review => {
+                "Say more, or answer Nano"
+            }
         };
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(placeholder, window, cx);
@@ -307,7 +317,9 @@ impl Chat {
         let archive = kind == ConversationKind::Archive;
         let (state, color) = match &draft.outcome {
             Some(DraftOutcome::Saved { .. }) if archive => ("archived", colors.green),
-            Some(DraftOutcome::Saved { .. }) => ("saved", colors.green),
+            Some(DraftOutcome::Saved { .. } | DraftOutcome::Reviewed { .. }) => {
+                ("saved", colors.green)
+            }
             Some(DraftOutcome::Queued { .. }) => ("queued", colors.green),
             Some(DraftOutcome::Declined | DraftOutcome::Undecided) => ("not saved", colors.dim),
             Some(DraftOutcome::Failed { .. }) => ("not accepted", colors.danger),
@@ -328,6 +340,7 @@ impl Chat {
             .unwrap_or(match kind {
                 ConversationKind::Archive => "Outcome",
                 ConversationKind::Tasks => "Task",
+                ConversationKind::Review => "Review",
                 ConversationKind::Work | ConversationKind::Spec => "Specification",
             })
             .to_owned();
@@ -351,10 +364,10 @@ impl Chat {
                 .xsmall(),
             )
             .child(
-                Icon::new(if kind == ConversationKind::Tasks {
-                    IconName::ListTodo
-                } else {
-                    IconName::ScrollText
+                Icon::new(match kind {
+                    ConversationKind::Tasks => IconName::ListTodo,
+                    ConversationKind::Review => IconName::SearchCheck,
+                    _ => IconName::ScrollText,
                 })
                 .xsmall(),
             )
@@ -381,7 +394,16 @@ impl Chat {
                 .border_t_1()
                 .border_color(colors.border_soft)
                 .line_height(px(23.))
-                .child(text_view(id, draft.text.clone()))
+                .child(text_view(id.clone(), draft.text.clone()))
+                .children(draft.fix_task.clone().map(|task| {
+                    div()
+                        .mt_4()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(colors.border_soft)
+                        .child(ui::caption("The task that corrects it", cx).mb_2())
+                        .child(text_view(format!("{id}-task").into(), task))
+                }))
         });
         let foot = self.draft_foot(index, &draft, undecided, cx);
         div().pl(px(39.)).child(
@@ -417,6 +439,19 @@ impl Chat {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(open.clone())))),
                 )
             }
+            Some(DraftOutcome::Reviewed { path, task_id }) => {
+                let open = path.clone();
+                saved_as(path, cx)
+                    .children(task_id.clone().map(|id| {
+                        ui::small_button(("open-task", index), format!("Open {id}"))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id.clone()))))
+                    }))
+                    .child(
+                        ui::small_button(("open-draft", index), "Open").on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(OpenSpec(open.clone()))),
+                        ),
+                    )
+            }
             Some(DraftOutcome::Queued { task_id }) => {
                 let open = task_id.clone();
                 saved_as(task_id, cx).child(
@@ -427,7 +462,7 @@ impl Chat {
             Some(DraftOutcome::Failed { text }) => {
                 div().child(ui::hint(text.clone(), cx).flex_1().min_w_0())
             }
-            _ if undecided => self.decision(index, cx),
+            _ if undecided => self.decision(index, draft.fix_task.is_some(), cx),
             _ => return None,
         };
         Some(
@@ -442,7 +477,8 @@ impl Chat {
         )
     }
 
-    fn decision(&self, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+    /// `fixes` says whether a review comes with a task.
+    fn decision(&self, index: usize, fixes: bool, cx: &mut Context<Self>) -> gpui::Div {
         let project = self.project.read(cx);
         let state = project.state.as_ref();
         let stopped = state.filter(|state| !state.queue_running && state.can_run_tasks());
@@ -452,15 +488,28 @@ impl Chat {
                 "Archive specification",
             ),
             ConversationKind::Tasks => (queue_hint(state), "Add to the queue"),
+            ConversationKind::Review if fixes => (queue_hint(state), "Save and queue the task"),
+            ConversationKind::Review => (
+                "Save the review, or write below what to change.".into(),
+                "Save review",
+            ),
             ConversationKind::Work | ConversationKind::Spec => (
                 "Save it, or write below what to change.".into(),
                 "Save specification",
             ),
         };
-        let starts = project.chat.kind == ConversationKind::Tasks && stopped.is_some();
+        let queues = fixes || project.chat.kind == ConversationKind::Tasks;
+        let starts = queues && stopped.is_some();
         let save_as = |id: &'static str, start: bool| {
             let button = if start {
-                ui::main_button((id, index), "Add and start")
+                ui::main_button(
+                    (id, index),
+                    if fixes {
+                        "Save and start"
+                    } else {
+                        "Add and start"
+                    },
+                )
             } else if starts {
                 ui::small_button((id, index), save)
             } else {
@@ -499,6 +548,10 @@ impl Chat {
             ConversationKind::Tasks => (
                 "Starting milestones",
                 "Nano writes a task for each milestone. Nothing is queued until you approve it.".into(),
+            ),
+            ConversationKind::Review => (
+                "Reviewing a specification",
+                "Nano reads everything its tasks changed, as one diff. Nothing is saved or queued until you approve it.".into(),
             ),
         };
         div()
@@ -541,7 +594,10 @@ impl Chat {
         } else if replaces {
             let text = match kind {
                 ConversationKind::Work => "The first message ends the current chat.",
-                ConversationKind::Spec | ConversationKind::Archive | ConversationKind::Tasks => {
+                ConversationKind::Spec
+                | ConversationKind::Archive
+                | ConversationKind::Tasks
+                | ConversationKind::Review => {
                     "The first message ends the other conversation about a specification."
                 }
             };
@@ -596,13 +652,10 @@ impl Chat {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_between()
-                    .px(px(6.))
-                    .text_size(px(11.))
-                    .child(match hint {
-                        Some((text, color)) => ui::hint(text, cx).text_color(color),
-                        None => div(),
-                    })
+                    .pr(px(6.))
+                    .child(self.model.clone())
                     .child(
                         ui::mono(
                             if tokens > 0 {
@@ -616,6 +669,12 @@ impl Chat {
                         .text_color(colors.dim),
                     ),
             )
+            .children(hint.map(|(text, color)| {
+                ui::hint(text, cx)
+                    .px(px(10.))
+                    .text_size(px(12.))
+                    .text_color(color)
+            }))
     }
 
     /// A finished chat, or a run of the queue: there is no one to talk to.
@@ -631,6 +690,12 @@ impl Chat {
             .or(milestones_of)
             .map(str::to_owned);
         let text = match (&saved, project.activity()) {
+            (Some(_), _) if kind == ConversationKind::Review => match tasks.first() {
+                Some(task) => {
+                    format!("The review is saved, and {task} is queued. This is its history.")
+                }
+                None => "The review is saved. This is its history.".into(),
+            },
             (Some(_), _) if !tasks.is_empty() => {
                 format!("Queued: {}. This is its history.", tasks.join(", "))
             }
@@ -645,7 +710,7 @@ impl Chat {
             ConversationKind::Work => Some("New chat"),
             ConversationKind::Spec => Some("New specification"),
             // These start from the page of a specification.
-            ConversationKind::Archive | ConversationKind::Tasks => None,
+            ConversationKind::Archive | ConversationKind::Tasks | ConversationKind::Review => None,
         };
         let spec = saved.or_else(|| project.chat.spec.clone());
         div()
@@ -660,6 +725,13 @@ impl Chat {
             .bg(colors.panel)
             .gap_2()
             .child(ui::hint(text, cx).flex_1().min_w_0())
+            .children(project.chat.model.as_ref().map(|model| {
+                ui::mono(models::describe(model), cx)
+                    .max_w(px(320.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(colors.dim)
+            }))
             .children(again.map(|again| {
                 ui::small_button("fresh", again).on_click(cx.listener(move |this, _, _, cx| {
                     this.project

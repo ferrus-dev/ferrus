@@ -94,7 +94,7 @@ They wait for the user's first message and never claim a managed task.
 Stdin stays open for UTF-8 JSONL commands. Each newline-terminated frame, including its newline,
 is at most 4,096 bytes. Unknown versions, fields, commands, malformed JSON, oversized frames,
 and incomplete final frames fail explicitly. One start is accepted; subsequent input can activate
-interaction, queue steering, or cancel. `decide` answers a proposed write of a
+interaction, queue steering, `choose` another model, or cancel. `decide` answers a proposed write of a
 [definition session](ferrus-nano-supervisor.md) and is refused everywhere else.
 EOF after start also cancels. Closing stdin immediately after start is not a batch-run interface.
 
@@ -158,13 +158,17 @@ output allowance. Reasoning shares that allowance with the answer and tool argum
 configured context and session budgets. Historical `nano_provider_truncated` terminal stops
 remain readable and do not requeue an already failed task.
 `session_tokens` controls cumulative input and output across the entire work phase, including
-repeated prompts, retries, and summaries. Its default is 1,000,000 tokens. It is independent of
-`context_tokens`, which limits one request, and `max_output_tokens`, which caps one response.
-For example, add `session_tokens = 2000000` to the private provider file for longer tasks.
-This remains a hard budget: admission reserves the conservatively estimated next input and
-output before inference, so Nano can stop before reported usage reaches the configured total.
+repeated prompts, retries, and summaries. It is absent by default, which is no limit. It is independent
+of `context_tokens`, which limits one request, and `max_output_tokens`, which caps one response.
+`session_requests` limits how many requests a work phase makes, and is absent by default as well.
+Set them for a server that costs money: a request sends the whole history again, so a task of 50
+requests can use a million tokens. A limit is a hard budget: admission reserves the conservatively
+estimated next input and output before inference, so Nano can stop before reported usage reaches the
+configured total.
 The terminal diagnostic reports consumption and the limit. A Failed task requires a new work
-phase; changing settings does not silently restart it or erase recorded usage.
+phase; changing settings does not silently restart it or erase recorded usage. In the
+[desktop application](../desktop.md#tasks) the user starts such a phase: the new run does not take over
+the journal or the usage of earlier ones, and a note tells it that the workspace has their files.
 Exhausted token, model-turn, tool-call, retry, and no-progress budgets also fail the working
 task after cleanup and journal sealing, with a matching `nano_limit_*` code and nonzero exit.
 These counters belong to the work phase; HQ cannot replenish them by restarting Nano.

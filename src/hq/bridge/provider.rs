@@ -3,16 +3,16 @@
 use crate::nano::{
     agent::config_path,
     config::{Config, bearer},
-    private,
+    private, provider as nano,
 };
 use anyhow::{Context, Result, ensure};
-use ferrus::bridge::{KeyChange, Provider, REASONING_LEVELS, Secret, same_server};
+use ferrus::bridge::{KeyChange, ModelChoice, Provider, Secret, same_server};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
-use toml_edit::{DocumentMut, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:1234/v1";
 const SETTINGS_BYTES: u64 = 16 * 1024;
@@ -33,16 +33,41 @@ fn read_from(path: &Path) -> Result<Provider> {
     };
     let config = parse(&text)?;
     Ok(Provider {
+        executor: shown(config.model, config.reasoning_effort),
+        supervisor: config
+            .supervisor
+            .map(|own| shown(own.model, own.reasoning_effort)),
         base_url: config.base_url,
-        model: config.model,
-        reasoning_effort: config
-            .reasoning_effort
-            .and_then(|effort| serde_json::to_value(effort).ok())
-            .and_then(|effort| effort.as_str().map(str::to_owned)),
         session_minutes: config.session_minutes,
+        session_tokens: config.session_tokens,
+        session_requests: config.session_requests,
         configured: true,
         has_key: config.api_key_file.is_some(),
     })
+}
+
+/// A choice of Nano, for the frontend.
+pub(super) fn shown(model: String, effort: Option<nano::ReasoningEffort>) -> ModelChoice {
+    ModelChoice {
+        model,
+        reasoning_effort: effort
+            .and_then(|effort| serde_json::to_value(effort).ok())
+            .and_then(|effort| effort.as_str().map(str::to_owned)),
+    }
+}
+
+/// A choice of the user, for Nano.
+pub(super) fn chosen(choice: &ModelChoice) -> Result<nano::ModelChoice> {
+    let effort = choice.reasoning_effort.as_deref();
+    let choice = nano::ModelChoice {
+        model: choice.model.trim().to_owned(),
+        reasoning_effort: effort
+            .map(|effort| serde_json::from_value(effort.into()))
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("Unknown reasoning level"))?,
+    };
+    ensure!(choice.is_valid(), "Choose a model");
+    Ok(choice)
 }
 
 pub(super) fn save(provider: &Provider, key: &KeyChange) -> Result<Provider> {
@@ -64,27 +89,34 @@ fn save_to(path: &Path, provider: &Provider, key: &KeyChange) -> Result<()> {
     let same = text(&document, "base_url").is_some_and(|url| same_server(&url, &provider.base_url));
     let old_key = text(&document, "api_key_file").map(PathBuf::from);
     document["base_url"] = value(provider.base_url.trim());
-    document["model"] = value(provider.model.trim());
-    match provider.reasoning_effort.as_deref() {
-        Some(effort) => {
-            ensure!(
-                REASONING_LEVELS.contains(&effort),
-                "Unknown reasoning level"
-            );
-            document["reasoning_effort"] = value(effort);
+    write_choice(document.as_table_mut(), &provider.executor).context("Executor")?;
+    match &provider.supervisor {
+        Some(own) => {
+            let table = document
+                .entry("supervisor")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .context("The Nano settings are not valid")?;
+            write_choice(table, own).context("Supervisor")?;
         }
         None => {
-            document.remove("reasoning_effort");
+            document.remove("supervisor");
         }
     }
 
-    match provider.session_minutes {
-        Some(minutes) => {
-            let minutes = i64::try_from(minutes).context("The time limit is too long")?;
-            document["session_minutes"] = value(minutes);
-        }
-        None => {
-            document.remove("session_minutes");
+    for (name, limit) in [
+        ("session_minutes", provider.session_minutes),
+        ("session_tokens", provider.session_tokens),
+        ("session_requests", provider.session_requests),
+    ] {
+        match limit {
+            Some(limit) => {
+                let limit = i64::try_from(limit).context("The limit is too high")?;
+                document[name] = value(limit);
+            }
+            None => {
+                document.remove(name);
+            }
         }
     }
 
@@ -127,6 +159,19 @@ fn save_to(path: &Path, provider: &Provider, key: &KeyChange) -> Result<()> {
 
     if let Some(old) = old_key.filter(|old| config.api_key_file.as_ref() != Some(old)) {
         discard_key(path, &old)?;
+    }
+
+    Ok(())
+}
+
+fn write_choice(table: &mut dyn TableLike, choice: &ModelChoice) -> Result<()> {
+    chosen(choice)?;
+    *table.entry("model").or_insert(Item::None) = value(choice.model.trim());
+    match &choice.reasoning_effort {
+        Some(effort) => *table.entry("reasoning_effort").or_insert(Item::None) = value(effort),
+        None => {
+            table.remove("reasoning_effort");
+        }
     }
 
     Ok(())
@@ -288,6 +333,14 @@ fn model_ids(body: &[u8]) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nano::agent::{Role, load_config};
+
+    fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
+        ModelChoice {
+            model: model.into(),
+            reasoning_effort: effort.map(str::to_owned),
+        }
+    }
 
     #[test]
     fn saving_keeps_the_settings_it_does_not_show_and_stays_private() {
@@ -300,25 +353,69 @@ mod tests {
         let text = "# mine\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'a'\ntemperature = 0.7\nreasoning_effort = 'low'\n";
         replace_private(&path, text.as_bytes()).unwrap();
         let mut provider = read_from(&path).unwrap();
-        assert_eq!(provider.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(provider.executor, choice("a", Some("low")));
+        assert_eq!(provider.supervisor, None);
 
-        provider.model = " b ".into();
-        provider.reasoning_effort = None;
+        provider.executor = choice(" b ", None);
         assert_eq!(provider.session_minutes, None);
         provider.session_minutes = Some(90);
+        provider.session_tokens = Some(3_000_000);
+        provider.session_requests = Some(400);
         save_to(&path, &provider, &KeyChange::Keep).unwrap();
         let mut saved = read_from(&path).unwrap();
-        assert_eq!(
-            (saved.model.as_str(), &saved.reasoning_effort),
-            ("b", &None)
-        );
+        assert_eq!(saved.executor, choice("b", None));
         assert_eq!(saved.session_minutes, Some(90));
+        let limits = load_config(&path, Role::Executor, None).unwrap().limits();
+        assert_eq!(limits.elapsed_ms, Some(90 * 60 * 1000));
+        assert_eq!(limits.tokens, Some(3_000_000));
+        assert_eq!(limits.model_turns, Some(400));
         saved.session_minutes = None;
+        saved.session_tokens = None;
+        saved.session_requests = None;
         save_to(&path, &saved, &KeyChange::Keep).unwrap();
-        assert_eq!(read_from(&path).unwrap().session_minutes, None);
+        assert_eq!(read_from(&path).unwrap(), saved);
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("# mine") && written.contains("temperature = 0.7"));
         assert!(private::read_only_file(&path).is_ok());
+    }
+
+    #[test]
+    fn the_supervisor_has_its_own_model_until_it_shares_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nano.toml");
+        let mut provider = Provider {
+            base_url: DEFAULT_BASE_URL.into(),
+            executor: choice("fast", Some("low")),
+            supervisor: Some(choice(" deep ", Some("high"))),
+            ..Provider::default()
+        };
+        save_to(&path, &provider, &KeyChange::Keep).unwrap();
+        let model = |role| {
+            let config = load_config(&path, role, None).unwrap();
+            let settings = config.validate().unwrap().1.choice();
+            shown(settings.model, settings.reasoning_effort)
+        };
+        assert_eq!(model(Role::Executor), choice("fast", Some("low")));
+        assert_eq!(model(Role::Supervisor), choice("deep", Some("high")));
+        // The model of a role in `ferrus.toml` still wins.
+        let over = load_config(&path, Role::Supervisor, Some("hq")).unwrap();
+        assert_eq!(over.model, "hq");
+
+        provider = read_from(&path).unwrap();
+        provider.supervisor = Some(choice("deep", None));
+        provider.session_minutes = Some(5);
+        save_to(&path, &provider, &KeyChange::Keep).unwrap();
+        assert_eq!(model(Role::Supervisor), choice("deep", None));
+        assert_eq!(read_from(&path).unwrap().session_minutes, Some(5));
+
+        provider.supervisor = None;
+        save_to(&path, &provider, &KeyChange::Keep).unwrap();
+        assert_eq!(model(Role::Supervisor), choice("fast", Some("low")));
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("supervisor")
+        );
     }
 
     #[test]
@@ -327,7 +424,7 @@ mod tests {
         let path = dir.path().join("nano.toml");
         let provider = Provider {
             base_url: DEFAULT_BASE_URL.into(),
-            model: "a".into(),
+            executor: choice("a", None),
             ..Provider::default()
         };
         save_to(&path, &provider, &KeyChange::Keep).unwrap();
@@ -337,21 +434,33 @@ mod tests {
                 ..provider.clone()
             },
             Provider {
-                model: " ".into(),
+                executor: choice(" ", None),
                 ..provider.clone()
             },
             Provider {
-                reasoning_effort: Some("lots".into()),
+                executor: choice("a", Some("lots")),
+                ..provider.clone()
+            },
+            Provider {
+                supervisor: Some(choice("", None)),
                 ..provider.clone()
             },
             Provider {
                 session_minutes: Some(0),
                 ..provider.clone()
             },
+            Provider {
+                session_tokens: Some(0),
+                ..provider.clone()
+            },
+            Provider {
+                session_requests: Some(u64::MAX),
+                ..provider.clone()
+            },
         ] {
             let key = KeyChange::Set(Secret("new-key".into()));
             assert!(save_to(&path, &broken, &key).is_err());
-            assert_eq!(read_from(&path).unwrap().model, "a");
+            assert_eq!(read_from(&path).unwrap().executor.model, "a");
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
@@ -362,7 +471,7 @@ mod tests {
         let path = dir.path().join("nano.toml");
         let mut provider = Provider {
             base_url: "https://a.example/v1".into(),
-            model: "a".into(),
+            executor: choice("a", None),
             ..Provider::default()
         };
         let set = |key: &str| KeyChange::Set(Secret(key.into()));
@@ -388,7 +497,7 @@ mod tests {
             assert!(bad.is_empty() || !error.contains(bad), "{error}");
         }
         save_to(&path, &provider, &set("second")).unwrap();
-        provider.model = "b".into();
+        provider.executor = choice("b", None);
         provider.base_url = "https://a.example/v1/".into();
         save_to(&path, &provider, &KeyChange::Keep).unwrap();
         assert_eq!(sent().as_deref(), Some("Bearer second"));

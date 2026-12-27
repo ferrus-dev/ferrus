@@ -320,12 +320,16 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
 }
 
 async fn copy_canonical_untracked_files(project_root: &Path, workspace_dir: &Path) -> Result<()> {
+    let root = project_root.to_path_buf();
+    // A worktree builds for itself, and its changes are not to have the output of either build.
+    let output = tokio::task::spawn_blocking(move || crate::build_output::find(&root)).await??;
     copy_canonical_listed_files(
         project_root,
         workspace_dir,
         &["ls-files", "--others", "--exclude-standard", "-z"],
         "untracked",
         false,
+        &output,
     )
     .await
 }
@@ -337,6 +341,7 @@ async fn copy_canonical_index_files(project_root: &Path, workspace_dir: &Path) -
         &["ls-files", "--cached", "-z"],
         "index",
         true,
+        &[],
     )
     .await
 }
@@ -347,6 +352,7 @@ async fn copy_canonical_listed_files(
     arguments: &[&str],
     source_kind: &str,
     skip_missing: bool,
+    left_out: &[String],
 ) -> Result<()> {
     let workspace_dir = tokio::fs::canonicalize(workspace_dir)
         .await
@@ -377,6 +383,10 @@ async fn copy_canonical_listed_files(
         }
 
         let relative = PathBuf::from(String::from_utf8_lossy(relative).into_owned());
+        if left_out.iter().any(|path| relative.starts_with(path)) {
+            continue;
+        }
+
         let source = project_root.join(&relative);
         let canonical_source = tokio::fs::canonicalize(&source)
             .await
@@ -614,6 +624,29 @@ mod tests {
     //! Symlink-safe copying of untracked files and agent configuration.
 
     use super::*;
+
+    #[tokio::test]
+    async fn build_output_of_the_project_stays_out_of_a_worktree() {
+        let canonical = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(canonical.path())
+            .status()
+            .unwrap();
+        for path in ["web/node_modules/left/index.js", "web/src/index.js"] {
+            let path = canonical.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+
+        copy_canonical_untracked_files(canonical.path(), workspace.path())
+            .await
+            .unwrap();
+        assert!(workspace.path().join("web/src/index.js").exists());
+        assert!(!workspace.path().join("web/node_modules").exists());
+        assert!(!canonical.path().join(".gitignore").exists());
+    }
 
     #[tokio::test]
     async fn untracked_symlinks_are_recreated_without_following_targets() {

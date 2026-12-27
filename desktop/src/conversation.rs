@@ -1,6 +1,8 @@
 //! The conversation on screen, built from transcript updates.
 
-use ferrus::bridge::{Activity, ConversationKind, DraftOutcome, Entry, Origin, TranscriptUpdate};
+use ferrus::bridge::{
+    Activity, ConversationKind, DraftOutcome, Entry, ModelChoice, Origin, TranscriptUpdate,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -29,6 +31,8 @@ pub struct Draft {
     pub text: String,
     /// The milestone a task is for.
     pub origin: Option<Origin>,
+    /// The task that comes with a review.
+    pub fix_task: Option<String>,
     pub outcome: Option<DraftOutcome>,
 }
 
@@ -56,6 +60,10 @@ pub struct Conversation {
     pub items: Vec<Item>,
     pub pending: Vec<Pending>,
     pub activity: Option<Activity>,
+    /// The model it uses, once it has started.
+    pub model: Option<ModelChoice>,
+    /// The model the user chose for it, until it uses that one.
+    pub choice: Option<ModelChoice>,
     pub tokens: u64,
     /// Whether it takes messages.
     pub live: bool,
@@ -88,6 +96,7 @@ impl Conversation {
             run_id: Some(run_id),
             // A new conversation is opened by the message that starts it.
             pending: std::mem::take(&mut self.pending),
+            choice: self.choice.take(),
             ..Self::default()
         };
     }
@@ -127,10 +136,16 @@ impl Conversation {
                         first = first.min(index);
                     }
                 }
-                Entry::Draft { id, text, origin } => self.items.push(Item::Draft(Draft {
+                Entry::Draft {
                     id,
                     text,
                     origin,
+                    fix_task,
+                } => self.items.push(Item::Draft(Draft {
+                    id,
+                    text,
+                    origin,
+                    fix_task,
                     outcome: None,
                 })),
                 Entry::DraftResult { id, outcome } => {
@@ -144,6 +159,10 @@ impl Conversation {
         self.pending
             .retain(|message| !update.accepted.contains(&message.id));
         self.activity = Some(update.activity);
+        self.model = update.model.or(self.model.take());
+        if self.choice == self.model {
+            self.choice = None;
+        }
         self.tokens = update.tokens;
         self.live = update.live;
         if self.streaming().is_none() && !matches!(self.activity, Some(Activity::Starting)) {
@@ -199,11 +218,11 @@ impl Conversation {
         last.filter(|draft| draft.outcome.is_none() && self.saving.as_ref() != Some(&draft.id))
     }
 
-    /// The file of the specification that was written or archived here.
+    /// The file of the specification that was written, reviewed, or archived here.
     pub fn saved_spec(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match item {
             Item::Draft(Draft {
-                outcome: Some(DraftOutcome::Saved { path }),
+                outcome: Some(DraftOutcome::Saved { path } | DraftOutcome::Reviewed { path, .. }),
                 ..
             }) => Some(path.as_str()),
             _ => None,
@@ -215,14 +234,23 @@ impl Conversation {
         let mut tasks = Vec::new();
         let mut spec = None;
         for item in &self.items {
-            if let Item::Draft(Draft {
-                outcome: Some(DraftOutcome::Queued { task_id }),
-                origin,
-                ..
-            }) = item
-            {
-                tasks.push(task_id.as_str());
-                spec = origin.as_ref().map(|origin| origin.spec_path.as_str());
+            let Item::Draft(draft) = item else {
+                continue;
+            };
+            match &draft.outcome {
+                Some(DraftOutcome::Queued { task_id }) => {
+                    tasks.push(task_id.as_str());
+                    let origin = draft.origin.as_ref();
+                    spec = origin.map(|origin| origin.spec_path.as_str());
+                }
+                Some(DraftOutcome::Reviewed {
+                    path,
+                    task_id: Some(task_id),
+                }) => {
+                    tasks.push(task_id.as_str());
+                    spec = Some(path.as_str());
+                }
+                _ => {}
             }
         }
         (tasks, spec)
@@ -275,6 +303,7 @@ mod tests {
             accepted: Vec::new(),
             rejected: None,
             activity,
+            model: None,
             tokens: 1,
             live: true,
         }
@@ -342,6 +371,7 @@ mod tests {
     fn a_draft_waits_for_one_decision_and_keeps_its_outcome() {
         let draft = |id: &str| Entry::Draft {
             origin: None,
+            fix_task: None,
             id: id.into(),
             text: format!("# {id}"),
         };
@@ -382,6 +412,7 @@ mod tests {
                 spec_path: "docs/specs/a.md".into(),
                 milestone_id: format!("m{id}"),
             }),
+            fix_task: None,
             id: id.into(),
             text: "Do it".into(),
         };
@@ -407,6 +438,31 @@ mod tests {
         let expected = (vec!["t-001", "t-002"], Some("docs/specs/a.md"));
         assert_eq!(chat.queued(), expected);
         assert_eq!(chat.saved_spec(), None);
+    }
+
+    #[test]
+    fn a_chosen_model_holds_until_the_session_uses_it() {
+        let choice = |model: &str| {
+            Some(ModelChoice {
+                model: model.into(),
+                reasoning_effort: None,
+            })
+        };
+        let using = |model: &str| TranscriptUpdate {
+            model: choice(model),
+            ..update(vec![], Activity::Waiting)
+        };
+        let mut chat = Conversation {
+            choice: choice("b"),
+            ..Conversation::default()
+        };
+        chat.open("run".into());
+        chat.apply(using("a"));
+        assert_eq!((&chat.model, &chat.choice), (&choice("a"), &choice("b")));
+        chat.apply(using("b"));
+        assert_eq!((&chat.model, &chat.choice), (&choice("b"), &None));
+        chat.apply(update(vec![], Activity::Waiting));
+        assert_eq!(chat.model, choice("b"));
     }
 
     #[test]
@@ -451,5 +507,30 @@ mod tests {
         assert_eq!(chat.refuse("b").as_deref(), Some("text b"));
         assert_eq!(chat.refuse("b"), None);
         assert!(!chat.is_busy());
+    }
+
+    #[test]
+    fn a_saved_review_leads_to_its_specification_and_its_task() {
+        let mut chat = Conversation::new(ConversationKind::Review);
+        chat.open("run".into());
+        let draft = Entry::Draft {
+            id: "1".into(),
+            text: "# Report".into(),
+            origin: None,
+            fix_task: Some("# Fix".into()),
+        };
+        chat.apply(update(vec![draft], Activity::Deciding));
+        assert_eq!(chat.queued(), (vec![], None));
+        let path = "docs/specs/a.md";
+        let saved = Entry::DraftResult {
+            id: "1".into(),
+            outcome: DraftOutcome::Reviewed {
+                path: path.into(),
+                task_id: Some("t-002".into()),
+            },
+        };
+        chat.apply(update(vec![saved], Activity::Working));
+        assert_eq!(chat.saved_spec(), Some(path));
+        assert_eq!(chat.queued(), (vec!["t-002"], Some(path)));
     }
 }

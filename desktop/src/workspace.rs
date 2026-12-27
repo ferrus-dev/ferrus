@@ -3,10 +3,10 @@
 use crate::{
     chat::Chat,
     history::View,
-    milestones::StartMilestones,
+    milestones::{OpenChecks, StartMilestones},
     project::{Project, ProjectEvent},
     settings::Settings,
-    spec::{ArchiveSpec, SpecView},
+    spec::{ArchiveSpec, ReviewSpec, SpecView},
     specs::{NewSpec, OpenSpec, Specs},
     task::{OpenChanges, OpenRun, TaskView},
     tasks::{OpenTask, Tasks},
@@ -44,7 +44,7 @@ pub struct Workspace {
     chat: Entity<Chat>,
     settings: Entity<Settings>,
     task: Option<(SharedString, Entity<TaskView>, [Subscription; 2])>,
-    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 3])>,
+    spec: Option<(SharedString, Entity<SpecView>, [Subscription; 5])>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,6 +79,9 @@ impl Workspace {
             }),
             cx.subscribe_in(&tasks, window, |this, _, start, window, cx| {
                 this.start_milestones(start, window, cx);
+            }),
+            cx.subscribe_in(&tasks, window, |this, _, OpenChecks, window, cx| {
+                this.open_checks(window, cx);
             }),
             cx.subscribe_in(&chat, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
@@ -147,7 +150,12 @@ impl Workspace {
                 // An empty chat may hold a message on its way, so it is not cleared again.
                 let chat = &self.project.read(cx).chat;
                 if chat.run_id.is_some() || chat.kind != kind {
-                    if matches!(kind, ConversationKind::Archive | ConversationKind::Tasks) {
+                    if matches!(
+                        kind,
+                        ConversationKind::Archive
+                            | ConversationKind::Tasks
+                            | ConversationKind::Review
+                    ) {
                         // It never started, and starts from its specification.
                         return self.open_specs(window, cx);
                     }
@@ -160,6 +168,10 @@ impl Workspace {
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Chat {
+            self.project
+                .update(cx, |project, cx| project.refresh_models(cx));
+        }
         self.page = page;
         cx.notify();
     }
@@ -193,6 +205,12 @@ impl Workspace {
         self.show(Page::Settings, cx);
     }
 
+    fn open_checks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, _| settings.choose_checks());
+        self.open_settings(window, cx);
+    }
+
     fn write_spec(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.write.update(cx, |write, cx| write.open(window, cx));
         self.show(Page::WriteSpec, cx);
@@ -212,6 +230,18 @@ impl Workspace {
     ) {
         self.converse("End it and archive", window, cx, move |project, cx| {
             project.archive(path, &title, cx);
+        });
+    }
+
+    fn review_spec(
+        &mut self,
+        path: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.converse("End it and review", window, cx, move |project, cx| {
+            project.review(path, &title, cx);
         });
     }
 
@@ -284,8 +314,15 @@ impl Workspace {
                 let ArchiveSpec { path, title } = event;
                 this.archive_spec(path.clone(), title.clone(), window, cx);
             }),
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                let ReviewSpec { path, title } = event;
+                this.review_spec(path.clone(), title.clone(), window, cx);
+            }),
             cx.subscribe_in(&view, window, |this, _, start, window, cx| {
                 this.start_milestones(start, window, cx);
+            }),
+            cx.subscribe_in(&view, window, |this, _, OpenChecks, window, cx| {
+                this.open_checks(window, cx);
             }),
         ];
         self.spec = Some((path.into(), view, subscriptions));
@@ -376,6 +413,10 @@ impl Workspace {
                     ConversationKind::Tasks => {
                         crumbs.push(("specifications".into(), Some(Page::Specs)));
                         crumbs.push(("new tasks".into(), None));
+                    }
+                    ConversationKind::Review => {
+                        crumbs.push(("specifications".into(), Some(Page::Specs)));
+                        crumbs.push(("review".into(), None));
                     }
                 },
             },

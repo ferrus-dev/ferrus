@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod acceptance;
 mod interaction;
 mod scheduling;
 mod specs;
@@ -23,6 +24,8 @@ impl HqContext {
             announced_unavailable_nano_reviews: HashSet::new(),
             nano_view: None,
             nano_paused_tasks: HashSet::new(),
+            reviews_tasks: true,
+            acceptances: std::collections::HashMap::new(),
         }
     }
 
@@ -310,7 +313,11 @@ impl HqContext {
             .await?;
         self.schedule_answered_consultation_tasks(&tasks, max_parallel)
             .await?;
-        self.schedule_reviewing_tasks(&tasks, max_parallel).await?;
+        if self.reviews_tasks {
+            self.schedule_reviewing_tasks(&tasks, max_parallel).await?;
+        } else {
+            self.accept_submissions(&tasks).await?;
+        }
         self.schedule_queued_tasks_from(tasks, max_parallel, false)
             .await?;
         Ok(())

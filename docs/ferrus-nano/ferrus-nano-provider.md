@@ -29,12 +29,13 @@ reasoning_effort = "none"
 # context_tokens = 208384
 # Optional sampling override; omit to use the server's defaults.
 # temperature = 1.0
-# Total input + output across a work phase, including repeated prompts and retries.
-session_tokens = 1000000
 request_timeout_ms = 120000
 include_usage = true
-# Optional time limit of a session, in minutes. Omit for no limit.
+# Optional limits of a session: its time in minutes, its input + output with repeated prompts and
+# retries, and its requests. Omit for no limit.
 # session_minutes = 30
+# session_tokens = 1000000
+# session_requests = 100
 
 # Optional per-response ceiling. Omit to let Nano select a budgeted output cap.
 # max_output_tokens = 8192
@@ -46,6 +47,11 @@ include_usage = true
 # Optional: omit entirely when LM Studio authentication is disabled.
 # This file contains only the token, not a shell assignment or JSON object.
 # api_key_file = "/absolute/private/host/path/lm-studio-token"
+
+# Optional: another model for the Supervisor. Keep it last, since it is a table.
+# [supervisor]
+# model = "your-other-model"
+# reasoning_effort = "high"
 ```
 
 The key file must also be owner-only, at most 4096 bytes, and contain a nonempty
@@ -77,7 +83,9 @@ it is never sent as a model-loading parameter. Session and byte limits still app
 
 `session_minutes` limits how long one session may run, from 1 minute to 30 days, and is absent by
 default. It counts the time Nano waits for the user as well, so a short limit also ends an idle
-conversation. The [other session budgets](ferrus-nano-sessions.md#budgets) apply either way.
+conversation. `session_tokens` and `session_requests` are described under
+[HQ ownership](ferrus-nano-launch.md#hq-ownership), and the [other session
+budgets](ferrus-nano-sessions.md#budgets) apply either way.
 
 `reasoning_effort` forwards an explicit Chat Completions reasoning level: `none`,
 `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Omit it to use the server's
@@ -85,6 +93,18 @@ default. An endpoint may reject levels it does not support; Nano does not silent
 substitute a different level. The effective value is recorded in the journal and
 included in the settings digest. For a local thinking model, `none` can disable
 reasoning when supported, allowing the output budget to go to tool calls and text.
+
+### Models by role
+
+`model` and `reasoning_effort` are for the Executor, direct conversations, and standalone Nano. An
+optional `[supervisor]` table replaces both in every Supervisor session: planning, specifications, task
+definition, reviews, and consultations. Its `model` is required, and without its `reasoning_effort` the
+server decides: nothing is taken from the Executor. Everything else in the file applies to both roles, so
+an explicit `context_tokens` must fit the smaller of the two models.
+
+A model that HQ sets for a role, with `/model` or in `ferrus.toml`, replaces only the model here and keeps
+the reasoning level. A live conversation of the [desktop application](../desktop.md#choosing-the-model)
+can change both for itself.
 
 LM Studio normally allows unauthenticated requests; its authentication option uses
 Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer/core/authentication).
@@ -113,7 +133,7 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   response remains in the journal. Continuations consume the same token, turn, time, and
   no-progress budgets. Repeated truncation without tool progress ends at the no-progress limit,
   rather than causing unlimited restarts. An EOF without `[DONE]` remains a failed stream.
-- Default limits are 4 MiB wire bytes per attempt, 256 KiB per SSE event, 64 tool calls,
+- Default limits are 64 MiB wire bytes per attempt, 256 KiB per SSE event, 64 tool calls,
   and 120 seconds of HTTP read inactivity. `request_timeout_ms` bounds waiting for
   response headers and each subsequent read; receiving bytes resets that timeout.
   An active stream can exceed it while the model generates a long response or patch;
@@ -123,7 +143,7 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   reserves output space. Optionally configure `context_tokens` to match the loaded model's
   actual context. Known server context-overflow codes end with `Limit(ContextTokens)`;
   [context projection and compaction](ferrus-nano-compaction.md) preserve the active task.
-  `session_tokens` is a separate cumulative work-phase allowance (default 1,000,000).
+  `session_tokens` is a separate cumulative work-phase allowance, without a limit by default.
   When the remaining allowance cannot reserve the next request, Nano ends with
   `Limit(Tokens)` even if reported usage is below that total. Set `include_usage = false` explicitly if the
   chosen server does not support streamed usage; absent usage is estimated by the engine.
@@ -213,7 +233,7 @@ this test; it does not certify a particular real task or model's general coding 
 `FERRUS_NANO_SMOKE_CASE_DIR` optionally selects a copied HTML workload instead of the rename.
 The absolute directory must contain `TASK.md` and `static/index.html`; `docs/spec.md` and
 `AGENTS.md` are optional. The test copies only those fixed paths into its temporary project,
-uses the configured `session_tokens`, and permits up to 32 turns and ten minutes. It requires
+uses the configured `session_tokens`, if any, and permits up to 32 turns and ten minutes. It requires
 an HTML change and native `apply_patch`, `check`, and `submit` calls. The temporary check is
 `git diff --check`; this verifies the managed tool workflow, not the original project's checks
 or the quality of the proposed design. It never copies a source project's runtime database.

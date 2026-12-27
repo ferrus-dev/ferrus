@@ -69,7 +69,8 @@ Use only tools exposed by the current mode; a Consultant attaches without taking
 Nano hosts bind reviews/consultations and handle waits/heartbeats. Read `review_pending` or
 `consultation_context` before deciding; review uses the frozen submission, consultation the
 attached Executor workspace. Stop after a confirmed decision. Native authoring uses
-`definition_context` and, for archive evidence, `read_archive_artifact`.
+`definition_context` and, for the evidence of an archive or a specification review,
+`read_archive_artifact`. A specification review reads its whole change with `read_spec_changes`.
 
 ## Useful Ferrus resources
 

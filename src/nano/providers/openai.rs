@@ -128,6 +128,11 @@ impl Provider for OpenAi {
         Some(self.settings.clone())
     }
 
+    fn choose(&mut self, choice: ModelChoice) {
+        self.settings.model = choice.model;
+        self.settings.reasoning_effort = choice.reasoning_effort;
+    }
+
     fn estimate_input_tokens(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
         Encoder::new()
             .encode(&self.request(request.clone())?)

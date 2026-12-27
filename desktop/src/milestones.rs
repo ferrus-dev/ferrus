@@ -2,7 +2,10 @@
 
 use crate::{project::Project, tasks::OpenTask, theme::Colors, ui};
 use ferrus::bridge::{Command, Milestone, ProjectState, Task};
-use gpui::{AnyElement, App, Context, Entity, EventEmitter, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, SharedString, Window, div,
+    prelude::*, px,
+};
 use gpui_component::{Disableable, button::Button};
 
 /// Nano is to prepare a task for each of these milestones.
@@ -12,6 +15,9 @@ pub struct StartMilestones {
     pub path: String,
     pub milestones: Vec<Milestone>,
 }
+
+/// The checks of the project are to be set.
+pub struct OpenChecks;
 
 /// One line for each milestone, and one to start all that are ready.
 pub fn rows<V>(
@@ -104,11 +110,7 @@ fn start_button<V: EventEmitter<StartMilestones>>(
 }
 
 fn blocker(state: &ProjectState) -> Option<&'static str> {
-    match (state.git, state.graph_enabled) {
-        (false, _) => Some("Tasks need a Git repository"),
-        (true, false) => Some("Tasks need the repository graph"),
-        (true, true) => None,
-    }
+    (!state.can_run_tasks()).then_some("Tasks need a Git repository")
 }
 
 fn tasks_of<'a>(
@@ -150,36 +152,58 @@ fn milestone_state(milestone: &Milestone, cx: &App) -> gpui::Div {
     ui::badge(name, color, cx)
 }
 
-/// What the project lacks to run tasks, each with the button that sets it up.
-pub fn setup(state: &ProjectState, project: &Entity<Project>, cx: &App) -> Vec<AnyElement> {
-    let step = |id: &'static str, text: &'static str, label: &'static str, command: Command| {
+/// What the project lacks for its tasks, with the button that sets it up where there is one.
+pub fn setup<V: EventEmitter<OpenChecks>>(
+    state: &ProjectState,
+    project: &Entity<Project>,
+    cx: &mut Context<V>,
+) -> Vec<AnyElement> {
+    let order = |command: Command| {
         let project = project.clone();
-        ui::callout(cx.colors().amber, cx)
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .child(div().flex_1().min_w_0().text_size(px(12.5)).child(text))
-            .child(ui::small_button(id, label).on_click(move |_, _, cx| {
-                project.update(cx, |project, cx| project.order(command.clone(), cx));
-            }))
-            .into_any_element()
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            project.update(cx, |project, cx| project.order(command.clone(), cx));
+        }
     };
     let mut steps = Vec::new();
     if !state.git {
         steps.push(step(
-            "git",
             "This folder is not in a Git repository. Tasks need one: Nano works on each in a worktree of its own.",
-            "Run git init",
-            Command::InitGit,
+            ui::small_button("git", "Run git init").on_click(order(Command::InitGit)),
+            cx,
         ));
     }
     if !state.graph_enabled {
         steps.push(step(
-            "graph",
-            "Nano reviews the exact files a task submitted, and the repository graph keeps them. It is off in ferrus.toml.",
-            "Turn on",
-            Command::EnableGraph,
+            "The repository graph helps Nano to find its way in a large project. It is off in ferrus.toml.",
+            ui::small_button("graph", "Turn on").on_click(order(Command::EnableGraph)),
+            cx,
         ));
     }
+    steps.extend(no_checks(state, cx));
     steps
+}
+
+/// Says that nothing tests the work, and leads to where that changes.
+pub fn no_checks<V: EventEmitter<OpenChecks>>(
+    state: &ProjectState,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    (!state.has_checks).then(|| {
+        step(
+            "The project has no checks, so nothing tests the work of a task before it reaches your files.",
+            ui::small_button("set-checks", "Set up checks")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenChecks))),
+            cx,
+        )
+    })
+}
+
+fn step(text: &'static str, button: Button, cx: &App) -> AnyElement {
+    ui::callout(cx.colors().amber, cx)
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(div().flex_1().min_w_0().text_size(px(12.5)).child(text))
+        .child(button)
+        .into_any_element()
 }

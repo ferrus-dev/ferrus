@@ -10,11 +10,7 @@ fn a_specification_is_written_with_nano_and_saved_once_the_user_approves() {
         bridge.call(Action::ListSpecs),
         Ok(Answer::Specs { specs: Vec::new() })
     );
-    let provider = Provider {
-        base_url: serve_model(),
-        model: "small".into(),
-        ..Provider::default()
-    };
+    let provider = provider(serve_model());
     bridge
         .call(Action::SaveProvider {
             provider,
@@ -25,7 +21,6 @@ fn a_specification_is_written_with_nano_and_saved_once_the_user_approves() {
         kind,
         spec: None,
         milestones: Vec::new(),
-        model: None,
     };
     let Ok(Answer::Conversation { run_id: chat }) = bridge.call(start(ConversationKind::Work))
     else {
@@ -99,9 +94,7 @@ fn a_specification_is_written_with_nano_and_saved_once_the_user_approves() {
     assert!(bridge.call(save(0)).is_err());
     let save = save(1);
     assert_eq!(bridge.call(save.clone()), Ok(Answer::Done));
-    until(&mut bridge, &mut entries, |activity| {
-        matches!(activity, Activity::Ended { .. })
-    });
+    until(&mut bridge, &mut entries, |activity| is_finished(activity));
     let Some(Entry::DraftResult {
         outcome: DraftOutcome::Saved { path },
         ..
@@ -184,11 +177,7 @@ fn a_completed_specification_is_archived_with_the_outcome_the_user_approves() {
     fs::create_dir_all(&specs).unwrap();
     fs::write(specs.join("done.md"), DONE).unwrap();
     let mut bridge = Bridge::open(&project);
-    let provider = Provider {
-        base_url: serve_model(),
-        model: "small".into(),
-        ..Provider::default()
-    };
+    let provider = provider(serve_model());
     bridge
         .call(Action::SaveProvider {
             provider,
@@ -214,7 +203,6 @@ fn a_completed_specification_is_archived_with_the_outcome_the_user_approves() {
         kind: ConversationKind::Archive,
         spec: Some(path.into()),
         milestones: Vec::new(),
-        model: None,
     };
     let done = "docs/specs/done.md";
     assert!(
@@ -264,9 +252,7 @@ fn a_completed_specification_is_archived_with_the_outcome_the_user_approves() {
         draft_id: id.clone(),
     };
     bridge.call(save).unwrap();
-    until(&mut bridge, &mut entries, |activity| {
-        matches!(activity, Activity::Ended { .. })
-    });
+    until(&mut bridge, &mut entries, |activity| is_finished(activity));
     let outcome = DraftOutcome::Saved { path: done.into() };
     assert_eq!(entries.last(), Some(&Entry::DraftResult { id, outcome }));
     let Ok(Answer::Spec { spec }) = bridge.call(Action::ReadSpec { path: done.into() }) else {

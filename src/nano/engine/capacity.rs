@@ -202,7 +202,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             .map_err(EndReason::Limit)?;
         request.max_output_tokens = summary_output;
         // Reserve one turn for the inference that will consume this summary.
-        if self.budget.model_turns.saturating_add(1) >= self.limits.model_turns {
+        if self.limits.turns_left(&self.budget) < 2 {
             return Err(EndReason::Limit(LimitKind::ModelTurns));
         }
 
@@ -390,7 +390,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         let projected = projection
             .apply(&messages)
             .map_err(|_| EndReason::Limit(LimitKind::ContextBytes))?;
-        let remaining = self.limits.tokens.saturating_sub(self.budget.tokens());
+        let remaining = self.limits.tokens_left(&self.budget);
         let window = self
             .provider
             .settings()
@@ -425,6 +425,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
 
     pub(super) fn output_reservation(&self, remaining: u64, window: u64) -> u64 {
         (self.limits.response_bytes as u64)
+            .min(super::super::session::OUTPUT_TOKENS)
             .min(
                 self.provider
                     .settings()
@@ -436,9 +437,9 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
     }
 
     pub(super) fn next_turn_limit(&self) -> Option<EndReason> {
-        if self.budget.model_turns >= self.limits.model_turns {
+        if self.limits.turns_left(&self.budget) == 0 {
             Some(EndReason::Limit(LimitKind::ModelTurns))
-        } else if self.limits.tokens.saturating_sub(self.budget.tokens()) < 2 {
+        } else if self.limits.tokens_left(&self.budget) < 2 {
             // Admission reserves at least one token each for input and output.
             Some(EndReason::Limit(LimitKind::Tokens))
         } else {

@@ -31,16 +31,17 @@ in [Desktop application](../desktop.md).
   it is for, so one that arrives late cannot save another draft.
 - Conversations have two slots: one for work, one for specifications and the tasks of milestones. A new
   conversation ends the live one in its slot, and the window tells the user before it does.
-- When stdin closes, the bridge stops the agents it started and exits. An orphaned bridge must not
-  keep working.
+- When stdin closes, the bridge stops the agents it started, finishes an integration that has begun, for
+  ten minutes at most, and exits. An orphaned bridge must not keep working, and must not leave changes
+  in the files of the user that nobody accepted.
 
 ## Authority
 
 - Opening a project reads it. A command of the user starts a conversation, turns on the queue, and
   changes `ferrus.toml`.
 - The bridge selects Nano for both roles in memory. It never writes the agents registered for HQ.
-- Only a save command of the user writes or archives a specification. A message sent while a draft waits
-  declines that draft, and Nano reads the message in the same turn.
+- Only a save command of the user writes or archives a specification, or saves a review. A message sent
+  while a draft waits declines that draft, and Nano reads the message in the same turn.
 - A specification written by hand passes the same check as one from Nano, `check_new_spec` in
   `src/specs.rs`, and always becomes a new file.
 - An archive conversation is for the specification it was started from, whatever is selected. The rules
@@ -49,12 +50,36 @@ in [Desktop application](../desktop.md).
 - Milestones are started through the run plan of HQ, `build_run_plan`: the bridge refuses one that is not
   ready or has an unfinished task. The session is bound to the chosen milestones, so a task that Nano
   proposes without its origin goes back to it and never reaches the user as one that can be approved.
-- The queue starts only in a Git repository. Without worktrees Nano would edit the workspace, and no
-  submission could be reviewed.
+- Which model a role uses is in the Nano settings, and each session reads them when it starts. The bridge
+  sets no model of its own.
+- `choose_model` goes to one live session, never to the settings, the queue, or another conversation. The
+  journal says which model answers, and the window shows what the journal says.
+- Starting a failed task again is a command of the user, `restart_task`. It keeps the worktree and gives
+  the task a [new work phase](runtime.md#starting-a-failed-task-again).
+- SQLite has a code for a failure of Nano. The bridge turns it into a sentence, `describe_failure`, which
+  names the setting or the next step. A new code needs a sentence there.
+- The queue starts only in a Git repository. Without worktrees Nano would edit the workspace itself.
+- The bridge starts no Reviewer. It [accepts submissions](runtime.md#accepting-a-submission-without-a-review)
+  itself, so the queue needs no repository graph. A review of every task costs more than it finds; the
+  place for a review is the whole specification.
+- A review of a specification starts only on a command of the user, at any time. The window advises to wait
+  for the end of the work, and only [having nothing to compare](runtime.md#the-review-of-a-specification)
+  prevents one. The bridge tells the session which milestones and tasks are still open. The session has no
+  tool that writes or runs anything: its one proposal is a report, with a task or without.
+- The checks are edited as the text of the `[checks]` table (`src/hq/bridge/checks.rs`). The bridge replaces
+  the lines of that table and no others, so the rest of `ferrus.toml` keeps its comments and its order.
+- A suggestion for the checks is one request without tools, not a session: it has no journal, no budget, and
+  no draft. It asks for no reasoning, and asks again with the effort of the Supervisor when the server
+  refuses that. Its answer must be a valid table and goes back to the window, which saves nothing by itself.
+  The request has names of files and the beginning of known manifests and GitHub workflows, but no sources,
+  no other hidden files, and nothing that Git ignores.
+- `run_checks` runs the saved commands in the workspace of the user, on their command only. It holds the
+  canonical approval lock, since an integration changes the same files and may take them back. The result is
+  kept in memory, and moves no task.
 - `git init` runs only after the user agrees, and never inside a repository. The window asks before it
   adds a folder; in an open project the bridge does it. Whether there is a repository is asked of Git,
   never of a model.
-- A conversation that waits for the user takes no review slot, so the queue goes on beside it.
+- A conversation that waits for the user takes no slot of the queue, which goes on beside it.
 - A specification is read only by a path that the bridge listed. It counts as archived when an archive
   record exists and its file is gone or has no open milestone, and is then read from the archive.
 - Secrets do not leave the bridge: environment values of MCP servers are read back empty, and an empty
@@ -78,6 +103,9 @@ in [Desktop application](../desktop.md).
   the program sets it at startup. Change both together.
 - The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
   highlights in the background. A patch it cannot read is shown as plain text, never hidden.
+- A long text folds through `desktop/src/fold.rs`, which measures it when it is drawn. A page keeps what is
+  open, and a text that is only a little longer than the excerpt is shown whole.
+- A button that cannot be used has its reason in view where it is not obvious. A tooltip alone is not found.
 - Text from a model, a tool, or a skill is drawn as text or Markdown and never run or fetched.
 - `desktop/src/tour.rs` drives the real window without a display and saves pictures of it. Use it to
   look at a change; see [Development](../contributing/development.md#desktop).

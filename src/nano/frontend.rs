@@ -242,6 +242,7 @@ impl Frontend {
         };
         let title = match request.tool.as_str() {
             "archive_spec" => "Archive specification",
+            "finish_review" => "Save review",
             "create_spec" => "Save specification",
             "enqueue_task" => "Queue task",
             _ => "Confirm operation",

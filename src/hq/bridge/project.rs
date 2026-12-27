@@ -2,6 +2,7 @@
 
 use crate::{
     agents::DefinitionMode,
+    config::Config,
     nano::{conversation::Records, session::SessionEvent, supervisor},
     project::{self as runtime, RunRecord, TaskRecord},
     repository_graph::config::RepositoryGraphConfig,
@@ -49,11 +50,13 @@ impl Projector {
         let tasks = runtime::list_tasks().await?;
         let runs = runtime::list_runs(RUNS).await?;
         let (git, branch) = repository().await;
+        let (graph_enabled, has_checks) = settings().await?;
         let mut state = ProjectState {
             git,
             branch,
             queue_running,
-            graph_enabled: graph_enabled().await?,
+            graph_enabled,
+            has_checks,
             spec: selected_spec(&tasks).await,
             questions: runtime::list_human_questions()
                 .await?
@@ -118,7 +121,7 @@ impl Projector {
             milestone_id: task.milestone_id,
             check_retries: task.check_retries,
             review_cycles: task.review_cycles,
-            failure: task.failure_reason,
+            failure: task.failure_reason.map(|reason| describe_failure(&reason)),
         }
     }
 
@@ -151,6 +154,9 @@ impl Projector {
             }
             (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::Task)) => {
                 ConversationKind::Tasks
+            }
+            (crate::agent_id::ROLE_SUPERVISOR, Some(DefinitionMode::SpecReview)) => {
+                ConversationKind::Review
             }
             _ => return None,
         };
@@ -208,11 +214,18 @@ pub(super) fn title(text: &str) -> Option<String> {
         .map(|line| line.chars().take(TITLE_CHARS).collect())
 }
 
-pub(super) async fn graph_enabled() -> Result<bool> {
+/// Whether the repository graph is on, and whether there are checks.
+async fn settings() -> Result<(bool, bool)> {
     let text = tokio::fs::read_to_string("ferrus.toml")
         .await
         .context("Cannot read ferrus.toml")?;
-    Ok(RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled)
+    let graph = RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled;
+    // The queue refuses to start with other settings it cannot read, and says so.
+    let checks = Config::load().await.is_ok_and(|config| {
+        let commands = config.checks.commands;
+        commands.iter().any(|command| !command.trim().is_empty())
+    });
+    Ok((graph, checks))
 }
 
 /// Change one setting of `ferrus.toml` and keep the rest of the file as it is.
@@ -345,6 +358,59 @@ fn readable_patch(patch: &str, limit: usize) -> (String, bool) {
     (text, false)
 }
 
+/// Queue a failed task again.
+pub(super) async fn restart_task(task_id: &str) -> Result<()> {
+    runtime::restart_failed_task(task_id).await?;
+    crate::repository_graph_runtime::release_submitted_tree_pin_for_task_best_effort(task_id).await;
+    Ok(())
+}
+
+/// Why a task failed, if it did.
+pub(super) async fn failure(task_id: Option<&str>) -> Option<String> {
+    let task_id = task_id?;
+    let tasks = runtime::list_tasks().await.ok()?;
+    let task = tasks
+        .into_iter()
+        .find(|task| task.id == task_id && task.status == "failed")?;
+    task.failure_reason.map(|reason| describe_failure(&reason))
+}
+
+/// SQLite keeps a code for a failure of Nano, and a sentence for any other.
+fn describe_failure(reason: &str) -> String {
+    match reason {
+        "nano_limit_tokens" => {
+            "Nano used all the tokens one session was allowed. The limit is in Settings."
+        }
+        "nano_limit_model_turns" => {
+            "Nano made all the requests one session was allowed. The limit is in Settings."
+        }
+        "nano_limit_tool_calls" => "Nano made all the tool calls one session was allowed.",
+        "nano_limit_no_progress" => {
+            "Nano stopped, because the model repeated one step or its tool calls kept failing. The run shows them. A clearer task or another model may help."
+        }
+        "nano_limit_retries" | "nano_provider_failed" => {
+            "The model server failed or refused a request. See that it works, and look at the log of the run."
+        }
+        "nano_provider_protocol" => {
+            "The model server sent an answer Nano does not understand. The log of the run says more."
+        }
+        "nano_provider_truncated" => "The model server cut an answer short.",
+        "nano_effect_unknown" => {
+            "Nano was stopped in the middle of a command or an edit, and cannot tell how it ended. See that no command of it still runs before you start the task again."
+        }
+        "nano_supervisor_incomplete" => "The reviewer ended without a decision.",
+        "nano_review_source_limit" => "The change is too large for Nano to review.",
+        reason if reason.starts_with("Task rejected ") => {
+            "The work came back to Nano several times, and still does not fit your files or pass the checks there. The reason is below."
+        }
+        reason if reason.starts_with("Executor was dispatched ") => {
+            "Nano started on this task several times and never got to the end of it. The runs show how far it came. A smaller task or another model may help."
+        }
+        reason => reason,
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +426,31 @@ mod tests {
 
         let (cut, was_cut) = readable_patch(&patch, whole.len() - 1);
         assert!(was_cut && whole.starts_with(&cut) && cut.ends_with("-GIT binary patch\n"));
+    }
+
+    #[test]
+    fn a_failure_of_nano_is_said_in_words() {
+        for code in [
+            "nano_limit_tokens",
+            "nano_limit_model_turns",
+            "nano_limit_tool_calls",
+            "nano_limit_retries",
+            "nano_limit_no_progress",
+            "nano_provider_failed",
+            "nano_provider_protocol",
+            "nano_provider_truncated",
+            "nano_effect_unknown",
+            "nano_supervisor_incomplete",
+            "nano_review_source_limit",
+        ] {
+            let text = describe_failure(code);
+            assert!(!text.contains("nano_") && text.ends_with('.'), "{text}");
+        }
+        let endless = "Executor was dispatched 6 times in one work phase without reaching review.";
+        assert!(describe_failure(endless).contains("never got to the end"));
+        let returned = describe_failure("Task rejected 3 times without resolution.");
+        assert!(returned.contains("several times"), "{returned}");
+        assert_eq!(describe_failure("tests failed"), "tests failed");
     }
 
     #[test]

@@ -5,15 +5,23 @@ use super::*;
 #[test]
 fn work_phase_token_budget_is_independent_of_provider_context_and_output() {
     let original = config("http://127.0.0.1:1234/v1");
-    assert_eq!(original.session_tokens, 1_000_000);
+    // Only what the user sets is a limit.
+    assert_eq!(original.limits(), Limits::default());
+    assert_eq!(original.limits().tokens, None);
+    assert_eq!(original.limits().model_turns, None);
     let original_provider = original.validate().unwrap().1;
     let mut changed = config("http://127.0.0.1:1234/v1");
-    changed.session_tokens = 2_000_000;
+    changed.session_tokens = Some(2_000_000);
+    changed.session_requests = Some(90);
     assert_eq!(changed.validate().unwrap().1, original_provider);
-    changed.session_tokens = 0;
+    assert_eq!(changed.limits().model_turns, Some(90));
+    changed.session_tokens = Some(0);
+    assert!(changed.validate().is_err());
+    changed.session_tokens = None;
+    changed.session_requests = Some(0);
     assert!(changed.validate().is_err());
     let configured: Config = toml::from_str("base_url = 'http://127.0.0.1:1234/v1'\nmodel = 'fixture-model'\nsession_tokens = 3000000\n").unwrap();
-    assert_eq!(configured.session_tokens, 3_000_000);
+    assert_eq!(configured.limits().tokens, Some(3_000_000));
 }
 
 #[test]

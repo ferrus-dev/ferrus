@@ -7,7 +7,7 @@ use crate::{
     specs::{self, MilestoneReadiness, SpecDocument},
 };
 use anyhow::{Context, Result};
-use ferrus::bridge::{Milestone, SPEC_BYTES, SpecDetails, SpecSummary};
+use ferrus::bridge::{Milestone, SPEC_BYTES, SpecDetails, SpecReview, SpecSummary};
 use std::{collections::BTreeMap, path::Path};
 
 /// A specification by its file, its last archive, or both.
@@ -64,12 +64,29 @@ pub(super) async fn read(path: &str) -> Result<SpecDetails> {
         .with_context(|| format!("{path} is not a specification of this project"))?;
     let document = source.load().await?;
     let tasks = runtime::list_tasks_for_spec(&source.path).await?;
-    let archive_blocker = match document.archived_at {
-        Some(_) => None,
-        None => runtime::archive_blocker(&document.spec, &tasks),
+    let (archive_blocker, review_blocker) = match document.archived_at {
+        Some(_) => (None, None),
+        None => {
+            let root = runtime::canonical_project_root().await?;
+            (
+                runtime::archive_blocker(&document.spec, &tasks),
+                runtime::spec_review_blocker(&root, &source.path, &tasks).await?,
+            )
+        }
     };
+    let review = runtime::last_spec_review(&source.path)
+        .await?
+        // After an archive, a review only tells about the work that is there.
+        .filter(|review| document.archived_at.is_some() || !review.archived)
+        .map(|review| SpecReview {
+            report: review.report,
+            task_id: review.task_id,
+            reviewed_at: review.reviewed_at,
+        });
     Ok(SpecDetails {
         archive_blocker,
+        review_blocker,
+        review,
         title: heading(Some(&document.text), &source.path),
         path: source.path,
         milestones: milestones(&document.spec, &tasks)
@@ -124,6 +141,76 @@ pub(super) async fn archive_prompt(path: &str) -> Result<String> {
     let context = super::archive_spec_prompt_context(path, &tasks);
     Ok(super::agent_manager::supervisor_archive_spec_prompt(
         &context,
+    ))
+}
+
+/// What Nano is told about a specification whose whole change it reviews.
+pub(super) async fn review_prompt(path: &str) -> Result<String> {
+    let details = read(path).await?;
+    anyhow::ensure!(
+        details.archived_at.is_none(),
+        "{path} is already in the archive"
+    );
+    if let Some(blocker) = details.review_blocker {
+        anyhow::bail!("Cannot review the specification: {blocker}");
+    }
+
+    let checks = Config::load().await?.checks.commands;
+    let mut lines = vec![
+        format!("Spec path: {path}"),
+        if checks.is_empty() {
+            "Checks: none. Nothing was built or tested when the tasks were accepted.".into()
+        } else {
+            format!("Checks that passed for each task: {}", checks.join("; "))
+        },
+        "Tasks:".into(),
+    ];
+    let tasks = runtime::list_tasks_for_spec(path).await?;
+    let is_open = |task: &TaskRecord| {
+        let status = task.status.parse::<runtime::TaskStatus>();
+        !status.is_ok_and(runtime::TaskStatus::is_terminal)
+    };
+    lines.extend(super::planning::linked_tasks(&tasks));
+    let milestones = details.milestones.iter().filter(|item| !item.completed);
+    let to_come: Vec<_> = milestones
+        .map(|item| format!("- Milestone {}: {}", item.id, item.title))
+        .chain(
+            tasks
+                .iter()
+                .filter(|task| is_open(task))
+                .map(|task| format!("- Task {}: {}", task.id, task.status)),
+        )
+        .collect();
+    if !to_come.is_empty() {
+        lines.push(format!(
+            "\nWORK IN PROGRESS. The diff does not have these yet, and that is no finding:\n{}",
+            to_come.join("\n")
+        ));
+    }
+    if let Some(review) = details.review {
+        let answer = match review.task_id {
+            Some(id) => {
+                let task = tasks.iter().find(|task| task.id == id);
+                let status = task.map_or("removed", |task| &task.status);
+                if task.is_some_and(is_open) {
+                    format!(
+                        "Task {id} ({status}) is to correct what it found: ask for none of that again."
+                    )
+                } else {
+                    format!(
+                        "Task {id} ({status}) was to correct what it found: see whether it did."
+                    )
+                }
+            }
+            None => "It asked for no corrections.".into(),
+        };
+        lines.push(format!(
+            "\nThe review before this one, at {}. {answer}\n\n{}",
+            review.reviewed_at, review.report
+        ));
+    }
+    Ok(super::agent_manager::supervisor_spec_review_prompt(
+        &lines.join("\n"),
     ))
 }
 

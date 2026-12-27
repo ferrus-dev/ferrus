@@ -100,7 +100,7 @@ async fn duplicate_call_responses_never_execute() {
         let (_dir, mut engine) = setup(
             scripted(vec![event]),
             Limits {
-                model_turns: 1,
+                model_turns: Some(1),
                 ..limits()
             },
         );

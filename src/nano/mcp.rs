@@ -36,14 +36,15 @@ const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 // Leave room for ToolOutcome framing in the engine's 32 KiB journal cap.
 const MAX_RESULT_BYTES: usize = 24 * 1024;
+const CUT_RESULT_BYTES: usize = 16 * 1024;
 // Graph results are bounded to 24 KiB before encoding; the MCP envelope
 // escapes that JSON text again and needs separate transport headroom.
 const MAX_GRAPH_TRANSPORT_BYTES: usize = 64 * 1024;
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
-// Catalog pages can contain up to 32 tool schemas; calls need only the
-// bounded result plus the JSON-RPC envelope.
+// Catalog pages can contain up to 32 tool schemas. The result of a call is read whole, so that a
+// long one is known to be done, and is cut after that.
 const MAX_CATALOG_FRAME_BYTES: usize = 512 * 1024;
-const MAX_CALL_FRAME_BYTES: usize = MAX_GRAPH_TRANSPORT_BYTES + 1024;
+const MAX_CALL_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REQUEST_FRAME_BYTES: usize = 64 * 1024;
 
 /// The opt-in Ferrus graph peer uses MCP as transport while the model sees
@@ -617,9 +618,10 @@ impl McpTools {
             _ = cancellation.cancelled() => ToolOutcome::Unknown(ToolError::Interrupted),
             result = tokio::time::timeout(timeout, result) => match result {
                 Ok(Ok(response)) => {
-                    let output = serde_json::to_value(&response);
+                    let graph = self.entries[&call.name].graph_equivalence;
+                    let output = serde_json::to_value(&response).map(|value| if graph { value } else { bounded(value) });
                     match output {
-                        Ok(value) if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= if self.entries[&call.name].graph_equivalence { MAX_GRAPH_TRANSPORT_BYTES } else { MAX_RESULT_BYTES }) => {
+                        Ok(value) if !graph || serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= MAX_GRAPH_TRANSPORT_BYTES) => {
                             if response.is_error { ToolOutcome::Failed(ToolError::Mcp(json!({"code":"remote_error", "result":value}))) }
                             else if self.entries[&call.name].output.as_ref().is_some_and(|schema| response.struct_content.as_ref().is_none_or(|v| !schema.is_valid(v))) {
                                 ToolOutcome::Unknown(ToolError::Mcp(json!({"code":"invalid_output"})))
@@ -680,6 +682,31 @@ impl McpTools {
 
         clean
     }
+}
+
+/// A long result is cut to its start. The call is done, and the model can ask for less.
+fn bounded(result: Value) -> Value {
+    if serde_json::to_vec(&result).is_ok_and(|bytes| bytes.len() <= MAX_RESULT_BYTES) {
+        return result;
+    }
+
+    let texts: Vec<_> = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    let text = if texts.is_empty() {
+        result.to_string()
+    } else {
+        texts.join("\n")
+    };
+    let (start, used) = super::commands::fit(text.as_bytes(), CUT_RESULT_BYTES, false);
+    json!({
+        "note":"The result was too long, and this is its start. Ask the tool for less.",
+        "omitted_bytes":text.len() - used,
+        "text":start,
+    })
 }
 
 /// Connect to one server: through the bounded stdio proxy, or directly over HTTP.

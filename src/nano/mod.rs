@@ -2,7 +2,7 @@
 
 pub(crate) mod agent;
 mod binding;
-mod checks;
+pub(crate) mod checks;
 pub(crate) mod cli;
 pub(crate) mod coding;
 pub(crate) mod commands;

@@ -340,6 +340,12 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
             if matches!(call.name.as_str(), "exec" | "apply_patch") {
                 self.invalidate_unknown().await;
                 let outcome = self.coding.execute(call, cancellation).await;
+                if call.name == "exec"
+                    && let Some(session) = self.session.managed()
+                {
+                    super::lifecycle::ignore_build_output(session).await;
+                }
+
                 if self.working_set_enabled {
                     let writers = self.coding.commands.potentially_active_writers() > 0;
                     self.observations
@@ -439,6 +445,10 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
     }
 
     async fn interrupted(&mut self) -> Option<ToolOutcome> {
+        if let Some(outcome) = self.coding.interrupted().await {
+            return Some(outcome);
+        }
+
         #[cfg(feature = "nano-mcp")]
         if let Some(mcp) = &mut self.mcp {
             return mcp.interrupted().await;

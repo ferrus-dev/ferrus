@@ -57,7 +57,9 @@ unusual or long tool names receive a stable hash suffix. Native Ferrus tools
 retain their names and cannot be replaced by an MCP peer. Tool annotations do
 not grant permission. Arguments are checked against the pinned input schema;
 a changed schema fails the call before execution. A session offers up to 64 external tools, with schemas
-of up to 16 KiB each. Outputs are capped at 24 KiB.
+of up to 16 KiB each. A result over 24 KiB is cut to its first 16 KiB, with the number of bytes left
+out, and the session goes on. One over 4 MiB from a stdio server is not read, and leaves the call
+unconfirmed.
 An unconfirmed call is recorded as an unknown effect and the connection is
 closed, preventing automatic replay.
 

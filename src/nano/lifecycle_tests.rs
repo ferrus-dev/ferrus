@@ -399,6 +399,8 @@ mod human_waits_tests;
 mod ownership_tests;
 #[path = "lifecycle_tests/recovery.rs"]
 mod recovery_tests;
+#[path = "lifecycle_tests/restart.rs"]
+mod restart_tests;
 #[path = "lifecycle_tests/review.rs"]
 mod review_tests;
 #[path = "lifecycle_tests/submission.rs"]

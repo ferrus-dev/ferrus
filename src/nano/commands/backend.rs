@@ -52,6 +52,9 @@ impl ChildEnvironment {
 pub(crate) trait ExecutionBackend {
     fn kind(&self) -> &'static str;
 
+    /// Whether a command can start in this directory. Asked before anything has an effect.
+    fn has_directory(&self, cwd: &str) -> bool;
+
     fn spawn(&self, command: &str, cwd: &str) -> Result<Spawned>;
 }
 
@@ -125,6 +128,10 @@ impl TrustedLocal {
 impl ExecutionBackend for TrustedLocal {
     fn kind(&self) -> &'static str {
         "trusted_local"
+    }
+
+    fn has_directory(&self, cwd: &str) -> bool {
+        super::super::workspace::command_directory(&self.workspace, cwd).is_ok()
     }
 
     fn spawn(&self, text: &str, cwd: &str) -> Result<Spawned> {

@@ -35,14 +35,13 @@ pub enum Command {
     StartConversation {
         #[serde(default)]
         kind: ConversationKind,
-        /// The specification an [`ConversationKind::Archive`] or [`ConversationKind::Tasks`]
-        /// conversation is for.
+        /// The specification an [`ConversationKind::Archive`], [`ConversationKind::Tasks`], or
+        /// [`ConversationKind::Review`] conversation is for.
         #[serde(default)]
         spec: Option<String>,
         /// The IDs of the milestones a [`ConversationKind::Tasks`] conversation is for.
         #[serde(default)]
         milestones: Vec<String>,
-        model: Option<String>,
     },
     /// Show a conversation, live or ended, from its beginning.
     OpenConversation {
@@ -55,6 +54,12 @@ pub enum Command {
         run_id: String,
         input_id: String,
         text: String,
+    },
+    /// Use this model in a live conversation, from the next request to the server on. The settings
+    /// stay as they are.
+    ChooseModel {
+        run_id: String,
+        choice: ModelChoice,
     },
     CancelConversation {
         run_id: String,
@@ -87,14 +92,32 @@ pub enum Command {
         task_id: String,
         text: String,
     },
+    /// Queue a failed task again, from the files its last run left.
+    RestartTask {
+        task_id: String,
+    },
     /// Turn the repository graph on in `ferrus.toml`.
     EnableGraph,
+    /// Read the `[checks]` table of `ferrus.toml`.
+    ReadChecks,
+    /// Replace that table with this TOML. The rest of the file stays as it is.
+    SaveChecks {
+        toml: String,
+    },
+    /// Have the Supervisor's model propose the table, from the project or from the comments in
+    /// this TOML. Nothing is saved.
+    SuggestChecks {
+        toml: String,
+    },
+    /// Run the checks in the files of the user, see [`ProjectState::check_run`].
+    RunChecks,
+    /// Stop that run.
+    StopChecks,
     /// Run `git init` in the workspace, unless it is in a repository already.
     InitGit,
     /// Dispatch queued work to Nano, or stop dispatching. Running agents finish either way.
     SetQueue {
         running: bool,
-        model: Option<String>,
     },
     ReadProvider,
     SaveProvider {
@@ -190,6 +213,10 @@ pub enum Answer {
     SpecTemplate {
         text: String,
     },
+    /// A `[checks]` table with its comments.
+    Checks {
+        toml: String,
+    },
     /// Where a new specification was saved.
     SpecCreated {
         path: String,
@@ -231,8 +258,12 @@ pub struct ProjectState {
     pub git: bool,
     pub branch: Option<String>,
     pub queue_running: bool,
-    /// Nano reviews the tree that the repository graph freezes, so the queue needs it.
+    /// The repository graph helps Nano to find code. Nothing depends on it.
     pub graph_enabled: bool,
+    /// Whether `ferrus.toml` has checks. Nothing else tests the work of a task.
+    pub has_checks: bool,
+    /// The run of the checks that the user started last.
+    pub check_run: Option<CheckRun>,
     /// The specification HQ works on now.
     pub spec: Option<Spec>,
     pub tasks: Vec<Task>,
@@ -244,8 +275,23 @@ pub struct ProjectState {
 impl ProjectState {
     /// Whether the project has what the queue needs.
     pub fn can_run_tasks(&self) -> bool {
-        self.git && self.graph_enabled
+        self.git
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckRun {
+    pub started_at: String,
+    /// `None` while it runs.
+    pub result: Option<CheckResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckResult {
+    pub passed: bool,
+    /// Which commands failed, and the end of what they printed.
+    pub report: String,
+    pub seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,6 +322,20 @@ pub struct SpecDetails {
     pub archived_at: Option<String>,
     /// Why it cannot be archived now, if it cannot.
     pub archive_blocker: Option<String>,
+    /// Why there is nothing to review, if there is not. Unfinished work is no reason.
+    pub review_blocker: Option<String>,
+    /// The last review of the work that is here now.
+    pub review: Option<SpecReview>,
+}
+
+/// What a review of a whole specification found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpecReview {
+    /// Markdown.
+    pub report: String,
+    /// The task that corrects it, if something had to be corrected.
+    pub task_id: Option<String>,
+    pub reviewed_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -305,6 +365,7 @@ pub struct Task {
     pub milestone_id: Option<String>,
     pub check_retries: u32,
     pub review_cycles: u32,
+    /// Why it failed, in words for the user.
     pub failure: Option<String>,
 }
 
@@ -339,14 +400,22 @@ pub enum ConversationKind {
     Archive,
     /// Write one task for each chosen milestone, and queue those the user approves.
     Tasks,
+    /// Review everything the finished tasks of a specification changed, and save what the user
+    /// approves, with a task that corrects what was found.
+    Review,
 }
 
 impl ConversationKind {
+    /// Whether the Supervisor leads it, and so with its own model.
+    pub fn is_supervised(self) -> bool {
+        self != Self::Work
+    }
+
     /// Conversations with the same slot take turns.
     pub fn slot(self) -> usize {
         match self {
             Self::Work => 0,
-            Self::Spec | Self::Archive | Self::Tasks => 1,
+            Self::Spec | Self::Archive | Self::Tasks | Self::Review => 1,
         }
     }
 }
@@ -387,6 +456,8 @@ pub struct TranscriptUpdate {
     /// A message ID the running session refused.
     pub rejected: Option<String>,
     pub activity: Activity,
+    /// The model in use, once the session has started.
+    pub model: Option<ModelChoice>,
     pub tokens: u64,
     /// Whether the conversation takes messages.
     pub live: bool,
@@ -434,12 +505,15 @@ pub enum Entry {
         failed: bool,
         text: String,
     },
-    /// What Nano proposes to save: a specification, the Outcome to archive one with, or a task.
+    /// What Nano proposes to save: a specification, the Outcome to archive one with, a task, or a
+    /// review.
     Draft {
         id: String,
         text: String,
         /// The milestone a task is for.
         origin: Option<Origin>,
+        /// The task to queue with a review.
+        fix_task: Option<String>,
     },
     DraftResult {
         id: String,
@@ -466,6 +540,11 @@ pub enum DraftOutcome {
     },
     /// The task is in the queue.
     Queued { task_id: String },
+    /// The review of this specification is saved, and its task is in the queue.
+    Reviewed {
+        path: String,
+        task_id: Option<String>,
+    },
     /// The user asked to change it.
     Declined,
     /// The conversation ended before a decision.
@@ -474,15 +553,31 @@ pub enum DraftOutcome {
     Failed { text: String },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Provider {
-    pub base_url: String,
+/// A model, and how much it reasons.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
     pub model: String,
     /// One of [`REASONING_LEVELS`], or the server's default.
     pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Provider {
+    pub base_url: String,
+    /// For tasks and ordinary chats.
+    pub executor: ModelChoice,
+    /// For specifications, task drafts, and reviews. None is the same as the Executor.
+    #[serde(default)]
+    pub supervisor: Option<ModelChoice>,
     /// How many minutes a session may take, its waits for the user included. None is no limit.
     #[serde(default)]
     pub session_minutes: Option<u64>,
+    /// How many tokens a session may use, input and output of all requests. None is no limit.
+    #[serde(default)]
+    pub session_tokens: Option<u64>,
+    /// How many requests a session may make. None is no limit.
+    #[serde(default)]
+    pub session_requests: Option<u64>,
     /// Whether the settings file exists. Ignored when saving.
     #[serde(default)]
     pub configured: bool,
@@ -490,6 +585,16 @@ pub struct Provider {
     /// saving.
     #[serde(default)]
     pub has_key: bool,
+}
+
+impl Provider {
+    /// What a new conversation of this kind starts with.
+    pub fn choice(&self, kind: ConversationKind) -> &ModelChoice {
+        match &self.supervisor {
+            Some(own) if kind.is_supervised() => own,
+            _ => &self.executor,
+        }
+    }
 }
 
 /// What saving the provider does with its API key.

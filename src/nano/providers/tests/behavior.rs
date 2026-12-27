@@ -206,7 +206,7 @@ async fn authenticated_and_anonymous_sessions_record_settings_and_usage_without_
             );
             assert!(headers.starts_with("POST /v1/chat/completions "));
             assert_eq!(body["stream"], true);
-            assert_eq!(body["max_tokens"], Limits::default().response_bytes);
+            assert_eq!(body["max_tokens"], crate::nano::session::OUTPUT_TOKENS);
             assert!(body.get("temperature").is_none());
             assert_eq!(body["messages"][0]["role"], "system");
         }

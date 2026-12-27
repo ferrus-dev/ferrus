@@ -152,6 +152,14 @@ pub fn status_name(status: &str) -> String {
     status.replace('_', " ")
 }
 
+/// Nobody reviews a submitted task here: it goes into the project.
+pub fn task_status_name(status: &str) -> String {
+    match status {
+        "reviewing" => "integrating".into(),
+        status => status_name(status),
+    }
+}
+
 pub fn complain(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     notify(Level::Error, text, window, cx);
 }

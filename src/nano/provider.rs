@@ -150,6 +150,26 @@ pub(crate) enum ReasoningEffort {
     Max,
 }
 
+/// A model, and how much it reasons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModelChoice {
+    pub model: String,
+    /// Without one the endpoint decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl ModelChoice {
+    pub(crate) fn is_valid(&self) -> bool {
+        valid_model(&self.model)
+    }
+}
+
+pub(crate) fn valid_model(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
 /// Only validated, non-secret effective settings may enter the journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,11 +193,23 @@ pub(crate) struct ProviderSettings {
     pub include_usage: bool,
 }
 
+impl ProviderSettings {
+    pub(crate) fn choice(&self) -> ModelChoice {
+        ModelChoice {
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort,
+        }
+    }
+}
+
 pub(crate) trait Provider {
     /// When present, the output cap also bounds the engine's per-attempt reservation.
     fn settings(&self) -> Option<ProviderSettings> {
         None
     }
+
+    /// Use this model from the next request on. Only a provider with settings has a choice.
+    fn choose(&mut self, _: ModelChoice) {}
 
     /// Conservative provider-wire input estimate, including tool schemas and framing.
     /// Reported usage remains separate from this admission estimate.

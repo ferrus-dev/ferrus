@@ -35,6 +35,9 @@ bounds. Reads reuse no-follow workspace traversal and reject symlinks, reparse p
 non-regular files, invalid UTF-8, and NUL bytes. Context overflow fails closed. The tool boundary
 also enforces a 32 KiB encoded result cap; a larger host-loaded set may not fit a tool response.
 
+A skill may be up to 256 KiB. It takes the room that the rest of the set leaves in a tool response, in
+whole lines, and `next_line` says where the rest starts: the model reads on from there with `read_file`.
+
 ## Retrieval
 
 | Tool | Native behavior |

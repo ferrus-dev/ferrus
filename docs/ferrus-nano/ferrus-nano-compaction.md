@@ -11,12 +11,12 @@ failed or interrupted requests conservatively charge their reservations. The hos
 and the unchanged prefix shared with the previous request.
 
 The private provider setting `session_tokens` controls the cumulative work-phase allowance
-(default 1,000,000), independently of the per-request `context_tokens` window. Admission may
+(no limit by default), independently of the per-request `context_tokens` window. Admission may
 stop below that total when the remaining allowance cannot pay for another conservative request
 reservation or for both summary inference and its following normal request.
 
 `context_tokens` is optional. When omitted, Nano does not assume a model window;
-session-token and context-byte admission remain bounded. The server owns its loaded
+only context bytes, and session tokens if they have a limit, bound a request. The server owns its loaded
 context size and can still reject a request that exceeds it. Set an explicit window
 to enable local admission and compaction against that model capacity.
 

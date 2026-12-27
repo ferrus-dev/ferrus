@@ -22,7 +22,7 @@ const STDERR_BYTES: usize = 8 * 1024;
 pub type Reply = Result<Answer, String>;
 
 pub enum Incoming {
-    Event(Event),
+    Event(Box<Event>),
     /// The process ended. Nothing follows.
     Closed(String),
 }
@@ -130,7 +130,10 @@ fn forward(mut output: impl BufRead, events: &UnboundedSender<Incoming>) -> Opti
             _ => {}
         }
 
-        if events.unbounded_send(Incoming::Event(event)).is_err() {
+        if events
+            .unbounded_send(Incoming::Event(Box::new(event)))
+            .is_err()
+        {
             return None;
         }
     }

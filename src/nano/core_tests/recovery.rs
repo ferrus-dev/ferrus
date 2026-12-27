@@ -464,7 +464,7 @@ async fn failed_compaction_charges_reservation_and_recovers_without_replaying_ef
 #[tokio::test]
 async fn interactive_rejects_unserviceable_text_before_durable_acceptance() {
     let mut limits = limits();
-    limits.tokens = 2_000;
+    limits.tokens = Some(2_000);
     let (_dir, base) = setup(scripted(vec![]), limits.clone());
     let (sender, commands) = tokio::sync::mpsc::channel(8);
     sender

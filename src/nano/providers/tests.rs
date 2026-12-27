@@ -235,8 +235,8 @@ fn engine(provider: OpenAi, directory: &TempDir) -> Engine<OpenAi, Lookup, TestH
         provider,
         directory,
         Limits {
-            tokens: 1_000_000,
-            model_turns: 6,
+            tokens: Some(1_000_000),
+            model_turns: Some(6),
             ..Default::default()
         },
     )

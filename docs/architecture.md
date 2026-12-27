@@ -31,6 +31,8 @@ One package builds a library and two binaries:
    checks and moves the task to `reviewing`.
 4. HQ starts a Reviewer on the frozen submission. `approve` integrates the change into the canonical
    workspace; `reject` returns the task to an Executor with notes.
+   In the desktop application nobody reviews a task: the host integrates it with the same checks
+   (`src/hq/context/acceptance.rs`).
 
 An external agent reaches these operations through `ferrus serve` (`src/server/`); Nano calls them
 natively. The states and transitions are in [Runtime state](design/runtime.md#task-lifecycle).
@@ -51,6 +53,7 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/specs.rs`, `src/templates.rs` | Spec and milestone parsing; embedded artifact templates |
 | `src/checks/` | The configured check runner |
 | `src/agents/` | Launchers and configuration for external agents |
+| `src/build_output.rs` | Build output that Git does not ignore, kept out of tasks |
 | `src/agent_id.rs` | Stable agent IDs and MCP server names |
 | `src/nano/` | The native runtime: engine, providers, managed and HQ adapters, the standalone host |
 | `src/repository_graph/` | Graph contracts and the local backend |

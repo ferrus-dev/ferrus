@@ -162,23 +162,29 @@ pub(super) fn archive_spec_prompt_context(spec_path: &str, tasks: &[TaskRecord])
         ),
         "Linked tasks to inspect for Outcome:".to_string(),
     ];
-
-    for task in tasks.iter().filter(|task| task.status != "failed") {
-        lines.push(format!(
-            "- Task ID: {}\n  Status: {}\n  Milestone ID: {}\n  Task path: {}\n  Run dir: {}",
-            task.id,
-            task.status,
-            task.milestone_id.as_deref().unwrap_or("none"),
-            task.path,
-            crate::project::run_dir_for_task_display(&task.id),
-        ));
-    }
-
+    lines.extend(linked_tasks(tasks));
     lines.push(String::new());
     lines.push(
         "Review these files as needed, then draft one approved `## Outcome` section.".to_string(),
     );
     lines.join("\n")
+}
+
+/// The tasks of a specification, without the attempts that failed.
+pub(super) fn linked_tasks(tasks: &[TaskRecord]) -> impl Iterator<Item = String> {
+    tasks
+        .iter()
+        .filter(|task| task.status != "failed")
+        .map(|task| {
+            format!(
+                "- Task ID: {}\n  Status: {}\n  Milestone ID: {}\n  Task path: {}\n  Run dir: {}",
+                task.id,
+                task.status,
+                task.milestone_id.as_deref().unwrap_or("none"),
+                task.path,
+                crate::project::run_dir_for_task_display(&task.id),
+            )
+        })
 }
 
 pub(super) async fn selected_spec_archive_prompt() -> Result<Option<SpecArchivePrompt>> {

@@ -5,13 +5,16 @@ mod app;
 mod assets;
 mod changes;
 mod chat;
+mod checks;
 mod conversation;
+mod fold;
 mod history;
 #[cfg(target_os = "macos")]
 mod icon;
 mod link;
 mod locate;
 mod milestones;
+mod models;
 mod project;
 mod settings;
 mod spec;

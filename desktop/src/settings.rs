@@ -1,9 +1,11 @@
-//! The settings of a project: the model, its MCP servers, and its skills.
+//! The settings of a project: the model, its checks, its MCP servers, and its skills.
 
 use crate::{project::Project, theme::Colors, ui};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_component::scroll::ScrollableElement;
 
+mod checks;
+mod model;
 mod provider;
 mod servers;
 mod skills;
@@ -13,6 +15,7 @@ const WIDTH: f32 = 680.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Model,
+    Checks,
     Servers,
     Skills,
 }
@@ -20,6 +23,7 @@ enum Tab {
 pub struct Settings {
     tab: Tab,
     provider: Entity<provider::ProviderSettings>,
+    checks: Entity<checks::ChecksSettings>,
     servers: Entity<servers::ServerSettings>,
     skills: Entity<skills::SkillSettings>,
 }
@@ -29,6 +33,7 @@ impl Settings {
         Self {
             tab: Tab::Model,
             provider: cx.new(|cx| provider::ProviderSettings::new(project.clone(), window, cx)),
+            checks: cx.new(|cx| checks::ChecksSettings::new(project.clone(), window, cx)),
             servers: cx.new(|cx| servers::ServerSettings::new(project.clone(), window, cx)),
             skills: cx.new(|cx| skills::SkillSettings::new(project, window, cx)),
         }
@@ -38,6 +43,12 @@ impl Settings {
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.provider
             .update(cx, |provider, cx| provider.open(window, cx));
+        self.checks.update(cx, |checks, cx| checks.open(window, cx));
+    }
+
+    /// Have the page show the checks.
+    pub fn choose_checks(&mut self) {
+        self.tab = Tab::Checks;
     }
 }
 
@@ -46,6 +57,7 @@ impl Render for Settings {
         let colors = cx.colors();
         let tabs = [
             (Tab::Model, "Model"),
+            (Tab::Checks, "Checks"),
             (Tab::Servers, "MCP servers"),
             (Tab::Skills, "Skills"),
         ]
@@ -75,6 +87,7 @@ impl Render for Settings {
         });
         let body = match self.tab {
             Tab::Model => self.provider.clone().into_any_element(),
+            Tab::Checks => self.checks.clone().into_any_element(),
             Tab::Servers => self.servers.clone().into_any_element(),
             Tab::Skills => self.skills.clone().into_any_element(),
         };

@@ -1,7 +1,7 @@
 //! The project screen: the queue, questions waiting for an answer, and every task.
 
 use crate::{
-    milestones::{self, StartMilestones},
+    milestones::{self, OpenChecks, StartMilestones},
     project::{Project, ask},
     specs::{OpenSpec, progress},
     theme::{COLUMN_WIDTH, Colors},
@@ -36,6 +36,7 @@ pub struct OpenTask(pub String);
 impl EventEmitter<OpenTask> for Tasks {}
 impl EventEmitter<OpenSpec> for Tasks {}
 impl EventEmitter<StartMilestones> for Tasks {}
+impl EventEmitter<OpenChecks> for Tasks {}
 
 impl Tasks {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -151,17 +152,14 @@ impl Tasks {
                             .accessibility_label("Run the queue")
                             .disabled(!state.can_run_tasks() && !running)
                             .on_change(cx.listener(|this, running: &bool, _, cx| {
-                                let command = Command::SetQueue {
-                                    running: *running,
-                                    model: None,
-                                };
+                                let command = Command::SetQueue { running: *running };
                                 this.project
                                     .update(cx, |project, cx| project.order(command, cx));
                             })),
                     ),
             )
             .child(ui::hint(
-                "Nano works on each task in its own worktree, runs the checks, and reviews the result before it reaches your files.",
+                "Nano works on each task in its own worktree. What passes the checks goes into your files, and you can look at the changes of every task.",
                 cx,
             ))
             .children(milestones::setup(state, &self.project, cx))
@@ -273,7 +271,7 @@ fn row(task: &Task, cx: &App) -> Vec<AnyElement> {
             .into_any_element(),
         ui::hint(attempts.join(", "), cx).into_any_element(),
         ui::badge(
-            ui::status_name(&task.status),
+            ui::task_status_name(&task.status),
             ui::status_color(&task.status, cx),
             cx,
         )
@@ -308,6 +306,12 @@ fn current_spec(spec: &Spec, state: &ProjectState, cx: &mut Context<Tasks>) -> A
                 ),
         )
         .children(milestones::rows(&spec.path, &spec.milestones, state, cx))
+        .when(done > 0 && done == spec.milestones.len(), |card| {
+            card.child(ui::hint(
+                "All milestones are done. Open the specification to have the whole change reviewed, or to archive it.",
+                cx,
+            ))
+        })
         .into_any_element()
 }
 

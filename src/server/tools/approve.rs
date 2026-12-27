@@ -38,6 +38,12 @@ pub(crate) struct ApprovalEffectUnknown {
     rollback: anyhow::Error,
 }
 
+/// The submission conflicts with the present files, or fails the checks among them. Its author can
+/// correct that, unlike any other failure of an approval.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct SubmissionMisfit(String);
+
 fn rollback_failed(error: anyhow::Error, rollback: anyhow::Error) -> anyhow::Error {
     ApprovalEffectUnknown { error, rollback }.into()
 }
@@ -263,6 +269,18 @@ async fn integrate_approved_task(
         }
 
         return Err(err);
+    }
+
+    if let (Some(before), Some(spec_path)) = (&canonical_snapshot, &context.spec_path)
+        && let Err(error) =
+            project::keep_spec_base(project_root, spec_path, &context.task_id, &before.tree).await
+    {
+        // Only the review of the whole specification needs it, and says when it is missing.
+        tracing::warn!(
+            ?error,
+            spec_path,
+            "failed to keep the project before a specification"
+        );
     }
 
     Ok(())
@@ -560,11 +578,12 @@ async fn run_post_apply_integration_checks(
                 }),
             )
             .await;
-            anyhow::bail!(
+            Err(SubmissionMisfit(format!(
                 "{reason}\n\nIntegration error was saved to {}/INTEGRATION_ERROR.md. \
                  The task remains in review and the applied patch was rolled back; reject this review with the check details so an Executor can address it.",
                 context.run_dir
-            );
+            ))
+            .into())
         }
     }
 }

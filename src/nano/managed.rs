@@ -431,6 +431,8 @@ pub(crate) async fn run<P: Provider, B: ExecutionBackend, J: Journal>(
 
     #[cfg(feature = "nano-mcp")]
     let mut native = native;
+    // A worktree that is used again may have output of an earlier build.
+    lifecycle::ignore_build_output(&session).await;
     let recovery = super::resume::recover_previous(&session, &native.coding.workspace).await?;
     let recovery_note = recovery.as_ref().map_or("", |value| value.note.as_str());
     let mut instructions = native.instructions.load(&[], &[]).await?;

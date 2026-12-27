@@ -157,6 +157,7 @@ pub(super) fn diagnostic(code: &str) -> Option<String> {
     Some(match code {
         "session_failed" => "The Nano session failed.".into(),
         "invalid_command" => "Nano rejected a command.".into(),
+        "choice_refused" => "Nano kept its model. Choose the other one again.".into(),
         "decision_refused" => "Nano did not take the decision. Try again.".into(),
         code => format!("Nano reported {code}"),
     })

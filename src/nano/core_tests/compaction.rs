@@ -120,7 +120,7 @@ async fn remaining_token_budget_can_reduce_output_without_compaction() {
         })
         .unwrap();
     let mut bounds = limits();
-    bounds.tokens = input + 12;
+    bounds.tokens = Some(input + 12);
     let (_dir, mut engine) = setup(provider, bounds);
     let end = run(&mut engine, &Cancellation::default()).await;
     assert_eq!(end.reason, EndReason::ModelFinished);
@@ -226,8 +226,8 @@ async fn compaction_does_not_spend_the_last_normal_turn_reservation() {
     let consumed = records[started].budget.tokens()
         - records[started].budget.reserved_input_tokens
         - records[started].budget.reserved_output_tokens;
-    bounds.tokens = consumed + summary_cost.max(normal_cost) + 1;
-    assert!(bounds.tokens < consumed + summary_cost + normal_cost);
+    bounds.tokens = Some(consumed + summary_cost.max(normal_cost) + 1);
+    assert!(bounds.tokens.unwrap() < consumed + summary_cost + normal_cost);
     let normal_turns_before_summary = baseline
         .provider
         .requests

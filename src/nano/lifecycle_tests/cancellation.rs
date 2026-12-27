@@ -82,6 +82,7 @@ async fn managed_check_quiesces_writers_and_allows_later_commands() {
                 command: command.into(),
                 cwd: ".".into(),
                 timeout_ms: 30_000,
+                wait_ms: 0,
             },
             &Cancellation::default(),
         )
@@ -110,7 +111,8 @@ async fn managed_check_quiesces_writers_and_allows_later_commands() {
                 commands::ExecRequest {
                     command: "echo still-open".into(),
                     cwd: ".".into(),
-                    timeout_ms: 1000
+                    timeout_ms: 1000,
+                    wait_ms: 0,
                 },
                 &Cancellation::default()
             )

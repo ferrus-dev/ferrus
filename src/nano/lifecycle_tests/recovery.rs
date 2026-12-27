@@ -214,9 +214,9 @@ async fn exhausted_phase_budgets_stop_dispatch_and_preserve_the_durable_reason()
         let (tools, journal) = native(&f, session.clone(), RUN);
         let mut limits = Limits::default();
         match kind {
-            LimitKind::Tokens => limits.tokens = 1,
-            LimitKind::ModelTurns => limits.model_turns = 1,
-            LimitKind::ToolCalls => limits.tool_calls = 1,
+            LimitKind::Tokens => limits.tokens = Some(1),
+            LimitKind::ModelTurns => limits.model_turns = Some(1),
+            LimitKind::ToolCalls => limits.tool_calls = Some(1),
             LimitKind::NoProgress => limits.no_progress = 1,
             _ => unreachable!(),
         }
@@ -291,7 +291,7 @@ async fn recovery_reconciles_a_sealed_provider_stop_before_new_inference() {
                         run_id: Some(previous.into()),
                     },
                     limits: Limits {
-                        tokens: 20,
+                        tokens: Some(20),
                         retries: 0,
                         ..Default::default()
                     },

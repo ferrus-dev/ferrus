@@ -1,4 +1,4 @@
-//! Read-only archive evidence, scoped to terminal tasks of the selected spec.
+//! Read-only task evidence for an archive or a review, scoped to terminal tasks of its spec.
 use super::*;
 
 pub(super) const NAME: &str = "read_archive_artifact";
@@ -35,7 +35,7 @@ pub(super) fn parse(args: &Value) -> Result<Request> {
 pub(super) fn descriptor() -> ToolDescriptor {
     ToolDescriptor {
         name: NAME.into(),
-        description: "Read task intent, submission/check evidence, review, patch or integration error for a terminal task linked to the launch-selected archive spec. Use this tool for .ferrus artifacts; read_file deliberately cannot read runtime files. Missing files return available=false: continue with other linked evidence without retrying or inventing missing contents. Pages are bounded to 4096 bytes; artifacts to 1 MiB. No arbitrary paths.".into(),
+        description: "Read task intent, submission/check evidence, review, patch or integration error for a terminal task linked to the specification of this session. Use this tool for .ferrus artifacts; read_file deliberately cannot read runtime files. Missing files return available=false: continue with other linked evidence without retrying or inventing missing contents. Pages are bounded to 4096 bytes; artifacts to 1 MiB. No arbitrary paths.".into(),
         input_schema: json!({"type":"object","properties":{
             "task_id":{"type":"string"},
             "artifact":{"type":"string","enum":["task","submission","review","patch","integration_error"]},
@@ -48,19 +48,19 @@ pub(super) fn descriptor() -> ToolDescriptor {
 pub(super) async fn read(scope: &Scope, args: &Value) -> Result<Value> {
     scope.check().await?;
     ensure!(
-        scope.mode == DefinitionMode::Archive,
-        "Archive evidence is unavailable in this profile"
+        is_for_one_spec(scope.mode),
+        "Task evidence is unavailable in this profile"
     );
     let request = parse(args)?;
     let spec = scope
-        .archive_path
+        .spec_path
         .as_deref()
-        .context("No selected archive specification")?;
+        .context("No selected specification")?;
     let task = project::list_tasks_for_spec(spec)
         .await?
         .into_iter()
         .find(|task| task.id == request.task_id)
-        .context("Task is not linked to the selected archive specification")?;
+        .context("Task is not linked to the specification of this session")?;
     ensure!(
         task.status.parse::<project::TaskStatus>()?.is_terminal(),
         "Archive evidence requires a terminal task"

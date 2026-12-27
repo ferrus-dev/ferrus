@@ -4,7 +4,8 @@
 
 use ferrus::bridge::{
     Activity, Answer, Command as Action, ConversationKind, DraftOutcome, Entry, Event, KeyChange,
-    Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret, VERSION,
+    ModelChoice, Origin, ProjectState, Provider, Request, SPEC_BYTES, Secret, SpecDetails,
+    TaskDetails, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +36,8 @@ impl Project {
         let write = |path: PathBuf, value: Value| {
             fs::write(path, toml::to_string(&value).unwrap()).unwrap();
         };
+        // What `ferrus init` writes.
+        fs::write(root.join(".gitignore"), ".ferrus/\n").unwrap();
         write(
             root.join(".ferrus/project.toml"),
             json!({"project_id":"bridge", "name":"test", "data_dir":data}),
@@ -98,12 +101,16 @@ impl Bridge {
     fn wait(&mut self, accept: impl Fn(&Event) -> bool) -> Event {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            let event = self
-                .events
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("no such event");
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(event) = self.events.recv_timeout(left) else {
+                panic!("no such event in {:#?}", self.state);
+            };
             if let Event::Project { state } = &event {
                 self.state = state.clone();
+            }
+            if let Event::Notice { text, .. } = &event {
+                // Shown when the test fails.
+                println!("{text}");
             }
             if accept(&event) {
                 return event;
@@ -118,11 +125,16 @@ impl Bridge {
         }
     }
 
-    fn call(&mut self, command: Action) -> Result<Answer, String> {
+    fn send(&mut self, command: Action) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         let line = serde_json::to_string(&Request { id, command }).unwrap();
         writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+        id
+    }
+
+    fn call(&mut self, command: Action) -> Result<Answer, String> {
+        let id = self.send(command);
         match self.wait(|event| matches!(event, Event::Reply { id: reply, .. } if *reply == id)) {
             Event::Reply { result, .. } => result,
             _ => unreachable!(),
@@ -250,8 +262,29 @@ fn stream_answer(stream: &mut TcpStream, delta: &Value) {
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 
+/// The settings of a server with one model for everything.
+fn provider(base_url: String) -> Provider {
+    Provider {
+        base_url,
+        executor: choice("small", None),
+        ..Provider::default()
+    }
+}
+
+fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
+    ModelChoice {
+        model: model.into(),
+        reasoning_effort: effort.map(str::to_owned),
+    }
+}
+
 /// Lists one model, and answers each message by reading a file and then in words.
 fn serve_model() -> String {
+    serve_models(|_| {})
+}
+
+/// The same server. `note` learns which model each request asks for.
+fn serve_models(note: impl Fn(ModelChoice) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -262,9 +295,15 @@ fn serve_model() -> String {
                 let models = json!({"data":[{"id":"small"},{"id":"text-embedding"}]});
                 ("application/json", models.to_string())
             } else {
+                note(choice(
+                    body["model"].as_str().unwrap(),
+                    body["reasoning_effort"].as_str(),
+                ));
                 if let Some(answer) = specification(&body)
                     .or_else(|| outcome(&body))
                     .or_else(|| prepared_task(&body))
+                    .or_else(|| review_tests::review(&body))
+                    .or_else(|| restart_tests::work(&body))
                 {
                     stream_answer(&mut stream, &answer);
                     continue;
@@ -294,11 +333,12 @@ fn serve_model() -> String {
 }
 
 #[test]
-fn opening_a_project_starts_nothing_and_the_queue_waits_for_the_graph() {
+fn opening_a_project_starts_nothing_and_the_queue_waits_for_its_setup() {
     let project = Project::new();
     let before = fs::read_to_string(project.root.join("ferrus.toml")).unwrap();
     let mut bridge = Bridge::open(&project);
     assert!(!bridge.state.queue_running && !bridge.state.graph_enabled);
+    assert!(bridge.state.has_checks);
     assert!(bridge.state.runs.is_empty() && bridge.state.conversations.is_empty());
 
     let task = Action::EnqueueTask {
@@ -309,10 +349,7 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_the_graph() {
     assert_eq!(bridge.state.tasks[0].title, "Say hello");
     assert_eq!(bridge.state.tasks[0].status, "pending");
 
-    let start = Action::SetQueue {
-        running: true,
-        model: None,
-    };
+    let start = Action::SetQueue { running: true };
     assert!(!bridge.state.git);
     let refusal = bridge.call(start.clone()).unwrap_err();
     assert!(refusal.contains("Git repository"), "{refusal}");
@@ -325,8 +362,8 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_the_graph() {
     assert_eq!(bridge.call(Action::InitGit), Ok(Answer::Done));
     assert!(fs::read_to_string(&config).unwrap().contains("Someone"));
 
-    let refusal = bridge.call(start.clone()).unwrap_err();
-    assert!(refusal.contains("repository graph"), "{refusal}");
+    let refusal = bridge.call(start).unwrap_err();
+    assert!(refusal.contains("model provider"), "{refusal}");
     assert_eq!(
         fs::read_to_string(project.root.join("ferrus.toml")).unwrap(),
         before
@@ -334,8 +371,6 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_the_graph() {
 
     assert_eq!(bridge.call(Action::EnableGraph), Ok(Answer::Done));
     bridge.wait(|event| matches!(event, Event::Project { state } if state.graph_enabled));
-    let refusal = bridge.call(start).unwrap_err();
-    assert!(refusal.contains("model provider"), "{refusal}");
     assert!(bridge.close());
 }
 
@@ -343,11 +378,7 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_the_graph() {
 fn a_conversation_runs_from_settings_to_history() {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    let provider = Provider {
-        base_url: serve_model(),
-        model: "small".into(),
-        ..Provider::default()
-    };
+    let provider = provider(serve_model());
     let saved = bridge.call(Action::SaveProvider {
         provider,
         key: KeyChange::Keep,
@@ -367,7 +398,6 @@ fn a_conversation_runs_from_settings_to_history() {
         kind: ConversationKind::Work,
         spec: None,
         milestones: Vec::new(),
-        model: None,
     }) else {
         panic!("no conversation");
     };
@@ -400,7 +430,6 @@ fn a_conversation_runs_from_settings_to_history() {
         kind: ConversationKind::Work,
         spec: None,
         milestones: Vec::new(),
-        model: None,
     }) else {
         panic!("no second conversation");
     };
@@ -480,7 +509,7 @@ fn a_key_opens_its_server_and_is_never_read_back() {
     let mut save = |base_url: &str, key| {
         let provider = Provider {
             base_url: base_url.into(),
-            model: "hosted".into(),
+            executor: choice("hosted", None),
             ..Provider::default()
         };
         let saved = bridge.call(Action::SaveProvider { provider, key });
@@ -494,6 +523,17 @@ fn a_key_opens_its_server_and_is_never_read_back() {
     let (has_key, listed) = save("https://elsewhere.example/v1", KeyChange::Keep);
     assert!(!has_key && listed.is_err());
     assert!(bridge.close());
+}
+
+/// Ended because its work is done, and not because something failed.
+fn is_finished(activity: &Activity) -> bool {
+    match activity {
+        Activity::Ended { reason } => {
+            assert_eq!(reason, "Finished");
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Collect the transcript until the session does `activity`.
@@ -517,6 +557,14 @@ fn a_malformed_request_ends_the_bridge() {
     assert!(!bridge.close());
 }
 
+#[path = "bridge/checks.rs"]
+mod checks_tests;
+#[path = "bridge/models.rs"]
+mod models_tests;
+#[path = "bridge/restart.rs"]
+mod restart_tests;
+#[path = "bridge/review.rs"]
+mod review_tests;
 #[path = "bridge/specs.rs"]
 mod specs_tests;
 #[path = "bridge/tasks.rs"]
