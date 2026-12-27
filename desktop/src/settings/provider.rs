@@ -1,13 +1,13 @@
 //! The model server and the limits of Nano, the same for every project.
 
-use super::{field, model::ModelField};
+use super::{field, key::KeyField, model::ModelField};
 use crate::{
     project::{Project, ask},
     theme::Colors,
     ui,
 };
-use ferrus::bridge::{Answer, Command, KeyChange, Level, Provider, Secret, same_server};
-use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
+use ferrus::bridge::{Answer, Command, KeyChange, Level, Provider};
+use gpui::{Context, Entity, Subscription, Window, div, prelude::*, px};
 use gpui_component::{
     Disableable, Icon,
     button::Button,
@@ -18,10 +18,7 @@ use gpui_kit_assets::IconName;
 pub struct ProviderSettings {
     project: Entity<Project>,
     url: Entity<InputState>,
-    /// A new API key. The saved one is not known here, only that there is one.
-    key: Entity<InputState>,
-    /// Saving removes the saved key.
-    forget_key: bool,
+    key: Entity<KeyField>,
     executor: Entity<ModelField>,
     supervisor: Entity<ModelField>,
     /// In the order of [`LIMITS`].
@@ -40,7 +37,7 @@ const LIMITS: [&str; 3] = ["minutes", "tokens", "requests"];
 impl ProviderSettings {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:1234/v1"));
-        let key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let key = cx.new(|cx| KeyField::new(window, cx));
         let limits =
             LIMITS.map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("No limit")));
         // What is wrong with a limit is said under the fields.
@@ -58,14 +55,10 @@ impl ProviderSettings {
             cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.look(window, cx),
                 // The saved key may be for the server that was named before.
-                InputEvent::Change => this.describe_key(window, cx),
+                InputEvent::Change => this.show_server(window, cx),
                 _ => {}
             }),
-            cx.subscribe_in(&key, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.look(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(&key, window, |this, _, _, window, cx| this.look(window, cx)),
         ]);
         Self {
             _events: events,
@@ -75,7 +68,6 @@ impl ProviderSettings {
             project,
             url,
             key,
-            forget_key: false,
             saved: None,
             models: None,
             looking: false,
@@ -94,7 +86,7 @@ impl ProviderSettings {
                 Ok(Answer::Provider { provider }) => {
                     let untouched = match &this.saved {
                         Some(saved) => {
-                            this.key_change(cx) == KeyChange::Keep
+                            this.key.read(cx).change(cx) == KeyChange::Keep
                                 && this.form(cx).is_ok_and(|form| form == *saved)
                         }
                         None => true,
@@ -120,12 +112,8 @@ impl ProviderSettings {
             provider.session_requests,
         ]
         .map(|limit| limit.map_or_else(String::new, |limit| limit.to_string()));
-        let texts = [provider.base_url.clone(), String::new()].into_iter();
-        for (input, text) in [&self.url, &self.key]
-            .into_iter()
-            .chain(&self.limits)
-            .zip(texts.chain(limits))
-        {
+        let texts = std::iter::once(provider.base_url.clone()).chain(limits);
+        for (input, text) in std::iter::once(&self.url).chain(&self.limits).zip(texts) {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
         self.executor.update(cx, |field, cx| {
@@ -136,10 +124,16 @@ impl ProviderSettings {
             let choice = own.unwrap_or(&provider.executor);
             field.show(choice, own.is_none(), window, cx);
         });
-        self.forget_key = false;
+        let server = provider.has_key.then(|| provider.base_url.clone());
+        self.key.update(cx, |key, cx| key.show(server, window, cx));
         self.saved = Some(provider);
-        self.describe_key(window, cx);
+        self.show_server(window, cx);
         self.list(window, cx);
+    }
+
+    fn show_server(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.url.read(cx).value();
+        self.key.update(cx, |key, cx| key.follow(&url, window, cx));
     }
 
     /// Offer the models of the server for both roles.
@@ -161,10 +155,7 @@ impl ProviderSettings {
 
         self.looking = true;
         let base_url = Some(self.url.read(cx).value().trim().to_owned());
-        let key = match self.key_change(cx) {
-            KeyChange::Set(key) => Some(key),
-            KeyChange::Keep | KeyChange::Remove => None,
-        };
+        let key = self.key.read(cx).entered(cx);
         ask(
             &self.project,
             Command::ListModels { base_url, key },
@@ -206,88 +197,11 @@ impl ProviderSettings {
         Ok(limits)
     }
 
-    fn key_change(&self, cx: &gpui::App) -> KeyChange {
-        let key = self.key.read(cx).value();
-        let key = key.trim();
-        if !key.is_empty() {
-            KeyChange::Set(Secret(key.into()))
-        } else if self.forget_key {
-            KeyChange::Remove
-        } else {
-            KeyChange::Keep
-        }
-    }
-
-    /// The server the saved key is for, if there is one.
-    fn key_server(&self) -> Option<&str> {
-        let saved = self.saved.as_ref().filter(|saved| saved.has_key);
-        saved.map(|saved| saved.base_url.as_str())
-    }
-
-    fn has_key_here(&self, cx: &gpui::App) -> bool {
-        self.key_server()
-            .is_some_and(|server| same_server(server, &self.url.read(cx).value()))
-    }
-
-    /// The empty field says what becomes of a saved key.
-    fn describe_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match (self.has_key_here(cx), self.forget_key) {
-            (true, false) => "Saved. Enter another one to replace it",
-            (true, true) => "Removed when you save",
-            (false, _) => "Only if the server asks for one",
-        };
-        self.key
-            .update(cx, |key, cx| key.set_placeholder(text, window, cx));
-        cx.notify();
-    }
-
-    fn key_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        let here = self.has_key_here(cx);
-        let empty = self.key.read(cx).value().trim().is_empty();
-        let hint = match self.key_server() {
-            Some(server) if !here && empty => ui::hint(
-                format!("The saved key is for {server}. This server does not get it, and saving removes it."),
-                cx,
-            )
-            .text_color(cx.colors().amber),
-            _ => ui::hint(
-                "Kept in a file only you can read, and sent only to this server.",
-                cx,
-            ),
-        };
-        let forget = if self.forget_key { "Keep" } else { "Remove" };
-        field(
-            "API key",
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.key).mask_toggle()),
-                )
-                .when(here && empty, |row| {
-                    row.child(Button::new("forget-key").label(forget).outline().on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.forget_key = !this.forget_key;
-                            this.describe_key(window, cx);
-                        }),
-                    ))
-                }),
-            None,
-            cx,
-        )
-        .child(hint.text_size(px(12.)))
-        .into_any_element()
-    }
-
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(provider) = self.form(cx) else {
             return;
         };
-        let key = self.key_change(cx);
+        let key = self.key.read(cx).change(cx);
         self.saving = true;
         ask(
             &self.project,
@@ -359,7 +273,7 @@ impl Render for ProviderSettings {
                 Some("Any OpenAI-compatible server: LM Studio, llama.cpp, vLLM, or a hosted one over HTTPS."),
                 cx,
             ))
-            .child(self.key_field(cx))
+            .child(self.key.clone())
             .child(
                 field(
                     "Executor",

@@ -5,7 +5,7 @@ mod remarks;
 
 use super::*;
 use crate::{comments, git};
-use ferrus::bridge::Sent;
+use ferrus::bridge::Comment;
 use remarks::{Remark, listed};
 use serde::Serialize;
 use std::{collections::HashSet, path::Path};
@@ -165,6 +165,9 @@ impl Review {
             if !to_do.is_empty() {
                 task.truncate(task.trim_end().len());
                 task.push_str(TASK_COMMENTS);
+                if placed.iter().any(Comment::is_open) {
+                    task.push_str(&format!("\n{}\n", comments::ANSWERS));
+                }
                 task.push_str(&to_do);
             }
             task
@@ -179,9 +182,7 @@ impl Review {
         let task_id =
             project::save_spec_review(run_id, &spec_path, &report, task.as_deref(), &base).await?;
         if let Some(id) = &task_id {
-            for comment in placed.iter_mut().filter(|comment| comment.is_open()) {
-                comment.sent = Some(Sent::Task { id: id.clone() });
-            }
+            comments::mark_sent(&mut placed, id);
             // The review is saved. Without this the comments only look as if nobody had them.
             if let Err(error) = comments::write(&directory, &placed).await {
                 tracing::warn!(?error, "failed to mark the comments of a review");

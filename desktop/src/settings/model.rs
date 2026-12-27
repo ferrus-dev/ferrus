@@ -13,6 +13,8 @@ pub struct ModelField {
     role: &'static str,
     /// Whether the role can do without a model of its own.
     optional: bool,
+    /// Whether it may think first.
+    has_levels: bool,
     /// It has none, and uses the Executor's.
     shared: bool,
     /// The ID of the model, chosen or entered.
@@ -36,6 +38,7 @@ impl ModelField {
         Self {
             role,
             optional,
+            has_levels: true,
             shared: optional,
             _choice: cx.subscribe_in(&models, window, |this, _, event, window, cx| {
                 let SelectEvent::Confirm(Some(row)) = event else {
@@ -59,6 +62,12 @@ impl ModelField {
             entering: false,
             looking: false,
         }
+    }
+
+    /// Leave out how much it reasons.
+    pub fn without_reasoning(mut self) -> Self {
+        self.has_levels = false;
+        self
     }
 
     /// Show what is saved. With `shared` the choice is what a model of its own starts from.
@@ -87,6 +96,8 @@ impl ModelField {
         };
 
         let id = self.id.read(cx).value().trim().to_owned();
+        // There was no list before.
+        self.entering &= listed.is_empty() || !id.is_empty();
         let rows = self
             .optional
             .then_some(Row::Shared)
@@ -138,7 +149,7 @@ impl Render for ModelField {
                                 .accessibility_label(format!("Model of the {role}")),
                         ),
                     )
-                    .when(!self.shared, |row| {
+                    .when(self.has_levels && !self.shared, |row| {
                         row.child(
                             div().flex_none().w(px(210.)).child(
                                 Select::new(&self.levels)

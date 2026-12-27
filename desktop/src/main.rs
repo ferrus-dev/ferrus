@@ -3,6 +3,7 @@
 
 mod app;
 mod assets;
+mod assist;
 mod changes;
 mod chat;
 mod chats;
@@ -12,10 +13,12 @@ mod conversation;
 mod edit;
 mod files;
 mod fold;
+mod found;
 mod held;
 mod history;
 #[cfg(target_os = "macos")]
 mod icon;
+mod indent;
 mod link;
 mod locate;
 mod milestones;

@@ -5,11 +5,16 @@
 //! journals stay authoritative: every event is a projection of them.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
+mod code;
 mod comments;
+mod extensions;
+mod suggestions;
 
+pub use code::*;
 pub use comments::*;
+pub use extensions::*;
+pub use suggestions::*;
 
 /// Both sides refuse to talk to another version.
 pub const VERSION: u32 = 1;
@@ -117,6 +122,10 @@ pub enum Command {
     ReadComments {
         on: Subject,
     },
+    /// What Nano answered to them, see [`CommentReply`].
+    ReadReplies {
+        on: Subject,
+    },
     /// Replace the comments.
     SaveComments {
         on: Subject,
@@ -143,6 +152,75 @@ pub enum Command {
         text: String,
         /// The digest of what was read.
         digest: String,
+    },
+    /// Look for the language servers. This runs those that Ferrus knows, to ask their version.
+    FindLanguageServers,
+    /// Turn one on or off in this project, or change how it works. One that is on starts anew.
+    SetLanguageServer {
+        name: String,
+        choice: ServerChoice,
+    },
+    /// Add a server that Ferrus does not know, which turns it on, or change it.
+    SaveLanguageServer {
+        server: AddedServer,
+        /// The one that was added before and is changed.
+        replaces: Option<String>,
+    },
+    RemoveLanguageServer {
+        name: String,
+    },
+    /// An editor shows this text. Its language server gets it, if that is on, and what it says
+    /// comes as [`Event::Diagnostics`].
+    OpenDocument {
+        path: String,
+        /// Larger than that of any text sent before.
+        version: i32,
+        text: String,
+    },
+    /// The text in the editor is another one.
+    ChangeDocument {
+        path: String,
+        version: i32,
+        text: String,
+        /// It is also what the file has now.
+        saved: bool,
+    },
+    CloseDocument {
+        path: String,
+    },
+    /// What there is to know about a place in the last text sent.
+    Hover {
+        path: String,
+        at: Spot,
+    },
+    /// Where the name at this place is defined.
+    FindDefinitions {
+        path: String,
+        at: Spot,
+    },
+    /// Where it is used, and where it is defined.
+    FindUses {
+        path: String,
+        at: Spot,
+    },
+    /// What the user may want to write at this place.
+    Complete {
+        path: String,
+        at: Spot,
+    },
+    /// How a model would go on between two texts of this file, if suggestions are on. It ends the last
+    /// question of this kind, which then gets an empty answer. So does a file that Git ignores.
+    Suggest {
+        path: String,
+        /// Up to the cursor, from the start of a line. See [`BEFORE_BYTES`].
+        before: String,
+        after: String,
+    },
+    /// Nobody waits for the last suggestion.
+    StopSuggesting,
+    /// Read a file outside of the project that an answer to one of these has named.
+    ReadSource {
+        path: String,
     },
     AnswerQuestion {
         task_id: String,
@@ -181,6 +259,18 @@ pub enum Command {
         running: bool,
     },
     ReadProvider,
+    ReadSuggestionSettings,
+    SaveSuggestionSettings {
+        settings: SuggestionSettings,
+        #[serde(default)]
+        key: KeyChange,
+    },
+    /// Have the model go on with a short example. Nothing is saved.
+    TrySuggestions {
+        settings: SuggestionSettings,
+        #[serde(default)]
+        key: KeyChange,
+    },
     SaveProvider {
         provider: Provider,
         #[serde(default)]
@@ -189,7 +279,8 @@ pub enum Command {
     /// The chat models of the configured provider, or of the one being configured.
     ListModels {
         base_url: Option<String>,
-        /// A key that is not saved yet. Without one, the configured server gets the saved key.
+        /// A key that is not saved yet. Without one, a server that is configured, for Nano or for
+        /// suggestions, gets its saved key.
         #[serde(default)]
         key: Option<Secret>,
     },
@@ -252,6 +343,13 @@ pub enum Event {
         level: Level,
         text: String,
     },
+    /// All that a language server says about a text now.
+    Diagnostics {
+        path: String,
+        /// The text it is about.
+        version: i32,
+        items: Vec<Diagnostic>,
+    },
     Reply {
         id: u64,
         result: Result<Answer, String>,
@@ -299,6 +397,9 @@ pub enum Answer {
     Comments {
         comments: Vec<Comment>,
     },
+    Replies {
+        replies: Vec<CommentReply>,
+    },
     /// In order. `cut` says that there are more.
     Files {
         files: Vec<String>,
@@ -307,6 +408,32 @@ pub enum Answer {
     File {
         text: String,
         digest: String,
+    },
+    LanguageServers {
+        servers: Vec<FoundServer>,
+    },
+    Hover {
+        hover: Option<Hover>,
+    },
+    Places {
+        /// The name that was asked about.
+        name: Option<(Spot, Spot)>,
+        places: Vec<CodePlace>,
+        /// There are more.
+        cut: bool,
+    },
+    Completions {
+        items: Vec<Completion>,
+    },
+    /// What follows at the cursor. Empty when there is nothing to say.
+    Suggestion {
+        text: String,
+    },
+    SuggestionSettings {
+        settings: SuggestionSettings,
+    },
+    TriedSuggestion {
+        tried: TriedSuggestion,
     },
     Provider {
         provider: Provider,
@@ -354,6 +481,9 @@ pub struct ProjectState {
     pub runs: Vec<Run>,
     pub questions: Vec<Question>,
     pub conversations: Vec<Conversation>,
+    /// All that Ferrus knows and the user has added, on or off.
+    pub language_servers: Vec<LanguageServer>,
+    pub suggestions: Option<Suggesting>,
 }
 
 impl ProjectState {
@@ -807,78 +937,6 @@ pub fn same_server(a: &str, b: &str) -> bool {
 
 pub const REASONING_LEVELS: [&str; 7] =
     ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct McpServer {
-    pub id: String,
-    pub endpoint: Endpoint,
-    pub enabled: bool,
-    /// The tools the model may call.
-    pub allow: Vec<String>,
-    /// Configured for every project in the user's own file, and read-only here.
-    #[serde(default)]
-    pub global: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "transport", rename_all = "snake_case")]
-pub enum Endpoint {
-    Http {
-        url: String,
-    },
-    Stdio {
-        command: String,
-        args: Vec<String>,
-        /// The names are shown; the values stay in the owner-only file and read back empty.
-        env: BTreeMap<String, String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct McpTool {
-    pub name: String,
-    pub description: String,
-    /// Why Nano cannot use it, when it cannot.
-    pub problem: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Skill {
-    pub name: String,
-    pub description: String,
-    pub version: Option<String>,
-    pub source: Option<String>,
-    /// Installed by `ferrus init`, and neither updated nor removed here.
-    pub builtin: bool,
-    /// Edited since it was installed from its source.
-    pub modified: bool,
-    pub problem: Option<String>,
-}
-
-/// What a skill URL serves, before anything is written.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SkillPackage {
-    pub url: String,
-    pub name: String,
-    pub description: String,
-    pub version: Option<String>,
-    pub files: Vec<String>,
-    /// Paths left out, each with the reason.
-    pub skipped: Vec<(String, String)>,
-    pub instructions: String,
-    pub digest: String,
-    pub installed: Installed,
-}
-
-/// How a package compares to the skill of the same name in the project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Installed {
-    No,
-    Same,
-    /// The package would replace the installed copy.
-    Different,
-}
 
 /// A project of the machine-local registry, as `ferrus projects list --json` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

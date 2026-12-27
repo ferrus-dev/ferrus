@@ -90,8 +90,28 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sent {
-    Task { id: String },
-    Conversation { run_id: String },
+    Task {
+        id: String,
+        /// Which comment of the task it is, counted from one. The answer has this number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<usize>,
+    },
+    Conversation {
+        run_id: String,
+    },
+}
+
+/// What came of a comment in a task that is complete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentReply {
+    /// The ID of the comment.
+    pub comment: String,
+    /// What Nano wrote about it, in Markdown. `None` when it wrote nothing.
+    pub text: Option<String>,
+    /// Nano wrote one text about all comments of the task.
+    pub is_shared: bool,
+    /// The files that the whole task changed. `None` when that is not known.
+    pub changed: Option<Vec<String>>,
 }
 
 /// What a review of a whole specification found.

@@ -106,6 +106,8 @@ pub struct Changes {
     now: Patch,
     side: Side,
     pub comments: Entity<Comments>,
+    /// The file to show once the patch is there.
+    wanted: Option<String>,
     /// The comment that was looked for last.
     comment: Option<String>,
     edit: Option<(Entity<EditFile>, Subscription)>,
@@ -114,7 +116,7 @@ pub struct Changes {
 
 impl Changes {
     pub fn new(project: Entity<Project>, subject: Subject, cx: &mut Context<Self>) -> Self {
-        let comments = cx.new(|_| Comments::new(project.clone(), subject.clone()));
+        let comments = cx.new(|cx| Comments::new(project.clone(), subject.clone(), cx));
         Self {
             _changes: [
                 // The status of the task says what can be done here.
@@ -127,6 +129,7 @@ impl Changes {
             now: Patch::reading(),
             side: Side::Submitted,
             comments,
+            wanted: None,
             comment: None,
             edit: None,
         }
@@ -138,6 +141,9 @@ impl Changes {
         if patch != self.submitted.text || matches!(self.submitted.content, Content::Reading) {
             self.submitted = Patch::new(patch, cut, cx);
             cx.notify();
+        }
+        if let (Some(path), Content::Files(state)) = (self.wanted.take(), &self.submitted.content) {
+            state.update(cx, |state, cx| state.scroll_to_file(&path, cx));
         }
     }
 
@@ -172,6 +178,10 @@ impl Changes {
         if self.side == Side::Now {
             self.read_now(None, window, cx);
         }
+        self.wanted = match self.shown().content {
+            Content::Reading => path.map(str::to_owned),
+            _ => None,
+        };
         if let Content::Files(state) = &self.shown().content {
             state.update(cx, |state, cx| {
                 state.set_mode(mode, cx);

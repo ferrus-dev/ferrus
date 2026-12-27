@@ -762,6 +762,7 @@ async fn run_bound(
     let mut native = NativeTools::new(binding.clone(), coding, instructions::Limits::default())?;
     native.working_set_enabled = settings.working_set_enabled;
     native.native_context_enabled = settings.native_context_enabled;
+    native.settle_context_tools().await;
     let (journal, frontend) = frontend::session(
         journal,
         binding.run_id(),

@@ -2,7 +2,7 @@
 //! a task reads them. The user writes them in the desktop application, the Supervisor in a review.
 
 use anyhow::{Context, Result};
-use ferrus::bridge::{Comment, Line};
+use ferrus::bridge::{Comment, Line, Sent};
 use std::path::Path;
 
 const FILE: &str = "COMMENTS.json";
@@ -28,6 +28,20 @@ pub(crate) async fn write(directory: &Path, comments: &[Comment]) -> Result<()> 
         anyhow::Ok(())
     };
     result.await.context("Cannot save the comments")
+}
+
+/// How the submission of a task with comments answers them. The numbers are those of [`listed`].
+pub(crate) const ANSWERS: &str = "- Begin the submission with an answer to each comment, under a heading with its number, such as `### 1`: what you did, or why not. The user reads it beside the comment, so write only what matters there";
+
+/// The open ones went into this task, in the order in which [`listed`] has them.
+pub(crate) fn mark_sent(comments: &mut [Comment], task_id: &str) {
+    let open = comments.iter_mut().filter(|comment| comment.is_open());
+    for (index, comment) in open.enumerate() {
+        comment.sent = Some(Sent::Task {
+            id: task_id.to_owned(),
+            number: Some(index + 1),
+        });
+    }
 }
 
 /// Each comment with its place and the lines it is about, which are in `patch` or in the comment.

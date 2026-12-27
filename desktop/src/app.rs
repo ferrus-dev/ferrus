@@ -2,6 +2,7 @@
 
 use crate::{
     assets::LOGO,
+    assist::places::{FindUses, GoToDefinition},
     chats,
     history::{History, Place},
     locate::Ferrus,
@@ -19,6 +20,7 @@ use gpui::{
 use gpui_component::{
     Disableable, Icon, Root, Sizable, TitleBar,
     button::{Button, ButtonVariants},
+    input::ShowCompletions,
     scroll::ScrollableElement,
 };
 use gpui_kit_assets::IconName;
@@ -37,14 +39,24 @@ actions!(
 const WINDOW_BUTTONS: f32 = 86.;
 /// The panel and history buttons at the start of the top bar.
 const NAVIGATION_WIDTH: f32 = 88.;
+/// Where a key is for the editor of files, and not for a line of text.
+const CODE: &str = "Input && mode == editor";
 
 /// Everything the window needs before it opens.
 pub fn prepare(cx: &mut App) {
     gpui_component::init(cx);
     theme::apply(cx.window_appearance(), cx);
+    // The keys of most editors.
+    cx.bind_keys([
+        KeyBinding::new("f12", GoToDefinition, None),
+        KeyBinding::new("shift-f12", FindUses, None),
+        KeyBinding::new("ctrl-space", ShowCompletions, Some(CODE)),
+    ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        // The other one often changes the keyboard layout there.
+        KeyBinding::new("alt-escape", ShowCompletions, Some(CODE)),
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-[", GoBack, None),
@@ -496,7 +508,7 @@ impl Desktop {
         let target = workspace.clone();
         let files = go("files", IconName::Files, "Files", page == Page::Files).on_click(
             move |_, window, cx| {
-                target.update(cx, |view, cx| view.open_files(None, window, cx));
+                target.update(cx, |view, cx| view.open_files(window, cx));
             },
         );
         let target = workspace.clone();

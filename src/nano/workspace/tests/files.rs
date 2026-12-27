@@ -86,29 +86,29 @@ async fn stale_bases_and_bad_late_hunks_leave_all_files_unchanged() {
     assert!(!dir.path().join("new").exists());
     for hunks in [
         vec![Hunk {
-            start_line: 1,
+            start_line: Some(1),
             old_text: "wrong\n".into(),
             new_text: "new\n".into(),
         }],
         vec![Hunk {
-            start_line: 0,
+            start_line: Some(0),
             old_text: "human\n".into(),
             new_text: "new\n".into(),
         }],
         vec![
             Hunk {
-                start_line: 1,
+                start_line: Some(1),
                 old_text: "human\n".into(),
                 new_text: "new\n".into(),
             },
             Hunk {
-                start_line: 1,
+                start_line: Some(1),
                 old_text: "".into(),
                 new_text: "dup\n".into(),
             },
         ],
         vec![Hunk {
-            start_line: 1,
+            start_line: Some(1),
             old_text: "hu".into(),
             new_text: "cut".into(),
         }],

@@ -386,6 +386,7 @@ async fn launch(
         }
         native.working_set_enabled = working_set;
         native.native_context_enabled = native_context;
+        native.settle_context_tools().await;
         native.context.cache_enabled = working_set;
         native.prefetch = seeds;
         let journal = ObservedJournal {

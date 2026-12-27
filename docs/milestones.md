@@ -25,7 +25,7 @@ Last reviewed against the repository: 2026-09-07.
 | Spec closure and project memory | Local baseline implemented | Outcome archival, curated memory indexing, revision-pinned queries, and evidence-backed repository links exist. Raw runtime bodies are excluded from default ingestion. |
 | Repository graph and indexed context | Local baseline implemented | Optional SQLite sidecar, incremental extraction, bounded CLI/MCP retrieval, task overlays, and frozen review views. Rust/Cargo and generic file structure are supported. |
 | Distributed context data plane | Prototype implemented | Opt-in contracts and local prototype adapters for authorized jobs, encrypted storage, publication, queries, and maintenance. No deployed remote service is implied. |
-| Desktop application | First version implemented | A GPUI window over `ferrus bridge`: projects, direct Nano chats, specifications written by hand or with Nano and archived from the window, milestones started as tasks the user approves, a queue with Nano implementation that the checks accept without a review, the changes of each task with comments that become another task, a page with the files of the project, where the user reads, edits, and comments, failed tasks started again, a model for each role and for each chat, a review of a whole specification with comments at their lines and a task for what it finds, checks that Nano proposes, the user runs, and Nano makes pass, token statistics for tasks and specifications, MCP servers, and skills. [Code intelligence](#milestone-6-code-intelligence-in-the-desktop-application) is planned. External agents, sign-in, and signed releases remain future work. |
+| Desktop application | First version implemented | A GPUI window over `ferrus bridge`: projects, direct Nano chats, specifications written by hand or with Nano and archived from the window, milestones started as tasks the user approves, a queue with Nano implementation that the checks accept without a review, the changes of each task with comments that become another task and get their answers beside them, a page with the files of the project, where the user reads, edits, and comments, errors, hints, definitions, uses, and completions from language servers for Rust, Go, TypeScript, Python, and those the user adds, suggestions from a model that the user chooses for it, failed tasks started again, a model for each role and for each chat, a review of a whole specification with comments at their lines and a task for what it finds, checks that Nano proposes, the user runs, and Nano makes pass, token statistics for tasks and specifications, MCP servers, and skills. [Code intelligence](#milestone-6-code-intelligence-in-the-desktop-application) has its first five steps, and the sixth was measured and left out. External agents, sign-in, and signed releases remain future work. |
 | Ferrus nano-agent | Executor, Supervisor profiles, HQ and standalone conversations implemented | #73-#90 deliver native tools/context, managed lifecycle/recovery, evaluation tooling, interactive hosts, review, and consultation. Comparative live validation remains pending. |
 
 ## Milestone 1: Windows Support
@@ -208,14 +208,14 @@ HQ, both standalone modes, and [Supervisor authoring](ferrus-nano/ferrus-nano-su
 
 ## Milestone 6: Code Intelligence in the Desktop Application
 
-Status: planned. Nothing of it is implemented.
+Status: steps 1 to 5 are implemented. Step 6 was measured, and is not built.
 
 Goal: on the page with the files, the user sees what a name is, where it is defined, what does not compile,
 and gets completions, from a language server and, if wanted, from a model.
 
 The editor of the window (gpui-component) has the places for all of it: hover, definitions, completions, inline
 completions as ghost text, and diagnostics, each as a provider with the types of the Language Server
-Protocol. Missing are a client for language servers and everything around it.
+Protocol. The [design](design/desktop.md) says how the client works.
 
 Decisions to build on:
 
@@ -228,7 +228,8 @@ Decisions to build on:
   never read from the repository, which would let a cloned project choose a program to run.
 - One process for each language and project, started with the first file of its language and stopped when the
   project is closed or nobody asked for long. After repeated crashes it stays off and says why.
-- The server gets the text in the editor, saved or not. Answers for an older version of the text are dropped.
+- The server gets the text in the editor, saved or not. What it says of an older text is moved to where that
+  place is now, and dropped if the change cuts into it.
 - Without a server everything else on the page works as it does now.
 
 Steps, each useful by itself:
@@ -244,8 +245,19 @@ Steps, each useful by itself:
    the request. A server that also runs the tasks would answer both more slowly, so completions wait while a task
    runs there.
 6. Diagnostics for Nano, after its edits. This needs a server for each worktree, which costs much memory and an
-   index of its own, while the checks already tell Nano what does not compile. So it is measured first, and built
-   only if it saves turns.
+   index of its own, while the checks already tell Nano what does not compile. So it was to be built only if it
+   saves turns, and the journals of Nano say that it would not:
+
+   - In the four sessions that wrote Rust and compiled it, errors after an edit would have been known earlier in at
+     most 3 of 106 turns. Nano mostly edits and compiles in one command, so the errors come in the same turn.
+   - About half of the edits in all sessions were shell commands. After those the host would have to look for what
+     has changed.
+   - `rust-analyzer` took 1.7 GB of memory and 12 seconds for a small web service, and each worktree needs its own.
+     Without `cargo check` it reports the kinds of errors that four of the six compile errors of Nano were.
+   - The sample is small. Look again for a project where compiling takes minutes, or a language without checks.
+   - Refused calls of `apply_patch` cost more. 11 of 27 were refused, and in the longest of these sessions that took
+     5 of 37 turns. A refused patch now [says which line differs](ferrus-nano/ferrus-nano-workspace.md#exact-patches)
+     and what stands there, and one call takes several changes to a file: that session made seven in a row.
 
 The extractors of the [repository graph](design/repository-graph.md) still run no language server: their
 results must not depend on what is installed.

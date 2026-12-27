@@ -3,10 +3,10 @@
 #![cfg(feature = "bridge")]
 
 use ferrus::bridge::{
-    Activity, Answer, Author, Command as Action, Comment, ConversationKind, DraftOutcome, Entry,
-    Event, KeyChange, Line, ModelChoice, Origin, ProjectState, Provider, Request, ReviewDetails,
-    SPEC_BYTES, Secret, Sent, SpecDetails, Subject, TaskDetails, UsageOf, UsageReport, UsageSource,
-    UsedBy, UsedPart, VERSION,
+    Activity, Answer, Author, Command as Action, Comment, CommentReply, ConversationKind,
+    DraftOutcome, Entry, Event, KeyChange, Line, ModelChoice, Origin, ProjectState, Provider,
+    Request, ReviewDetails, SPEC_BYTES, Secret, Sent, SpecDetails, Subject, TaskDetails, UsageOf,
+    UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -69,10 +69,16 @@ struct Bridge {
 
 impl Bridge {
     fn open(project: &Project) -> Self {
+        Self::open_with(project, None)
+    }
+
+    /// With another `PATH`.
+    fn open_with(project: &Project, path: Option<&std::ffi::OsStr>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ferrus"))
             .arg("bridge")
             .current_dir(&project.root)
             .env("FERRUS_NANO_CONFIG", &project.settings)
+            .envs(path.map(|path| ("PATH", path)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -566,6 +572,9 @@ fn a_malformed_request_ends_the_bridge() {
 mod chats_tests;
 #[path = "bridge/checks.rs"]
 mod checks_tests;
+#[cfg(unix)]
+#[path = "bridge/code.rs"]
+mod code_tests;
 #[path = "bridge/comments.rs"]
 mod comments_tests;
 #[path = "bridge/models.rs"]
@@ -576,5 +585,7 @@ mod restart_tests;
 mod review_tests;
 #[path = "bridge/specs.rs"]
 mod specs_tests;
+#[path = "bridge/suggestions.rs"]
+mod suggestions_tests;
 #[path = "bridge/tasks.rs"]
 mod tasks_tests;

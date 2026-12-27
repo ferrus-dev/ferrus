@@ -14,6 +14,15 @@ pub(crate) struct OpenAi {
 
 impl OpenAi {
     pub(crate) fn new(config: Config) -> Result<Self> {
+        let authorization = config.authorization()?;
+        Self::with_authorization(&config, authorization.as_ref())
+    }
+
+    /// With a key that may not be in a file yet.
+    pub(crate) fn with_authorization(
+        config: &Config,
+        authorization: Option<&reqwest::header::HeaderValue>,
+    ) -> Result<Self> {
         let (_, mut settings) = config.validate()?;
         // Record the exact decimal svir's f32 encoder sends in the existing f64
         // journal field. Old records remain readable and are never rewritten.
@@ -34,7 +43,7 @@ impl OpenAi {
             .include_usage(settings.include_usage)
             // Transport retains per-read timeouts; Engine owns the total deadline.
             .no_idle_timeout();
-        if let Some(header) = config.authorization()? {
+        if let Some(header) = authorization {
             let key = header
                 .to_str()
                 .ok()

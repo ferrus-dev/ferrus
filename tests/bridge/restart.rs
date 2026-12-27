@@ -36,7 +36,12 @@ pub(super) fn work(body: &Value) -> Option<Value> {
     } else {
         // One call is enough to learn what a command printed.
         assert!(last["content"].to_string().contains("half"), "{last}");
-        ("submit", json!({"content":"Made it."}))
+        let answers = messages[1].to_string().contains("heading with its number");
+        let content = match answers {
+            true => "### 1\n\nSays it whole.\n\n## Verification\n\nRead it.",
+            false => "Made it.",
+        };
+        ("submit", json!({ "content":content }))
     };
     let id = format!("call-{}", messages.len());
     Some(

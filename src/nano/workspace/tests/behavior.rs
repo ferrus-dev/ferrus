@@ -20,6 +20,10 @@ async fn malformed_patch_feedback_repairs_real_call_shapes_without_effects() {
             json!({"edits":[{"operation":"update","path":"source.txt","expected_digest":digest(b"old\n"),"hunks":[{"start_line":1,"old_text":"old\n","new_text":"new\n","secret":"do-not-echo"}]}]}),
             "No other fields",
         ),
+        (
+            json!({"operation":"update","path":"source.txt","expected_digest":digest(b"old\n"),"old_text":"do-not-echo","new_text":"new\n","hunks":[{"old_text":"old\n","new_text":"new\n"}]}),
+            "either old_text and new_text, or hunks",
+        ),
     ] {
         let call = ValidatedCall {
             call_id: "invalid".into(),
@@ -63,6 +67,128 @@ async fn malformed_patch_feedback_repairs_real_call_shapes_without_effects() {
         "new\n"
     );
     assert!(!dir.path().join("temporary.txt").exists());
+}
+
+#[tokio::test]
+async fn a_refused_patch_leads_to_the_one_that_applies() {
+    let (dir, mut workspace) = setup();
+    disk::write(dir.path().join("a.rs"), "struct A {\n    a: bool,\n}\n").unwrap();
+    let digest = read(&workspace, "a.rs").source.digest;
+    let call = |arguments: Value| ValidatedCall {
+        call_id: "c".into(),
+        provider_call_id: "c".into(),
+        name: "apply_patch".into(),
+        arguments,
+    };
+    let refused = |outcome: ToolOutcome| match outcome {
+        ToolOutcome::Failed(ToolError::Workspace(value)) => value["failure"].clone(),
+        other => panic!("{other:?}"),
+    };
+    let update = |digest: &str, old: &str, line: usize| {
+        call(
+            json!({"edits":[{"operation":"update","path":"a.rs","expected_digest":digest,
+            "hunks":[{"start_line":line,"old_text":old,"new_text":"    a: u8,\n"}]}]}),
+        )
+    };
+
+    // A digest that was made up: the call says what it should be.
+    let stop = Cancellation::default();
+    let failure = refused(
+        workspace
+            .execute(&update("5f50", "    a: bool,\n", 2), &stop)
+            .await,
+    );
+    assert!(failure["message"].as_str().unwrap().contains("no digest"));
+    assert_eq!(failure["current_digest"], digest);
+
+    let failure = refused(
+        workspace
+            .execute(&update(&digest, "  a: bool,\n", 2), &stop)
+            .await,
+    );
+    assert_eq!(
+        failure["mismatches"],
+        json!([{"line":2,"found":"    a: bool,\n"}])
+    );
+    let found = failure["mismatches"][0]["found"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failure = refused(workspace.execute(&update(&digest, &found, 1), &stop).await);
+    assert_eq!(failure["mismatches"][0]["old_text_at"], json!([2]));
+
+    let done = workspace.execute(&update(&digest, &found, 2), &stop).await;
+    assert!(matches!(done, ToolOutcome::Success(_)), "{done:?}");
+    assert_eq!(
+        disk::read_to_string(dir.path().join("a.rs")).unwrap(),
+        "struct A {\n    a: u8,\n}\n"
+    );
+}
+
+#[tokio::test]
+async fn one_call_changes_several_places_of_a_file_or_none() {
+    let before = "one\ntwo\nthree\n";
+    let hunks = json!([{"old_text":"one","new_text":"1"}, {"old_text":"three","new_text":"3"}]);
+    let digest = digest(before.as_bytes());
+    let update = |fields: Value| {
+        let mut call = json!({"operation":"update", "path":"a", "expected_digest":digest});
+        call.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        call
+    };
+    let single = |old: &str, new: &str| update(json!({"old_text":old, "new_text":new}));
+    // Models write it in each of these ways.
+    for arguments in [
+        update(json!({"hunks":hunks})),
+        json!({"edits":[update(json!({"hunks":hunks}))]}),
+        json!({"edits":[single("three", "3"), single("one", "1")]}),
+    ] {
+        let (dir, mut workspace) = setup();
+        disk::write(dir.path().join("a"), before).unwrap();
+        workspace.validate("apply_patch", &arguments).unwrap();
+        let call = |arguments: &Value| ValidatedCall {
+            call_id: "c".into(),
+            provider_call_id: "c".into(),
+            name: "apply_patch".into(),
+            arguments: arguments.clone(),
+        };
+        let plan = workspace.effect_plan(&call(&arguments)).unwrap();
+        let EffectPlan::Patch { files } = plan;
+        assert_eq!(files.len(), 1);
+        let stop = Cancellation::default();
+        let ToolOutcome::Success(done) = workspace.execute(&call(&arguments), &stop).await else {
+            panic!("{arguments}");
+        };
+        assert_eq!(disk::read(dir.path().join("a")).unwrap(), b"1\ntwo\n3\n");
+        assert_eq!(done["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            done["changes"][0]["after_digest"],
+            json!(files[0].after_digest)
+        );
+
+        disk::write(dir.path().join("a"), before).unwrap();
+        let mut wrong = call(&update(json!({"hunks":hunks})));
+        wrong.arguments["hunks"][1]["old_text"] = json!("threes");
+        let refused = workspace.execute(&wrong, &stop).await;
+        assert!(matches!(refused, ToolOutcome::Failed(_)), "{refused:?}");
+        assert_eq!(disk::read_to_string(dir.path().join("a")).unwrap(), before);
+    }
+
+    // Updates of different versions of a file are not one update.
+    let (dir, mut workspace) = setup();
+    disk::write(dir.path().join("a"), before).unwrap();
+    let mut other = single("three", "3");
+    other["expected_digest"] = json!("a".repeat(64));
+    let call = ValidatedCall {
+        call_id: "c".into(),
+        provider_call_id: "c".into(),
+        name: "apply_patch".into(),
+        arguments: json!({"edits":[single("one", "1"), other]}),
+    };
+    let refused = workspace.execute(&call, &Cancellation::default()).await;
+    assert!(matches!(refused, ToolOutcome::Failed(_)), "{refused:?}");
+    assert_eq!(disk::read_to_string(dir.path().join("a")).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -117,17 +243,17 @@ async fn ordered_hunks_insert_and_delete_against_original_line_numbers() {
             expected_digest: digest(before.as_bytes()),
             hunks: vec![
                 Hunk {
-                    start_line: 2,
+                    start_line: Some(2),
                     old_text: String::new(),
                     new_text: "insert\n".into(),
                 },
                 Hunk {
-                    start_line: 3,
+                    start_line: Some(3),
                     old_text: "three\r\n".into(),
                     new_text: String::new(),
                 },
                 Hunk {
-                    start_line: 4,
+                    start_line: Some(4),
                     old_text: "last".into(),
                     new_text: "end".into(),
                 },

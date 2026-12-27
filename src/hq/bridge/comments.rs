@@ -27,8 +27,10 @@ const TEXT_BYTES: usize = 64 * 1024;
 
 const RULES: &str = "- The files may have changed since the comments were written, so find each place by its quoted text
 - Change nothing that no comment asks for, except what these changes need to build and to pass the checks
-- If a comment is a question, or you decide against what it asks, answer it in the submission
+- If a comment is a question, or you decide against what it asks, change nothing for it and answer it
+";
 
+const CRITERIA: &str = "
 ## Acceptance criteria
 
 - Every comment is dealt with, and the submission says how
@@ -158,14 +160,13 @@ impl Commented {
     fn description(&self) -> String {
         let unsent = self.comments.iter().filter(|item| item.is_open());
         let listed = comments::listed(unsent, self.patch.as_deref());
-        format!("{}\n\n{RULES}{listed}", self.beginning)
+        let answers = comments::ANSWERS;
+        format!("{}\n\n{RULES}{answers}\n{CRITERIA}{listed}", self.beginning)
     }
 
     /// The comments went there. They stay, so the user sees what became of each.
-    async fn mark(mut self, sent: &Sent) -> Result<Vec<Comment>> {
-        for comment in self.comments.iter_mut().filter(|item| item.is_open()) {
-            comment.sent = Some(sent.clone());
-        }
+    async fn mark(mut self, sent: impl FnOnce(&mut [Comment])) -> Result<Vec<Comment>> {
+        sent(&mut self.comments);
         comments::write(&self.directory, &self.comments).await?;
         Ok(self.comments)
     }
@@ -207,7 +208,9 @@ impl Bridge {
             None,
         )
         .await?;
-        let comments = commented.mark(&Sent::Task { id: task.id }).await?;
+        let comments = commented
+            .mark(|comments| comments::mark_sent(comments, &task.id))
+            .await?;
         Ok(Answer::Comments { comments })
     }
 
@@ -231,8 +234,15 @@ impl Bridge {
             })
             .await?;
         if let Answer::Conversation { run_id } = &answer {
-            let run_id = run_id.clone();
-            commented.mark(&Sent::Conversation { run_id }).await?;
+            let sent = Sent::Conversation {
+                run_id: run_id.clone(),
+            };
+            let mark = |comments: &mut [Comment]| {
+                for comment in comments.iter_mut().filter(|item| item.is_open()) {
+                    comment.sent = Some(sent.clone());
+                }
+            };
+            commented.mark(mark).await?;
         }
         Ok(answer)
     }
@@ -265,7 +275,10 @@ mod tests {
 
     #[test]
     fn a_task_has_only_what_was_not_sent_yet() {
-        let sent = Sent::Task { id: "t-009".into() };
+        let sent = Sent::Task {
+            id: "t-009".into(),
+            number: Some(1),
+        };
         let commented = Commented {
             comments: vec![
                 comment("a", "src/a.rs", "Done already", Some(sent)),
@@ -280,7 +293,7 @@ mod tests {
         assert!(text.starts_with(
             "# Address the comments on t-002\n\nTask t-002 was \"Keep the todos\". The user"
         ));
-        assert!(!text.contains("Done already"));
+        assert!(!text.contains("Done already") && text.contains("such as `### 1`"));
         assert!(
             text.ends_with(
                 "\n### 1. `src/a.rs`, line 5\n\n````diff\n+--- ```\n````\n\n> Why this?\n>\n> # Not a heading\n"
@@ -293,12 +306,8 @@ mod tests {
     fn a_task_for_files_names_them() {
         let one = comment("a", "src/a.rs", "Why?", None);
         let other = comment("b", "src/b.rs", "Why?", None);
-        let sent = comment(
-            "c",
-            "src/c.rs",
-            "Why?",
-            Some(Sent::Task { id: "t-1".into() }),
-        );
+        let sent = Sent::Conversation { run_id: "1".into() };
+        let sent = comment("c", "src/c.rs", "Why?", Some(sent));
         let title = |comments: &[Comment]| title(&about_files(comments)).unwrap();
         assert_eq!(
             title(&[one.clone(), sent]),

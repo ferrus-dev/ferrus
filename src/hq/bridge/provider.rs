@@ -1,5 +1,6 @@
 //! Read and edit the user's Nano provider settings, and list the models a server offers.
 
+use super::suggestions;
 use crate::nano::{
     agent::config_path,
     config::{Config, bearer},
@@ -122,11 +123,7 @@ fn save_to(path: &Path, provider: &Provider, key: &KeyChange) -> Result<()> {
 
     let key_file = match key {
         KeyChange::Set(Secret(key)) => {
-            bearer(key).context("The API key has characters a key cannot have")?;
-            let file = path.with_file_name(format!(
-                "{KEY_FILE}{}",
-                crate::project::allocate_run_id("key", "bridge")
-            ));
+            let file = new_key_file(path, key)?;
             let name = file
                 .to_str()
                 .context("The path of the settings is not text")?;
@@ -177,8 +174,15 @@ fn write_choice(table: &mut dyn TableLike, choice: &ModelChoice) -> Result<()> {
     Ok(())
 }
 
+/// Where a new key goes, beside the settings that name it.
+pub(super) fn new_key_file(settings: &Path, key: &str) -> Result<PathBuf> {
+    bearer(key).context("The API key has characters a key cannot have")?;
+    let id = crate::project::allocate_run_id("key", "bridge");
+    Ok(settings.with_file_name(format!("{KEY_FILE}{id}")))
+}
+
 /// Delete a key that is no longer used, if it was written here.
-fn discard_key(settings: &Path, key: &Path) -> Result<()> {
+pub(super) fn discard_key(settings: &Path, key: &Path) -> Result<()> {
     let ours = key.parent() == settings.parent()
         && key
             .file_name()
@@ -195,7 +199,7 @@ fn discard_key(settings: &Path, key: &Path) -> Result<()> {
     }
 }
 
-fn settings(path: &Path) -> Result<Option<String>> {
+pub(super) fn settings(path: &Path) -> Result<Option<String>> {
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -209,8 +213,16 @@ fn settings(path: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
+/// The settings of a server that may not be saved yet.
+pub(super) fn server(base_url: &str) -> Result<Config> {
+    parse(&format!(
+        "base_url = {}\nmodel = \"-\"",
+        value(base_url.trim())
+    ))
+}
+
 /// The file may hold secrets in fields it does not know, so its text stays out of errors.
-fn parse(text: &str) -> Result<Config> {
+pub(super) fn parse(text: &str) -> Result<Config> {
     toml::from_str(text).map_err(|_| anyhow::anyhow!("The Nano settings are not valid"))
 }
 
@@ -249,7 +261,8 @@ pub(super) async fn models(base_url: Option<&str>, key: Option<&Secret>) -> Resu
     let mut request = match (base_url, configured) {
         (Some(url), Some(config)) if same_server(url, &config.base_url) => config,
         (None, Some(config)) => config,
-        (Some(url), _) => parse(&format!("base_url = {}\nmodel = \"-\"", value(url.trim())))?,
+        // The one for suggestions has a key of its own.
+        (Some(url), _) => suggestions::own_server(url)?.map_or_else(|| server(url), Ok)?,
         (None, None) => anyhow::bail!("No model provider is configured"),
     };
     request.base_url = request.base_url.trim().to_owned();

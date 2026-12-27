@@ -3,7 +3,7 @@
 use crate::{
     chat::Chat,
     chats,
-    comments::{Comments, DiscussComments, OpenDiscussion},
+    comments::{Comments, DiscussComments, OpenDiscussion, OpenTaskChanges},
     files::Files,
     held::Held,
     history::View,
@@ -80,6 +80,29 @@ impl Workspace {
                 ProjectEvent::Deleted { shown: true, .. } if this.page == Page::Chat => {
                     this.open_specs(window, cx);
                 }
+                ProjectEvent::OpenLanguageServers => {
+                    this.settings
+                        .update(cx, |settings, _| settings.choose_language_servers());
+                    this.open_settings(window, cx);
+                }
+                ProjectEvent::OpenModelSettings => {
+                    this.settings
+                        .update(cx, |settings, _| settings.choose_suggestions());
+                    this.open_settings(window, cx);
+                }
+                ProjectEvent::Found(found) => {
+                    let is_beside = this.page != Page::Files;
+                    if is_beside {
+                        this.open_files(window, cx);
+                    }
+                    this.files.update(cx, |files, cx| {
+                        if is_beside {
+                            // The file was open beside the changes it is a part of.
+                            files.go_to(&found.from.path, found.from.at, window, cx);
+                        }
+                        files.arrive(found, window, cx);
+                    });
+                }
                 _ => {}
             }),
             cx.subscribe_in(&tasks, window, |this, _, OpenTask(id), window, cx| {
@@ -149,7 +172,7 @@ impl Workspace {
                 let review = self.review.id().map(ToString::to_string);
                 review.map_or(View::Specs, View::Review)
             }
-            Page::Files => View::Files(self.files.read(cx).path().map(ToString::to_string)),
+            Page::Files => View::Files(self.files.read(cx).stay()),
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -178,7 +201,13 @@ impl Workspace {
                 self.show(Page::Changes, cx);
             }
             View::Review(id) => self.open_review(id, window, cx),
-            View::Files(path) => self.open_files(path.as_deref(), window, cx),
+            View::Files(stay) => {
+                self.open_files(window, cx);
+                if let Some(stay) = stay {
+                    self.files
+                        .update(cx, |files, cx| files.return_to(&stay, window, cx));
+                }
+            }
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -494,13 +523,8 @@ impl Workspace {
         self.show(Page::Review, cx);
     }
 
-    pub fn open_files(&mut self, path: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.files.update(cx, |files, cx| {
-            files.refresh(window, cx);
-            if let Some(path) = path {
-                files.open(path, window, cx);
-            }
-        });
+    pub fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.update(cx, |files, cx| files.refresh(window, cx));
         self.show(Page::Files, cx);
     }
 
@@ -509,8 +533,17 @@ impl Workspace {
         comments: &Entity<Comments>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 3] {
+    ) -> [Subscription; 4] {
         [
+            cx.subscribe_in(comments, window, |this, _, event, window, cx| {
+                let OpenTaskChanges { task, path } = event;
+                this.open_task(task.clone(), window, cx);
+                if let Some(task) = this.task.view() {
+                    let changes = task.read(cx).changes.clone();
+                    changes.update(cx, |changes, cx| changes.open(path.as_deref(), window, cx));
+                    this.show(Page::Changes, cx);
+                }
+            }),
             cx.subscribe_in(comments, window, |this, _, OpenTask(id), window, cx| {
                 this.open_task(id.clone(), window, cx);
             }),

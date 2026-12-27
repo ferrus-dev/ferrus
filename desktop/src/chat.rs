@@ -74,7 +74,11 @@ impl Chat {
                 ProjectEvent::Refused(text) => this.restore(text, window, cx),
                 ProjectEvent::Notice(..)
                 | ProjectEvent::Started(_)
-                | ProjectEvent::Deleted { .. } => {}
+                | ProjectEvent::Deleted { .. }
+                | ProjectEvent::Diagnostics { .. }
+                | ProjectEvent::OpenLanguageServers
+                | ProjectEvent::OpenModelSettings
+                | ProjectEvent::Found(_) => {}
             }),
             cx.observe(&project, |_, _, cx| cx.notify()),
         ];

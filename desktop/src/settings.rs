@@ -1,14 +1,17 @@
-//! The settings of a project: the model, its checks, its MCP servers, and its skills.
+//! The settings of a project: the model, its checks, its language and MCP servers, and its skills.
 
 use crate::{project::Project, theme::Colors, ui};
-use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui::{Context, Entity, ScrollHandle, Window, div, prelude::*, px};
 use gpui_component::scroll::ScrollableElement;
 
 mod checks;
+mod code;
+mod key;
 mod model;
 mod provider;
 mod servers;
 mod skills;
+mod suggestions;
 
 const WIDTH: f32 = 680.;
 
@@ -16,14 +19,18 @@ const WIDTH: f32 = 680.;
 enum Tab {
     Model,
     Checks,
+    Code,
     Servers,
     Skills,
 }
 
 pub struct Settings {
     tab: Tab,
+    scroll: ScrollHandle,
     provider: Entity<provider::ProviderSettings>,
+    suggestions: Entity<suggestions::SuggestionForm>,
     checks: Entity<checks::ChecksSettings>,
+    code: Entity<code::CodeSettings>,
     servers: Entity<servers::ServerSettings>,
     skills: Entity<skills::SkillSettings>,
 }
@@ -32,8 +39,11 @@ impl Settings {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             tab: Tab::Model,
+            scroll: ScrollHandle::new(),
             provider: cx.new(|cx| provider::ProviderSettings::new(project.clone(), window, cx)),
+            suggestions: cx.new(|cx| suggestions::SuggestionForm::new(project.clone(), window, cx)),
             checks: cx.new(|cx| checks::ChecksSettings::new(project.clone(), window, cx)),
+            code: cx.new(|cx| code::CodeSettings::new(project.clone(), cx)),
             servers: cx.new(|cx| servers::ServerSettings::new(project.clone(), window, cx)),
             skills: cx.new(|cx| skills::SkillSettings::new(project, window, cx)),
         }
@@ -43,12 +53,25 @@ impl Settings {
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.provider
             .update(cx, |provider, cx| provider.open(window, cx));
+        self.suggestions
+            .update(cx, |suggestions, cx| suggestions.open(window, cx));
         self.checks.update(cx, |checks, cx| checks.open(window, cx));
+        self.code.update(cx, |code, cx| code.open(window, cx));
+    }
+
+    /// The model for suggestions is at the end of its tab.
+    pub fn choose_suggestions(&mut self) {
+        self.tab = Tab::Model;
+        self.scroll.scroll_to_bottom();
     }
 
     /// Have the page show the checks.
     pub fn choose_checks(&mut self) {
         self.tab = Tab::Checks;
+    }
+
+    pub fn choose_language_servers(&mut self) {
+        self.tab = Tab::Code;
     }
 }
 
@@ -58,6 +81,7 @@ impl Render for Settings {
         let tabs = [
             (Tab::Model, "Model"),
             (Tab::Checks, "Checks"),
+            (Tab::Code, "Language servers"),
             (Tab::Servers, "MCP servers"),
             (Tab::Skills, "Skills"),
         ]
@@ -86,8 +110,15 @@ impl Render for Settings {
                 .child(label)
         });
         let body = match self.tab {
-            Tab::Model => self.provider.clone().into_any_element(),
+            Tab::Model => div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(self.provider.clone())
+                .child(self.suggestions.clone())
+                .into_any_element(),
             Tab::Checks => self.checks.clone().into_any_element(),
+            Tab::Code => self.code.clone().into_any_element(),
             Tab::Servers => self.servers.clone().into_any_element(),
             Tab::Skills => self.skills.clone().into_any_element(),
         };
@@ -112,19 +143,25 @@ impl Render for Settings {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("settings")
-                        .size_full()
-                        .overflow_y_scrollbar()
-                        .child(
-                            div()
-                                .flex()
-                                .justify_center()
-                                .p_6()
-                                .child(div().w_full().max_w(px(WIDTH)).child(body)),
-                        ),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .p_6()
+                                    .child(div().w_full().max_w(px(WIDTH)).child(body)),
+                            ),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
     }
 }

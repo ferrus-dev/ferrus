@@ -13,7 +13,7 @@ pub enum View {
     /// A review of a specification, by its ID.
     Review(String),
     /// The files of the project, and the one that is open.
-    Files(Option<String>),
+    Files(Option<Stay>),
     Specs,
     Spec(String),
     /// A specification being written by hand.
@@ -22,6 +22,14 @@ pub enum View {
     /// The empty conversation that nothing was sent to yet.
     NewChat(ConversationKind),
     Settings,
+}
+
+/// A file that was open. Going to another place in the same file begins another stay, with a number
+/// of its own, and the page of files knows where each of them was left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stay {
+    pub path: String,
+    pub number: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +51,15 @@ impl History {
             return;
         }
         self.places.truncate(self.at + 1);
+        if let Some(current) = self.places.last_mut()
+            && *current.project == *place.project
+            && current.view == View::Files(None)
+            && matches!(place.view, View::Files(_))
+        {
+            // The page without a file does not come back once one was opened.
+            *current = place;
+            return;
+        }
         self.places.push(place);
         if self.places.len() > PLACES {
             self.places.remove(0);
@@ -141,6 +158,29 @@ mod tests {
         history.visit(place(NEW_CHAT));
         assert!(!history.can_go_forward());
         assert_eq!(history.back().unwrap().view, View::Tasks);
+    }
+
+    #[test]
+    fn each_place_in_a_file_is_found_again() {
+        let stay = |path: &str, number| {
+            let path = path.into();
+            View::Files(Some(Stay { path, number }))
+        };
+        // The page was empty before a file was chosen.
+        let views = [
+            View::Specs,
+            View::Files(None),
+            stay("a", 1),
+            stay("a", 2),
+            stay("b", 3),
+        ];
+        let mut history = visited(views);
+        for view in [stay("a", 2), stay("a", 1), View::Specs] {
+            assert_eq!(history.back().unwrap().view, view);
+            history.visit(place(view));
+        }
+        assert!(!history.can_go_back());
+        assert_eq!(history.forward().unwrap().view, stay("a", 1));
     }
 
     #[test]

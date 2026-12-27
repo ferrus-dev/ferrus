@@ -1,6 +1,8 @@
 //! Bounded current-workspace tools. Host roots never come from model arguments.
 
+mod failure;
 mod fs;
+pub(crate) mod hunks;
 pub(crate) mod patch;
 #[cfg(feature = "bridge")]
 pub(crate) mod user;
@@ -17,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use failure::{Code, Failure};
 use patch::PatchRequest;
 
 #[derive(Debug, Clone)]
@@ -37,80 +40,6 @@ impl Default for Limits {
             output_bytes: 24 * 1024,
             elapsed_ms: 5000,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Code {
-    InvalidPath,
-    ProtectedPath,
-    UnsafeFile,
-    NotFound,
-    Io,
-    Binary,
-    FileTooLarge,
-    Conflict,
-    InvalidPatch,
-    OutputLimit,
-    Interrupted,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct Failure {
-    pub code: Code,
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_digest: Option<String>,
-    pub message: &'static str,
-}
-
-impl Failure {
-    fn new(code: Code, path: &str) -> Self {
-        Self {
-            code,
-            path: path.chars().take(256).collect(),
-            current_digest: None,
-            message: match code {
-                Code::Conflict => "Base changed; read_file again and rebuild exact hunks.",
-                Code::InvalidPatch => {
-                    "Use ordered, non-overlapping, exact whole-line hunks against the expected digest."
-                }
-                Code::NotFound => {
-                    "Path or parent directory is missing; parents must already exist."
-                }
-                Code::ProtectedPath => {
-                    "Git metadata and Ferrus runtime state are not file-tool targets."
-                }
-                Code::UnsafeFile => {
-                    "Symlinks, reparse points, hardlinks, and non-regular files are unsupported."
-                }
-                Code::Binary => "Only UTF-8 text without NUL bytes is supported.",
-                Code::FileTooLarge => "File exceeds the host's content limit.",
-                Code::InvalidPath => {
-                    "Use a portable relative path inside the authorized workspace."
-                }
-                Code::OutputLimit => "Narrow the request to fit the host's output limit.",
-                Code::Interrupted => {
-                    "Operation stopped at a bounded cancellation or deadline checkpoint."
-                }
-                Code::Io => {
-                    "Filesystem operation failed; inspect the reported per-path state before retrying."
-                }
-            },
-        }
-    }
-
-    fn io(path: &str, error: std::io::Error) -> Self {
-        Self::new(
-            match error.kind() {
-                std::io::ErrorKind::NotFound => Code::NotFound,
-                std::io::ErrorKind::InvalidInput => Code::InvalidPath,
-                std::io::ErrorKind::Unsupported => Code::UnsafeFile,
-                _ => Code::Io,
-            },
-            path,
-        )
     }
 }
 
@@ -671,52 +600,26 @@ impl Tools for Workspace {
         let string = json!({"type":"string"});
         let positive = json!({"type":"integer","minimum":1});
         let hunk = json!({"type":"object","properties":{"start_line":positive,"old_text":string,"new_text":string},
-            "required":["start_line","old_text","new_text"],"additionalProperties":false});
+            "required":["old_text","new_text"],"additionalProperties":false});
 
-        let edit = |operation: &str, extra: Value, required: &[&str]| {
-            let mut properties = serde_json::Map::from_iter([
-                ("operation".into(), json!({"const":operation})),
-                ("path".into(), string.clone()),
-            ]);
-            if let Value::Object(extra) = extra {
-                properties.extend(extra);
-            }
-            let mut fields = vec!["operation", "path"];
-            fields.extend_from_slice(required);
-            json!({"type":"object","properties":properties,"required":fields,"additionalProperties":false})
-        };
-
-        // Expose direct nested property types alongside the exact operation
-        // alternatives so tool catalogs need not resolve oneOf to display them.
-        let edits = json!({"type":"object","properties":{
-            "operation":{"type":"string","enum":["create","update","delete"]},
-            "path":string,"content":string,"expected_digest":string,
-            "hunks":{"type":"array","items":hunk,"minItems":1,"maxItems":128}
-        },"required":["operation","path"],"additionalProperties":false,"oneOf":[
-            edit("create",json!({"content":string}),&["content"]),
-            edit("update",json!({"expected_digest":string,"hunks":{"type":"array","items":hunk,"minItems":1,"maxItems":128}}),&["expected_digest","hunks"]),
-            edit("delete",json!({"expected_digest":string}),&["expected_digest"])
-        ]});
-
-        let batch = json!({"type":"object","properties":{"edits":{"type":"array","minItems":1,"maxItems":16,"items":edits}},"required":["edits"],"additionalProperties":false});
-        let patch_schema = json!({"type":"object","properties":{
-            "operation":{"type":"string","enum":["create","update","delete"]},
-            "path":string,"content":string,"expected_digest":string,
-            "old_text":{"type":"string","minLength":1},"new_text":string,
-            "edits":batch["properties"]["edits"]
-        },"additionalProperties":false,"oneOf":[
-            edit("create",json!({"content":string}),&["content"]),
-            edit("update",json!({"expected_digest":string,"old_text":{"type":"string","minLength":1},"new_text":string}),&["expected_digest","old_text","new_text"]),
-            edit("delete",json!({"expected_digest":string}),&["expected_digest"]),
-            batch
-        ]});
+        // Each request carries this, so it says every type once. Which fields go with which operation
+        // is in the description, and checked by the tool: a schema for each combination was four times
+        // as long, and servers may take only the properties at the root.
+        let operation = json!({"type":"string","enum":["create","update","delete"]});
+        let edit = json!({"operation":operation,"path":string,"content":string,"expected_digest":string,
+            "old_text":string,"new_text":string,
+            "hunks":{"type":"array","items":hunk,"minItems":1,"maxItems":hunks::MAX}});
+        let mut patch_schema =
+            json!({"type":"object","properties":edit,"additionalProperties":false});
+        patch_schema["properties"]["edits"] = json!({"type":"array","minItems":1,"maxItems":16,"items":
+            {"type":"object","properties":edit,"required":["operation","path"],"additionalProperties":false}});
 
         vec![
             ToolDescriptor { name:"read_file".into(), description:"Read whole UTF-8 lines from the current workspace with a full-file SHA-256 digest. Truncation is explicit; oversized lines may return no text.".into(),
                 input_schema:json!({"type":"object","properties":{"path":string,"start_line":positive,"max_lines":positive,"max_bytes":positive},"required":["path"],"additionalProperties":false}) },
             ToolDescriptor { name:"search_text".into(), description:"Literal, case-sensitive search in workspace files or directories. One match per line; paths default to the root. No symlinks or runtime metadata. Inspect truncation and skipped-file issues.".into(),
                 input_schema:json!({"type":"object","properties":{"paths":{"type":"array","items":string,"minItems":1,"maxItems":16},"query":{"type":"string","minLength":1},"max_results":positive},"required":["query"],"additionalProperties":false}) },
-            ToolDescriptor { name:"apply_patch".into(), description:"Prefer a flat single-file edit: {\"operation\":\"update\",\"path\":\"src/lib.rs\",\"expected_digest\":\"<source.digest>\",\"old_text\":\"old text\",\"new_text\":\"new text\"}. old_text must be a nonempty exact substring occurring once; include enough context and preserve indentation/line endings. No line number is needed. create uses path/content; delete uses path/expected_digest. Update AND delete require expected_digest from read_file's source.digest. For batches, edits is an array of up to 16 objects (update uses exact whole-line hunks with start_line), never a JSON-encoded string; do not combine flat and batch fields. Parents must exist. All edits are preflighted; per-file publication is not a multi-file transaction.".into(),
+            ToolDescriptor { name:"apply_patch".into(), description:"Edit files. One replacement: {\"operation\":\"update\",\"path\":\"src/lib.rs\",\"expected_digest\":\"<source.digest>\",\"old_text\":\"old text\",\"new_text\":\"new text\"}. Make several changes to one file in one call: instead of old_text and new_text give hunks, [{\"old_text\":\"...\",\"new_text\":\"...\"}, ...], all against the file as it was read. Each old_text must be an exact substring that occurs once; include enough context and preserve indentation/line endings. Only where whole lines are not unique, add start_line to the hunk. create uses path/content; delete uses path/expected_digest. Update AND delete require expected_digest from read_file's source.digest. For several files, edits is an array of up to 16 such objects, never a JSON-encoded string. Parents must exist. All edits are preflighted; per-file publication is not a multi-file transaction.".into(),
                 input_schema:patch_schema },
         ]
     }
@@ -817,7 +720,7 @@ fn decode(name: &str, value: &Value) -> std::result::Result<Request, ToolError> 
     let request = parsed.map_err(|_| ToolError::arguments(match name {
         "read_file" => "read_file requires path (string); optional start_line, max_lines, max_bytes must be positive integers. No other fields are accepted",
         "search_text" => "search_text requires query (nonempty string); optional paths is an array of strings and max_results is a positive integer. No other fields are accepted",
-        _ => "A flat call requires operation and path. create requires content; delete requires expected_digest; update requires expected_digest, old_text, new_text (no start_line). Alternatively use edits (an array, update uses hunks). Do not mix flat and batch fields. No other fields are accepted; no files were changed",
+        _ => "A flat call requires operation and path. create requires content; delete requires expected_digest; update requires expected_digest, and either old_text and new_text, or hunks (an array of objects with old_text, new_text, and optionally start_line). For several files use edits, an array of such objects, alone. No other fields are accepted; no files were changed",
     }))?;
     let valid = match &request {
         Request::Read(r) => r.start_line > 0 && r.max_lines > 0 && r.max_bytes > 0,
@@ -834,10 +737,12 @@ fn decode(name: &str, value: &Value) -> std::result::Result<Request, ToolError> 
                 && r.edits.iter().all(|edit| match edit {
                     patch::Edit::Update { hunks, .. } => {
                         !hunks.is_empty()
-                            && hunks.len() <= 128
-                            && hunks.iter().all(|h| h.start_line > 0)
+                            && hunks.len() <= hunks::MAX
+                            && hunks.iter().all(|hunk| match hunk.start_line {
+                                Some(line) => line > 0,
+                                None => !hunk.old_text.is_empty(),
+                            })
                     }
-                    patch::Edit::Replace { old_text, .. } => !old_text.is_empty(),
                     _ => true,
                 })
         }
@@ -847,7 +752,7 @@ fn decode(name: &str, value: &Value) -> std::result::Result<Request, ToolError> 
         Ok(request)
     } else {
         Err(ToolError::arguments(
-            "Use positive read/search limits, 1-16 edits, and 1-128 hunks per update with positive 1-based start_line. No files were changed",
+            "Use positive read/search limits, 1-16 edits, and 1-128 hunks per update. old_text must be nonempty, except in a hunk whose positive 1-based start_line says where to insert. No files were changed",
         ))
     }
 }

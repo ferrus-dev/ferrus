@@ -62,7 +62,8 @@ tool/MCP child environments. It never stores key contents or credential paths in
 session records. Unknown settings, including inline `api_key`, fail explicitly.
 
 The [desktop application](../desktop.md#settings) can save a key: it writes a private `nano-key-*` file
-beside the settings and points `api_key_file` to it.
+beside the settings and points `api_key_file` to it. The model for [suggestions](../desktop.md#suggestions) in
+its editor has settings of its own, and Nano does not read them.
 
 HTTP is permitted only on loopback; other hosts require HTTPS, with certificates verified
 against the operating system's trust store. The base URL must

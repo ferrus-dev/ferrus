@@ -164,7 +164,7 @@ pub fn last_line(text: &str) -> Option<String> {
         .map(|line| line.trim_start_matches("Error: ").to_owned())
 }
 
-/// The login shell's directories come first, then ours, then where installers put `ferrus`.
+/// The login shell's directories come first, then ours, then where installers put programs.
 fn search_path(
     login: Option<OsString>,
     inherited: Option<OsString>,
@@ -177,7 +177,7 @@ fn search_path(
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>());
     let usual = home
         .iter()
-        .flat_map(|home| [home.join(".local/bin"), home.join(".cargo/bin")])
+        .flat_map(|home| [".local/bin", ".cargo/bin", "go/bin"].map(|path| home.join(path)))
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     for directory in known.chain(usual) {
         if directory.is_absolute() && !directories.contains(&directory) {
@@ -190,11 +190,21 @@ fn search_path(
 
 #[cfg(unix)]
 fn login_path() -> Option<OsString> {
+    // Version managers, such as that of Node, are often set up only for a shell that somebody uses.
+    // In a terminal such a shell would take it over, and there `PATH` is inherited as it should be.
+    let has_terminal = std::fs::File::open("/dev/tty").is_ok();
+    let used = (!has_terminal).then(|| shell_path(&["-l", "-i", "-c"]));
+    used.flatten().or_else(|| shell_path(&["-l", "-c"]))
+}
+
+#[cfg(unix)]
+fn shell_path(options: &[&str]) -> Option<OsString> {
     use std::{io::Read, os::unix::ffi::OsStringExt};
 
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut child = Command::new(shell)
-        .args(["-l", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .args(options)
+        .arg(format!("printf '{MARK}%s{MARK}' \"$PATH\""))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -248,7 +258,7 @@ mod tests {
         );
         assert_eq!(
             path.to_str().unwrap(),
-            "/tools:/usr/bin:/bin:/home/me/.local/bin:/home/me/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+            "/tools:/usr/bin:/bin:/home/me/.local/bin:/home/me/.cargo/bin:/home/me/go/bin:/opt/homebrew/bin:/usr/local/bin"
         );
     }
 

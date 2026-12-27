@@ -44,6 +44,13 @@ fn send(bridge: &mut Bridge) -> Result<Answer, String> {
     bridge.call(Action::SendComments { on: t_001() })
 }
 
+pub(super) fn replies(bridge: &mut Bridge, on: Subject) -> Vec<CommentReply> {
+    match bridge.call(Action::ReadReplies { on }) {
+        Ok(Answer::Replies { replies }) => replies,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn now(bridge: &mut Bridge) -> String {
     match bridge.call(Action::ReadCurrentChanges { of: t_001() }) {
         Ok(Answer::Changes { patch, cut: false }) => patch,
@@ -69,7 +76,10 @@ fn comments_become_a_task_that_the_executor_does() {
     assert!(bridge.close());
     let mut bridge = Bridge::open(&project);
     let sent = Comment {
-        sent: Some(Sent::Task { id: "t-002".into() }),
+        sent: Some(Sent::Task {
+            id: "t-002".into(),
+            number: Some(1),
+        }),
         ..first
     };
     let comments = vec![sent.clone()];
@@ -83,7 +93,15 @@ fn comments_become_a_task_that_the_executor_does() {
     let end =
         "### 1. `made.txt`, line 1\n\n```diff\n+half\n```\n\n> Say whole.\n>\n> # Not a heading\n";
     assert!(task.ends_with(end), "{task}");
+    assert_eq!(replies(&mut bridge, t_001()), []);
     bridge.until(|state| state.tasks.len() == 2 && state.tasks[1].status == "complete");
+    let reply = CommentReply {
+        comment: "one".into(),
+        text: Some("Says it whole.".into()),
+        is_shared: false,
+        changed: Some(vec!["made.txt".into()]),
+    };
+    assert_eq!(replies(&mut bridge, t_001()), [reply]);
     let made = fs::read_to_string(project.root.join("made.txt")).unwrap();
     assert_eq!(made.trim(), "whole");
     let now = now(&mut bridge);

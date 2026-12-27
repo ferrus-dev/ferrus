@@ -2,36 +2,51 @@
 //! where it has comments.
 
 use crate::{
+    assist::{
+        Assist,
+        places::{FindUses, GoToDefinition, What, menu, shown_path},
+    },
     comments::{Comments, Place},
+    indent,
     project::{Project, ask},
     theme::Colors,
     ui,
 };
-use ferrus::bridge::{Answer, Command, Comment, Line};
+use ferrus::bridge::{Answer, Command, Comment, Line, is_outside};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, KeyDownEvent, PromptLevel, SharedString, Subscription,
-    Window, div, prelude::*, px, relative,
+    Task, Window, div, prelude::*, px, relative,
 };
 use gpui_component::{
     Disableable, RopeExt,
-    input::{Editor, EditorState, InputEvent, LineDecoration, LineDecorationProvider, Position},
+    input::{
+        Editor, EditorState, Enter, Escape, IndentInline, InputEvent, LineDecoration,
+        LineDecorationProvider, MoveDown, MoveUp, Position,
+    },
     scroll::ScrollableElement,
 };
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, time::Duration};
 
 /// Of the comments beside the text.
 const PANEL_WIDTH: f32 = 330.;
-/// Lines above the one that is shown.
-const ABOVE: u32 = 4;
+/// Lines after the place that is shown.
+const BELOW: u32 = 12;
+/// Until the editor has drawn them.
+const FRAME: Duration = Duration::from_millis(30);
 
 pub struct EditFile {
     project: Entity<Project>,
     pub path: SharedString,
     editor: Entity<EditorState>,
+    /// What a language server says about the text.
+    assist: Entity<Assist>,
     /// The text as it is in the file, and its digest. `None` until it is read.
     file: Option<(SharedString, String)>,
     /// The comments on files, on their page.
     comments: Option<Entity<Comments>>,
+    /// Where the cursor goes once the text is there and drawn.
+    wanted: Option<Position>,
+    _scroll: Task<()>,
     saving: bool,
     problem: Option<SharedString>,
     _changes: Vec<Subscription>,
@@ -99,6 +114,10 @@ impl EditFile {
                 .language(language)
                 .searchable(true)
         });
+        let assist = cx.new(|cx| {
+            let (project, editor) = (project.clone(), editor.clone());
+            Assist::new(project, editor, path.clone(), window, cx)
+        });
         let mut changes = vec![cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.problem = None;
@@ -123,8 +142,11 @@ impl EditFile {
             project,
             path,
             editor,
+            assist,
             file: None,
             comments,
+            wanted: None,
+            _scroll: Task::ready(()),
             saving: false,
             problem: None,
         };
@@ -140,8 +162,10 @@ impl EditFile {
     }
 
     fn read(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let read = Command::ReadFile {
-            path: self.path.to_string(),
+        let path = self.path.to_string();
+        let read = match self.is_outside() {
+            true => Command::ReadSource { path },
+            false => Command::ReadFile { path },
         };
         ask(
             &self.project,
@@ -159,19 +183,21 @@ impl EditFile {
                     this.problem = None;
                     this.file = Some((text.clone(), digest));
                     this.editor.update(cx, |editor, cx| {
-                        let at = line.map(|line| {
-                            let line = u32::try_from(line.saturating_sub(1)).unwrap_or_default();
-                            Position::new(line, 0)
-                        });
+                        let at = line.map(start_of);
                         let at = at.unwrap_or_else(|| editor.cursor_position());
                         let scroll = editor.scroll_offset();
+                        editor.set_tab_size(indent::of(&this.path, &text), cx);
                         editor.set_value(text, window, cx);
                         editor.set_cursor_position(at, window, cx);
                         if line.is_none() {
                             editor.set_scroll_offset(scroll, cx);
                         }
                     });
+                    this.assist.update(cx, |assist, cx| assist.loaded(cx));
                     this.follow(cx);
+                    if let Some(at) = this.wanted.take() {
+                        this.go_to(at, window, cx);
+                    }
                 }
                 Ok(_) => this.problem = Some("ferrus did not return the file".into()),
                 Err(error) => this.problem = Some(error.into()),
@@ -213,6 +239,7 @@ impl EditFile {
                 Ok(answer) => {
                     if let Answer::File { text, digest } = answer {
                         this.file = Some((text.into(), digest));
+                        this.assist.update(cx, |assist, cx| assist.loaded(cx));
                     }
                     let line = this.editor.read(cx).cursor_position().line as usize + 1;
                     cx.emit(Edited::Saved { line });
@@ -284,14 +311,39 @@ impl EditFile {
         comments.update(cx, |comments, cx| comments.begin(place, window, cx));
     }
 
-    fn show_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let row = u32::try_from(line.saturating_sub(1)).unwrap_or_default();
+    /// A file of a library, for example. It can only be read.
+    pub fn is_outside(&self) -> bool {
+        is_outside(&self.path)
+    }
+
+    pub fn cursor(&self, cx: &App) -> Position {
+        self.wanted
+            .unwrap_or_else(|| self.editor.read(cx).cursor_position())
+    }
+
+    /// Put the cursor at this place, as soon as the text is there.
+    pub fn go_to(&mut self, at: Position, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some(at);
+        if self.file.is_none() {
+            return;
+        }
+
+        // The editor scrolls no further than to the line of the cursor. To show also what follows
+        // it, a line below is drawn first.
+        self.put(Position::new(at.line + BELOW, 0), window, cx);
+        self._scroll = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FRAME).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(at) = this.wanted.take() {
+                    this.put(at, window, cx);
+                }
+            });
+        });
+    }
+
+    fn put(&self, at: Position, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
-            // The first call brings the lines above into view.
-            for row in [row.saturating_sub(ABOVE), row] {
-                editor.set_cursor_position(Position::new(row, 0), window, cx);
-            }
-            editor.focus(window, cx);
+            editor.set_cursor_position(at, window, cx);
         });
     }
 
@@ -315,7 +367,7 @@ impl EditFile {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // A click into the text that is being written stays there.
                         if !this.is_writing(&id, cx) {
-                            this.show_line(line, window, cx);
+                            this.go_to(start_of(line), window, cx);
                         }
                     })),
             )
@@ -346,6 +398,7 @@ impl EditFile {
     fn bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = cx.colors();
         let changed = self.is_changed(cx);
+        let is_outside = self.is_outside();
         let is_page = self.comments.is_some();
         let comment = is_page.then(|| {
             let (start, end) = self.chosen(cx);
@@ -358,12 +411,14 @@ impl EditFile {
                 .tooltip("Choose several lines to comment on all of them")
                 .on_click(cx.listener(|this, _, window, cx| this.comment(window, cx)))
         });
-        let close = (changed || !is_page).then(|| {
+        let close = (changed || !(is_page || is_outside)).then(|| {
             ui::small_button("close-file", if changed { "Discard" } else { "Close" })
                 .disabled(self.saving)
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
         });
-        let note = if is_page {
+        let note = if is_outside {
+            "Not a file of this project, so it can only be read"
+        } else if is_page {
             ""
         } else {
             "The file in your project, as it is now"
@@ -378,21 +433,29 @@ impl EditFile {
             .border_b_1()
             .border_color(colors.border)
             .child(
-                ui::mono(self.path.clone(), cx)
+                ui::mono(shown_path(&self.path).to_owned(), cx)
                     .min_w_0()
                     .truncate()
                     .text_color(colors.bright),
             )
             .child(ui::hint(note, cx).flex_1().min_w_0().truncate())
+            .child(self.assist.clone())
             .when(self.file.is_some(), |bar| bar.children(comment))
             .children(close)
-            .child(
-                ui::main_button("save-file", "Save")
-                    .loading(self.saving)
-                    .disabled(!changed || self.saving)
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-            )
+            .when(!is_outside, |bar| {
+                bar.child(
+                    ui::main_button("save-file", "Save")
+                        .loading(self.saving)
+                        .disabled(!changed || self.saving)
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                )
+            })
     }
+}
+
+/// The start of a line that is counted from one.
+fn start_of(line: usize) -> Position {
+    Position::new(u32::try_from(line.saturating_sub(1)).unwrap_or_default(), 0)
 }
 
 impl Render for EditFile {
@@ -400,6 +463,14 @@ impl Render for EditFile {
         let colors = cx.colors();
         let comments = self.comments.clone();
         let panel = comments.and_then(|comments| self.panel(&comments, cx));
+        let (assist, editor) = (self.assist.clone(), self.editor.clone());
+        let look = |what| {
+            let assist = self.assist.clone();
+            move |window: &mut Window, cx: &mut App| {
+                assist.update(cx, |assist, cx| assist.look(what, window, cx));
+            }
+        };
+        let (definition, uses) = (look(What::Definitions), look(What::Uses));
         div()
             .size_full()
             .flex()
@@ -410,6 +481,8 @@ impl Render for EditFile {
                     this.save(window, cx);
                 }
             }))
+            .on_action(move |_: &GoToDefinition, window, cx| definition(window, cx))
+            .on_action(move |_: &FindUses, window, cx| uses(window, cx))
             .child(self.bar(cx))
             .children(self.problem.clone().map(|problem| {
                 div()
@@ -426,12 +499,35 @@ impl Render for EditFile {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            // Before the editor and its list of completions get them.
+                            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                this.assist.update(cx, |assist, cx| assist.choosing(cx));
+                            }))
+                            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                this.assist.update(cx, |assist, cx| assist.choosing(cx));
+                            }))
+                            .capture_action(cx.listener(|this, _: &Enter, _, cx| {
+                                this.assist.update(cx, |assist, cx| assist.before_enter(cx));
+                            }))
+                            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                                this.assist.update(cx, |assist, cx| assist.dismiss(cx));
+                            }))
+                            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                                let assist = this.assist.clone();
+                                if assist.update(cx, |assist, cx| assist.accept(window, cx)) {
+                                    cx.stop_propagation();
+                                }
+                            }))
                             .when(self.file.is_some(), |page| {
                                 page.child(
                                     Editor::new(&self.editor)
                                         .h(relative(1.))
                                         .bordered(false)
-                                        .disabled(self.saving),
+                                        .disabled(self.saving)
+                                        .readonly(self.is_outside())
+                                        .context_menu(move |items, _, cx| {
+                                            menu(items, &assist, &editor, cx)
+                                        }),
                                 )
                             }),
                     )

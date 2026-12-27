@@ -15,6 +15,14 @@ pub(crate) fn read(root: &Path, name: &str) -> Result<(String, String)> {
     contents(file, name)
 }
 
+/// The text of a file that is not in the workspace, and its digest. The caller knows that it may be
+/// read.
+#[cfg(feature = "bridge")]
+pub(crate) fn read_outside(file: &Path) -> Result<(String, String)> {
+    let name = file.display().to_string();
+    contents(File::open(file).with_context(|| cannot_open(&name))?, &name)
+}
+
 /// Replace the text of a file that still has `expected` as its digest. Returns the new digest.
 pub(crate) fn save(root: &Path, name: &str, text: &str, expected: &str) -> Result<String> {
     let parent = parent(root, name)?;

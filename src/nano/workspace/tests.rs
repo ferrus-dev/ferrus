@@ -1,6 +1,7 @@
 //! Native file-tool behavior, confinement, bounds, and exact patch regressions.
 
-use super::patch::{Edit, Hunk, State};
+use super::hunks::Hunk;
+use super::patch::{Edit, State};
 use super::*;
 use std::fs as disk;
 use tempfile::TempDir;
@@ -22,7 +23,7 @@ fn update(path: &str, before: &str, start_line: usize, old: &str, new: &str) -> 
         path: path.into(),
         expected_digest: digest(before.as_bytes()),
         hunks: vec![Hunk {
-            start_line,
+            start_line: Some(start_line),
             old_text: old.into(),
             new_text: new.into(),
         }],
@@ -123,7 +124,7 @@ async fn cancellation_and_schema_validation_precede_effects() {
 
 #[cfg(feature = "nano-mcp")]
 #[test]
-fn patch_catalog_exposes_nested_types_without_weakening_operation_validation() {
+fn patch_catalog_exposes_nested_types_and_the_tool_checks_the_operations() {
     let (_dir, workspace) = setup();
     let descriptor = workspace
         .descriptors()
@@ -151,7 +152,6 @@ fn patch_catalog_exposes_nested_types_without_weakening_operation_validation() {
         json!({"operation":"update","path":"x","expected_digest":"a".repeat(64),"hunks":"[]"}),
     ] {
         let value = json!({"edits":[edit]});
-        assert!(!validator.is_valid(&value));
         assert!(workspace.validate("apply_patch", &value).is_err());
     }
 
@@ -165,10 +165,17 @@ fn patch_catalog_exposes_nested_types_without_weakening_operation_validation() {
         workspace.validate("apply_patch", &flat).unwrap();
     }
 
-    assert!(!validator.is_valid(&json!({"operation":"delete","path":"x"})));
-    assert!(
-        !validator.is_valid(&json!({"operation":"create","path":"x","content":"new\n","edits":[]}))
-    );
+    for refused in [
+        json!({"operation":"delete","path":"x"}),
+        json!({"operation":"create","path":"x","content":"new\n","edits":[]}),
+        json!({"operation":"create","path":"x","content":"new\n","expected_digest":"a".repeat(64)}),
+        json!({"operation":"update","path":"x","expected_digest":"a".repeat(64),"old_text":"old\n"}),
+        json!({}),
+    ] {
+        assert!(workspace.validate("apply_patch", &refused).is_err());
+    }
+    let bytes = serde_json::to_vec(schema).unwrap().len();
+    assert!(bytes < 1400, "{bytes}");
 }
 
 #[cfg(unix)]

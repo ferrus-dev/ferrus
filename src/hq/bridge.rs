@@ -8,6 +8,7 @@ use super::*;
 use crate::{
     agents::DefinitionMode,
     config::HqAgentConfig,
+    lsp::Question,
     nano::agent::{Role, validate_config},
 };
 use agent_manager::NativeDefinition;
@@ -22,12 +23,15 @@ use tokio::sync::mpsc;
 mod changes;
 mod chats;
 mod checks;
+mod code;
 mod comments;
 mod io;
 mod project;
 mod provider;
+mod replies;
 mod servers;
 mod specs;
+mod suggestions;
 mod transcript;
 mod usage;
 
@@ -48,6 +52,8 @@ struct Bridge {
     projector: project::Projector,
     checks: checks::Checks,
     usage: usage::Usage,
+    code: code::Code,
+    suggestions: suggestions::Suggestions,
     state: Option<ProjectState>,
     state_error: Option<String>,
     /// The last diagnostic already passed on, by run.
@@ -70,6 +76,8 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
     let (_, state_rx) = watch::channel(None);
     let mut bridge = Bridge {
         ctx: HqContext::new(state_rx, Display(display), debug),
+        code: code::Code::open(root.clone(), &registration.data_dir, output.clone()),
+        suggestions: suggestions::Suggestions::new(root.clone()),
         output,
         data_dir: registration.data_dir,
         root,
@@ -103,7 +111,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         }
     };
 
-    bridge.checks.stop().await;
+    tokio::join!(bridge.checks.stop(), bridge.code.stop());
     bridge.ctx.shutdown_all_headless().await;
     bridge.ctx.finish_acceptances().await;
     drop(bridge);
@@ -201,6 +209,13 @@ impl Bridge {
             Action::ReadComments { on } => comments::read(&on, &self.data_dir)
                 .await
                 .map(|comments| Answer::Comments { comments }),
+            Action::ReadReplies { on } => {
+                let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(id, async move {
+                    let replies = replies::read(&on, root, &data_dir).await?;
+                    Ok(Answer::Replies { replies })
+                });
+            }
             Action::SaveComments { on, comments } => comments::save(&on, &comments, &self.data_dir)
                 .await
                 .map(|()| Answer::Done),
@@ -218,6 +233,68 @@ impl Bridge {
                 let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
                 return self.spawn(id, save_file(root, data_dir, path, text, digest));
             }
+            Action::FindLanguageServers => return self.spawn(id, self.code.find()),
+            Action::SetLanguageServer { name, choice } => self.code.set(&name, choice).await,
+            Action::SaveLanguageServer { server, replaces } => {
+                self.code.save(&server, replaces.as_deref()).await
+            }
+            Action::RemoveLanguageServer { name } => self.code.remove(&name).await,
+            Action::OpenDocument {
+                path,
+                version,
+                text,
+            } => {
+                self.code.open_text(path, version, text);
+                Ok(Answer::Done)
+            }
+            Action::ChangeDocument {
+                path,
+                version,
+                text,
+                saved,
+            } => {
+                self.code.change_text(path, version, text, saved);
+                Ok(Answer::Done)
+            }
+            Action::CloseDocument { path } => {
+                self.code.close_text(path);
+                Ok(Answer::Done)
+            }
+            Action::Hover { path, at } => return self.spawn(id, self.code.hover(path, at)),
+            Action::FindDefinitions { path, at } => {
+                let places = self.code.places(Question::Definitions, path, at);
+                return self.spawn(id, places);
+            }
+            Action::FindUses { path, at } => {
+                return self.spawn(id, self.code.places(Question::Uses, path, at));
+            }
+            Action::Complete { path, at } => {
+                return self.spawn(id, self.code.complete(path, at));
+            }
+            Action::Suggest {
+                path,
+                before,
+                after,
+            } => {
+                let suggested = self.suggestions.suggest(path, before, after);
+                return self.spawn(id, suggested);
+            }
+            Action::StopSuggesting => {
+                self.suggestions.stop();
+                Ok(Answer::Done)
+            }
+            Action::ReadSuggestionSettings => {
+                suggestions::read().map(|settings| Answer::SuggestionSettings { settings })
+            }
+            Action::SaveSuggestionSettings { settings, key } => suggestions::save(&settings, &key)
+                .map(|settings| Answer::SuggestionSettings { settings }),
+            Action::TrySuggestions { settings, key } => {
+                return self.spawn(id, async move {
+                    let tried = suggestions::try_out(&settings, &key).await?;
+                    Ok(Answer::TriedSuggestion { tried })
+                });
+            }
+            Action::ReadSource { path } => return self.spawn(id, self.code.source(path)),
             Action::AnswerQuestion { task_id, text } => self
                 .ctx
                 .answer_scoped_human_question_for_task(text, Some(&task_id))
@@ -690,8 +767,11 @@ impl Bridge {
             Ok(state) => {
                 let state = ProjectState {
                     check_run: self.checks.shown(),
+                    language_servers: self.code.servers(),
+                    suggestions: suggestions::state(),
                     ..state
                 };
+                self.code.follow(&state);
                 self.state_error = None;
                 if self.state.as_ref() != Some(&state) {
                     self.output.send(Event::Project {

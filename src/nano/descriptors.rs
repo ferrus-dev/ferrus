@@ -12,18 +12,15 @@ pub(super) fn descriptor(name: &str) -> ToolDescriptor {
             "skills":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":64}}
         },"additionalProperties":false})
     } else if name == "repository_fallback" {
-        let read = json!({"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false});
-        let search = json!({"type":"object","properties":{"query":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"max_results":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false});
-        let reason = json!({"type":"string","enum":["missing","disabled","stale","ambiguous","unsupported"]});
-        // Chat Completions servers may require properties at the schema root.
-        // Keep the tagged alternatives so operation and input still agree.
+        // The properties of both operations, once. The tool checks which of them go together.
         json!({"type":"object","properties":{
             "operation":{"type":"string","enum":["read","search"]},
-            "reason":reason,"input":{"type":"object","oneOf":[read,search]}
-        },"required":["operation","reason","input"],"additionalProperties":false,"oneOf":[
-            {"type":"object","properties":{"operation":{"const":"read"},"reason":reason,"input":read},"required":["operation","reason","input"],"additionalProperties":false},
-            {"type":"object","properties":{"operation":{"const":"search"},"reason":reason,"input":search},"required":["operation","reason","input"],"additionalProperties":false}
-        ]})
+            "reason":{"type":"string","enum":["missing","disabled","stale","ambiguous","unsupported"]},
+            "input":{"type":"object","description":"To read: path, and optionally start_line, max_lines, max_bytes. To search: query, and optionally paths, max_results.","properties":{
+                "path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1},
+                "query":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"max_results":{"type":"integer","minimum":1}
+            },"additionalProperties":false}
+        },"required":["operation","reason","input"],"additionalProperties":false})
     } else {
         let mut properties = serde_json::Map::new();
         properties.insert(

@@ -20,6 +20,8 @@ pub(crate) struct NativeTools<B: ExecutionBackend> {
     session: Binding,
     pub(super) working_set_enabled: bool,
     pub(super) native_context_enabled: bool,
+    has_graph: bool,
+    has_memory: bool,
     pub(super) prefetch: Vec<Value>,
     prefetch_invalidated: bool,
     refresh: super::refresh::Refresh,
@@ -62,6 +64,8 @@ impl<B: ExecutionBackend> NativeTools<B> {
             session,
             working_set_enabled: true,
             native_context_enabled: true,
+            has_graph: true,
+            has_memory: true,
             prefetch: Vec::new(),
             prefetch_invalidated: false,
             refresh: Default::default(),
@@ -71,6 +75,24 @@ impl<B: ExecutionBackend> NativeTools<B> {
             #[cfg(feature = "nano-mcp")]
             mcp_config: Vec::new(),
         })
+    }
+
+    /// Leave out the context tools that could only answer that there is nothing: each request
+    /// carries the description of every tool. This is settled once, before the first request, since
+    /// a list that changes later costs the server what it has cached. What cannot be told stays.
+    pub(super) async fn settle_context_tools(&mut self) {
+        let (graph, memory) = self.context.sources().await;
+        self.has_graph = graph.unwrap_or(true);
+        self.has_memory = memory.unwrap_or(true);
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        match name {
+            // It reads files, so it works without either.
+            "repository_fallback" => true,
+            _ if name.starts_with("project_") => self.has_memory,
+            _ => self.has_graph,
+        }
     }
 
     pub(super) async fn invalidate_unknown(&mut self) {
@@ -229,7 +251,12 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
     fn descriptors(&self) -> Vec<ToolDescriptor> {
         let mut tools = self.coding.descriptors();
         if self.native_context_enabled {
-            tools.extend(context::NAMES.iter().map(|name| descriptor(name)));
+            tools.extend(
+                context::NAMES
+                    .iter()
+                    .filter(|name| self.offers(name))
+                    .map(|name| descriptor(name)),
+            );
         }
 
         tools.push(descriptor("load_instructions"));

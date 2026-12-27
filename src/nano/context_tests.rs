@@ -4,7 +4,7 @@ use super::*;
 
 #[cfg(feature = "nano-mcp")]
 #[test]
-fn fallback_schema_exposes_properties_and_preserves_operation_constraints() {
+fn fallback_schema_admits_both_operations_and_the_tool_checks_their_fields() {
     let descriptor = crate::nano::native::descriptor("repository_fallback");
     let schema = &descriptor.input_schema;
     assert!(schema["properties"].is_object());
@@ -14,14 +14,17 @@ fn fallback_schema_exposes_properties_and_preserves_operation_constraints() {
         serde_json::json!({"operation":"search","reason":"missing","input":{"query":"symbol"}}),
     ] {
         assert!(validator.is_valid(&arguments));
+        assert!(serde_json::from_value::<crate::nano::context::Fallback>(arguments).is_ok());
     }
 
     for arguments in [
         serde_json::json!({"operation":"read","reason":"stale","input":{"query":"symbol"}}),
         serde_json::json!({"operation":"search","reason":"missing","input":{"path":"src/main.rs"}}),
         serde_json::json!({"operation":"read","reason":"stale","input":{"path":"src/main.rs"},"extra":true}),
+        serde_json::json!({"operation":"read","reason":"stale","input":{"path":"src/main.rs","query":"symbol"}}),
+        serde_json::json!({"operation":"read","reason":"stale","input":{}}),
     ] {
-        assert!(!validator.is_valid(&arguments));
+        assert!(serde_json::from_value::<crate::nano::context::Fallback>(arguments).is_err());
     }
 }
 
@@ -613,6 +616,42 @@ async fn native_tool_composition_is_bounded_and_revalidates_authority() {
             .iter()
             .any(|n| n == "submit" || n == "create_task" || n == "archive_spec")
     );
+    // What the project does not have is not offered, and what can be read without it is.
+    let context = |tools: &NativeTools<commands::TrustedLocal>| -> Vec<String> {
+        let tools = tools.descriptors().into_iter().map(|tool| tool.name);
+        tools
+            .filter(|name| crate::nano::context::NAMES.contains(&name.as_str()))
+            .collect()
+    };
+    // Each request carries all of it, so it should not grow unnoticed.
+    let bytes = |tools: &NativeTools<commands::TrustedLocal>| {
+        let tools = tools.descriptors();
+        serde_json::to_vec(&tools).unwrap().len()
+    };
+    let everything = bytes(&tools);
+    tools.settle_context_tools().await;
+    assert_eq!(context(&tools), ["repository_fallback"]);
+    assert!(everything < 12 * 1024 && bytes(&tools) < 7 * 1024);
+    let config = std::fs::read_to_string("ferrus.toml").unwrap();
+    std::fs::write(
+        "ferrus.toml",
+        format!("{config}\n[repository_graph]\nenabled = true\n"),
+    )
+    .unwrap();
+    tools.settle_context_tools().await;
+    assert_eq!(context(&tools).len(), 4);
+    assert!(bytes(&tools) < 10 * 1024, "{}", bytes(&tools));
+    assert!(
+        context(&tools)
+            .iter()
+            .all(|name| name.starts_with("repository_"))
+    );
+    // A setting that cannot be read hides nothing: the tool says itself what is wrong.
+    std::fs::write("ferrus.toml", "[repository_graph]\nenabled = 1\n").unwrap();
+    tools.settle_context_tools().await;
+    assert!(context(&tools).contains(&"repository_search".to_owned()));
+    std::fs::write("ferrus.toml", config).unwrap();
+
     let call = ValidatedCall {
         call_id: "c1".into(),
         provider_call_id: "p1".into(),
@@ -689,6 +728,7 @@ async fn native_memory_preserves_revision_and_source_policy() {
     let events = f.events();
     let tasks = project::list_tasks().await.unwrap();
     let native = Context::new(session);
+    assert!(native.sources().await.1.unwrap());
     let Response::MemoryStatus(status) = native.retrieve("project_memory_status", Request::parse("project_memory_status", serde_json::json!({"max_results":32,"max_bytes":24576,"max_duration_ms":1000,"max_diagnostics":16})).unwrap()).await.unwrap() else { panic!("memory status") };
     let existing = LocalProjectContext::load_for_agent(AGENT, false, false)
         .await

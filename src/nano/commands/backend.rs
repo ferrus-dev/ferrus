@@ -46,6 +46,11 @@ impl ChildEnvironment {
                 .collect(),
         )
     }
+
+    #[cfg(feature = "bridge")]
+    pub(crate) fn variables(&self) -> &BTreeMap<OsString, OsString> {
+        &self.0
+    }
 }
 
 /// Substitute an enforced backend here later. Model arguments cannot select one.

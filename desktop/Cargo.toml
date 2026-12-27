@@ -26,6 +26,8 @@ gpui = "0.3.0"
 # Syntect knows about two hundred languages without a C grammar for each.
 gpui-component = { version = "1.1.0", features = ["syntect"] }
 gpui-kit-assets = "1.1.0"
+# The types of the editor for what a language server says. The version is that of gpui-base.
+lsp-types = "0.97.0"
 # Metal shaders are compiled by the system at startup, so a build does not need the separately
 # downloaded Metal Toolchain of Xcode.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }

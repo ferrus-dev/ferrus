@@ -98,6 +98,33 @@ fn tour() {
                     }),
                 );
             }
+            // On a link that the editor draws while the key is held.
+            "follow" => {
+                let modifiers = cx.update(|cx| Modifiers::secondary_key(cx));
+                let position = at();
+                let step = MouseMoveEvent {
+                    position,
+                    modifiers,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseMove(step));
+                settle(&mut cx, numbers[2]);
+                let down = MouseDownEvent {
+                    position,
+                    modifiers,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseDown(down));
+                let up = MouseUpEvent {
+                    position,
+                    modifiers,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                };
+                send_event(&mut cx, window, PlatformInput::MouseUp(up));
+            }
             "drag" => {
                 let end = point(px(numbers[2]), px(numbers[3]));
                 let button = MouseButton::Left;

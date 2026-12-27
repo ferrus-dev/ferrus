@@ -1,17 +1,18 @@
 //! One opened project: its bridge process, and the state and conversation it reports.
 
 use crate::{
+    assist::places::Found,
     conversation::{Change, Conversation, Pending},
     link::{Incoming, Link, Reply},
     locate::Ferrus,
 };
 use ferrus::bridge::{
-    Activity, Answer, Command, ConversationKind, Event, Level, Milestone, ModelChoice,
+    Activity, Answer, Command, ConversationKind, Diagnostic, Event, Level, Milestone, ModelChoice,
     ProjectState, Provider, Run, Subject,
 };
 use futures::StreamExt;
-use gpui::{Context, Entity, EventEmitter, SharedString, Task, Window};
-use std::{path::Path, sync::atomic::AtomicU64};
+use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity, Window};
+use std::{path::Path, rc::Rc, sync::atomic::AtomicU64};
 
 /// The answer when the process ended before it could reply.
 const GONE: &str = "The connection to the project was lost";
@@ -44,6 +45,18 @@ pub enum ProjectEvent {
         /// It was on screen.
         shown: bool,
     },
+    /// All that a language server says about this version of a text.
+    Diagnostics {
+        path: String,
+        version: i32,
+        items: Vec<Diagnostic>,
+    },
+    /// An editor leads to the settings of its language server.
+    OpenLanguageServers,
+    /// Or to those of the model for suggestions.
+    OpenModelSettings,
+    /// A language server has found where a name is.
+    Found(Rc<Found>),
 }
 
 impl EventEmitter<ProjectEvent> for Project {}
@@ -62,6 +75,8 @@ impl Project {
             _events: Task::ready(()),
         };
         project.connect(cx);
+        let opened = cx.weak_entity();
+        cx.default_global::<Opened>().0.push(opened);
         project
     }
 
@@ -128,6 +143,15 @@ impl Project {
                 cx.emit(ProjectEvent::Chat(Change::From(self.chat.items.len())));
             }
             Event::Notice { level, text } => cx.emit(ProjectEvent::Notice(level, text.into())),
+            Event::Diagnostics {
+                path,
+                version,
+                items,
+            } => cx.emit(ProjectEvent::Diagnostics {
+                path,
+                version,
+                items,
+            }),
             Event::Reply { id, result } => {
                 if let Some(link) = &mut self.link {
                     link.settle(id, result);
@@ -487,6 +511,22 @@ impl Project {
     pub fn activity(&self) -> Option<&Activity> {
         self.chat.activity.as_ref()
     }
+}
+
+/// All open projects. They share the model server of Nano.
+#[derive(Default)]
+struct Opened(Vec<WeakEntity<Project>>);
+
+impl Global for Opened {}
+
+/// Whether an agent works in any of them.
+pub fn is_any_working(cx: &App) -> bool {
+    let opened = cx.try_global::<Opened>();
+    let mut opened = opened.into_iter().flat_map(|opened| &opened.0);
+    opened.any(|project| {
+        let project = project.upgrade();
+        project.is_some_and(|project| project.read(cx).is_working())
+    })
 }
 
 fn is_active(run: &Run) -> bool {

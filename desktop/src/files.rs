@@ -1,31 +1,43 @@
 //! The files of the project: their tree, and the one that is read, edited, and commented on.
 
 use crate::{
+    assist::{
+        places::{Found, Place, What},
+        position,
+    },
     comments::Comments,
     edit::{EditFile, Edited},
+    found::{FoundEvent, FoundList},
     held::{Held, Unsaved},
+    history::Stay,
     project::{Project, ask},
     theme::Colors,
     ui,
 };
-use ferrus::bridge::{Answer, Command, Level, Subject};
+use ferrus::bridge::{Answer, Command, Level, Subject, is_outside};
 use gpui::{
     App, Context, Entity, ScrollStrategy, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     Icon, Sizable,
     diff::DiffFile,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Position},
     list::ListItem,
     tree::{TreeEvent, TreeItem, TreeState, tree},
 };
 use gpui_kit_assets::IconName;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 const TREE_WIDTH: f32 = 270.;
 const INDENT: f32 = 14.;
 /// Names that match are listed, not searched further.
 const MATCHES: usize = 200;
+/// More than the history of the window has places.
+const STAYS: usize = 200;
 
 pub struct Files {
     project: Entity<Project>,
@@ -39,6 +51,12 @@ pub struct Files {
     /// The folders that are open in the tree.
     expanded: HashSet<SharedString>,
     files: Held<EditFile>,
+    /// The number of the stay in the file that is open, see [`Stay`].
+    number: u64,
+    /// Where the cursor was at the end of each stay.
+    left: BTreeMap<u64, Position>,
+    /// The places of a name, below the file.
+    found: Option<(Entity<FoundList>, Subscription)>,
     /// The tasks and how far they were when the files were read: work changes files.
     seen: Vec<(String, String)>,
     _events: Vec<Subscription>,
@@ -52,7 +70,7 @@ impl Unsaved for EditFile {
 
 impl Files {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let comments = cx.new(|_| Comments::new(project.clone(), Subject::Files));
+        let comments = cx.new(|cx| Comments::new(project.clone(), Subject::Files, cx));
         let tree = cx.new(|cx| TreeState::new(cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
         let _events = vec![
@@ -84,14 +102,78 @@ impl Files {
             problem: None,
             expanded: HashSet::new(),
             files: Held::default(),
+            number: 0,
+            left: BTreeMap::new(),
+            found: None,
             seen: Vec::new(),
             _events,
         }
     }
 
-    /// The file that is open.
-    pub fn path(&self) -> Option<&SharedString> {
-        self.files.id()
+    /// The file that is open, for the history.
+    pub fn stay(&self) -> Option<Stay> {
+        Some(Stay {
+            path: self.files.id()?.to_string(),
+            number: self.number,
+        })
+    }
+
+    /// Open the file of the history again, where the user was in it.
+    pub fn return_to(&mut self, stay: &Stay, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stay().as_ref() != Some(stay) {
+            self.leave(cx);
+            self.number = stay.number;
+            let at = self.left.get(&stay.number).copied();
+            self.show(&stay.path, at, window, cx);
+        }
+    }
+
+    /// Go to a place, in this file or in another one.
+    pub fn go_to(&mut self, path: &str, at: Position, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(cx);
+        self.number = next_stay();
+        self.show(path, Some(at), window, cx);
+    }
+
+    /// Remember where the user was, for the way back.
+    fn leave(&mut self, cx: &App) {
+        if let Some(file) = self.files.view() {
+            let at = file.read(cx).cursor(cx);
+            self.left.insert(self.number, at);
+            if self.left.len() > STAYS {
+                self.left.pop_first();
+            }
+        }
+    }
+
+    /// Go to the one definition of a name, or list the places where it is.
+    pub fn arrive(&mut self, found: &Rc<Found>, window: &mut Window, cx: &mut Context<Self>) {
+        let Place { path, at } = &found.from;
+        if let Some(file) = self.files.view()
+            && self.files.id() == Some(path)
+        {
+            // A click on a link does not move the cursor to it.
+            file.update(cx, |file, cx| file.go_to(*at, window, cx));
+        }
+        if let (What::Definitions, [place]) = (found.what, &*found.places) {
+            return self.go_to(&place.path, position(place.start), window, cx);
+        }
+
+        let list = cx.new(|_| FoundList::new(found.clone()));
+        let found = found.clone();
+        let events = cx.subscribe_in(&list, window, move |this, _, event, window, cx| {
+            match event {
+                FoundEvent::Open(index) => {
+                    if let Some(place) = found.places.get(*index) {
+                        this.go_to(&place.path, position(place.start), window, cx);
+                    }
+                }
+                FoundEvent::Close => this.found = None,
+            }
+            cx.notify();
+        });
+        self.found = Some((list, events));
+        cx.notify();
     }
 
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
@@ -163,20 +245,53 @@ impl Files {
                 .collect(),
         };
         self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+        self.mark(cx);
         cx.notify();
     }
 
-    pub fn open(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.id().is_some_and(|open| open == path) {
-            return;
-        }
+    /// Mark the open file in the tree, which otherwise marks what was clicked last.
+    fn mark(&self, cx: &mut Context<Self>) {
+        let id = self.files.id().cloned();
+        self.tree.update(cx, |tree, cx| {
+            let index = id.and_then(|id| tree.index_of(&id));
+            tree.set_selected_index(index, cx);
+        });
+    }
 
+    /// Open the file that the user chose by its name.
+    fn open(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.id().is_none_or(|open| open != path) {
+            self.leave(cx);
+            self.number = next_stay();
+            self.show(path, None, window, cx);
+        }
+    }
+
+    fn show(
+        &mut self,
+        path: &str,
+        at: Option<Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.files.id().is_none_or(|open| open != path) {
+            self.hold(path, window, cx);
+        }
+        if let (Some(at), Some(file)) = (at, self.files.view()) {
+            file.update(cx, |file, cx| file.go_to(at, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn hold(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.comments
             .update(cx, |comments, cx| comments.keep_draft(window, cx));
         if let Some(file) = self.files.switch(path, cx) {
             file.update(cx, |file, cx| file.follow(cx));
         } else {
-            let (project, comments) = (self.project.clone(), Some(self.comments.clone()));
+            // Comments are only on files of the project.
+            let comments = (!is_outside(path)).then(|| self.comments.clone());
+            let project = self.project.clone();
             let name = SharedString::from(path.to_owned());
             let language = language(path);
             let file = cx.new(|cx| EditFile::new(project, name, language, 1, comments, window, cx));
@@ -196,7 +311,7 @@ impl Files {
         self.tree.update(cx, |tree, cx| {
             tree.reveal_item(&id, ScrollStrategy::Nearest, cx)
         });
-        cx.notify();
+        self.mark(cx);
     }
 
     fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -317,6 +432,12 @@ impl Files {
     }
 }
 
+/// Numbers that no page of files gives twice: the history outlives a page.
+fn next_stay() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A folder with what is in it.
 #[derive(Default)]
 struct Folder<'a> {
@@ -419,15 +540,20 @@ impl Render for Files {
                 )
             })
             .children(commented);
-        let content = div().flex_1().min_w_0().h_full();
+        let content = div().flex_1().min_w_0().h_full().flex().flex_col();
         let content = match self.files.view() {
-            Some(file) => content.child(file.clone()),
+            Some(file) => content
+                .child(div().flex_1().min_h_0().child(file.clone()))
+                .children(self.found.as_ref().map(|(list, _)| list.clone())),
             None => content.p_6().child(ui::hint(
                 "Choose a file to read it, to change it, or to comment on its lines.",
                 cx,
             )),
         };
         let how = match self.files.view() {
+            Some(file) if file.read(cx).is_outside() => {
+                "Comments are for the files of the project. The arrow at the top goes back."
+            }
             Some(_) => {
                 "To comment, put the cursor on a line or choose several, and press the button above."
             }

@@ -24,7 +24,7 @@ cargo install --path . --locked --features bridge
 cargo run --manifest-path desktop/Cargo.toml --release
 ```
 
-`ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your login shell, and
+`ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your shell, and
 in the usual install directories. An older one, or one without the feature, is reported in the window.
 
 macOS is the platform the application is developed and tested on. GPUI also supports Linux and
@@ -52,6 +52,9 @@ all open projects. The View menu has the same commands.
 | Show or hide the sidebar | Cmd+B | Ctrl+B |
 | Back, forward | Cmd+[, Cmd+] | Alt+Left, Alt+Right |
 | New chat | Cmd+N | Ctrl+N |
+| Go to the [definition](#definitions-and-uses) of a name | F12, or Cmd and a click | F12, or Ctrl and a click |
+| Find all uses of a name | Shift+F12 | Shift+F12 |
+| [Suggest names](#completions) at the cursor | Ctrl+Space, or Option+Esc | Ctrl+Space |
 | Quit | Cmd+Q | Ctrl+Q |
 
 ## Chats
@@ -209,13 +212,23 @@ first to comment on several. Comments are saved, so you can go on after a restar
 number lead from one to the next. Two buttons below the changes send them, for a task once it is done:
 
 - **Send to Nano** makes one task of all comments that were not sent yet, with the lines they are about, and
-  turns the queue on. Nano does what they ask and answers questions in its submission.
+  turns the queue on. Nano does what they ask, or says why not, and answers questions.
 - **Ask the Supervisor** starts a conversation in which Nano reads the code and answers what you ask. If the
   comments want something changed, it proposes the task, and nothing is queued until you approve it. It costs
   one session.
 
 Either task belongs to the specification of what you commented on, unless that one is archived. A sent
 comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one.
+
+A comment sent to Nano shows how far its task is, and then the answer of Nano below it:
+
+- What the task changed is in your files by then, and an open file shows it at once. Nano works in a copy of the
+  project, and Ferrus takes the changes over when the checks pass. Text you have not saved stays as it is.
+- The button below the answer, such as "t-005 changed main.rs", opens the changes of the whole task, which may
+  have done what other comments ask as well.
+- Tasks from before numbered answers, or a model that does not number them, can have one answer to all comments.
+  Then each shows all of it, and says so.
+- The answers of the Supervisor are in the conversation.
 
 ### Editing files
 
@@ -236,8 +249,8 @@ lines you were looking at. Save it with the button or with Cmd+S (Ctrl+S). Any o
 
 **Files** in the sidebar has the files of the project that Git does not ignore, as a tree and by their names.
 A file opens in an editor with highlighting and a search (Cmd+F, Ctrl+F), under the rules of [editing
-files](#editing-files). The page follows the work: when a task has changed the project, the tree and the open
-file are read again, but never over text you have not saved.
+files](#editing-files). Tab and new lines indent as the file does. The page follows the work: when a task has
+changed the project, the tree and the open file are read again, but never over text you have not saved.
 
 To comment, put the cursor on a line or choose several, and press "Comment on line". The comments stand
 beside the text and stay at their lines while the file changes. If the lines themselves were rewritten, the
@@ -245,9 +258,70 @@ comment says so and keeps its old number. You can comment on several files, and 
 
 - **Ask the Supervisor** to have something explained or discussed. A task comes out of it only if you want
   something changed.
-- **Send to Nano** to have it done.
+- **Send to Nano** to have it done. The [answer](#commenting-on-changes) comes below the comment.
 
 Below the tree is a list of the files with comments. Comments that were sent stay until you delete them.
+
+### Errors and hints
+
+The editor can underline errors and warnings, and explain the name under the pointer: its type, its signature,
+and its documentation. This needs a language server, a program for the language of the file. Ferrus knows one
+for Rust, Go, TypeScript and JavaScript, and Python, and you can [add others](#settings). Each is off until you
+turn it on for the project. "Show errors and hints..." above a file leads to the settings for it.
+
+- The count above the file, such as "1 error", goes to the next problem. Point at an underlined place to read
+  what is wrong there.
+- The server sees the text as you write it. For Rust, some errors and most warnings come from `cargo check`,
+  which runs after you save.
+- It starts with the first file of its language, and may read the whole project first. The bar above the file
+  says what it is doing.
+- It learns what a task or another program has changed when the task is complete, or when you open or save a
+  file. After you install packages, turn it off and on again.
+- For Rust, "Not in any crate" means that there is no help for this file. If it is behind a Cargo feature, turn
+  on all features in the settings.
+
+### Definitions and uses
+
+The same program knows where a name is defined and used. Hold Cmd (Ctrl on Linux and Windows) and click a name,
+or put the cursor on it and press F12, to go to its definition. Shift+F12 lists its uses below the file, and a
+click on one goes there. The menu of the right mouse button has both.
+
+- Back and Forward return to the place you came from, also within one file. Text you have not saved stays.
+- At a definition, "Go to Definition" lists the uses instead: you are there already.
+- A definition in a library or in the standard library opens too. Such a file can be read and followed further,
+  but not edited or commented on.
+- A name can have several definitions. They are listed like uses. A list has at most 1000 places.
+
+### Completions
+
+While you write a name, the same program suggests how it may go on. The list opens after the first letter, and
+after `.` and `::`. Beside it, or below it when there is no room, is the documentation of the chosen item: its
+type, and the beginning of the text about it. Point at the name later to read all of it.
+
+- Up and Down choose, Enter or Tab takes the item, and Esc closes the list. When you have written the first item
+  already, Enter begins a new line.
+- A name is also found by the starts of its words: `hm` finds `HashMap`.
+- An item that shows an import, such as `use ...`, adds it to the top of the file. One undo takes back both.
+- Only the name is inserted, without brackets and arguments.
+- Ctrl+Space opens the list anywhere, also before the first letter.
+
+### Suggestions
+
+A model can write ahead of you: the rest of a line, or a few lines, in gray at the cursor. This is off until you
+turn it on in the [settings](#settings) and choose a model for it. It works in any file of the project, also
+without a language server.
+
+- Tab takes the suggestion, and one undo takes it back. Esc hides it. If you write the same letters yourself, the
+  rest of it stays; any other key drops it, and ends a request that is still running.
+- One appears when you pause for a moment at the end of a line, or before closing brackets. While the list of
+  [names](#completions) is open there is none, and Tab belongs to the list.
+- The model gets the text around the cursor, 6 KB before it and 2 KB after it at most, with what you have not
+  saved. A chat model also gets the path of the file. Nothing is sent from a file that Git ignores, from one
+  outside of the project, or without a Git repository.
+- If the model is on the server that Nano uses, suggestions wait while Nano works in any open project, since both
+  would become slower. The bar above the file says so.
+- "Suggestions failed" above the file has the reason when you point at it, and leads to the settings. The
+  server is asked again after half a minute.
 
 ### Failed tasks and conditions
 
@@ -307,6 +381,18 @@ file](ferrus-nano/ferrus-nano-provider.md); the window keeps the settings in it 
   limit. A task that reaches one fails, and can be started again. The [other limits of a
   session](ferrus-nano/ferrus-nano-sessions.md#budgets) stay.
 
+**Suggestions in the editor.** Below the settings of Nano, the model that [writes ahead of you](#suggestions),
+for every project on this computer.
+
+- It answers while you write, so it has to be small and fast. Best is a model for code that fills in the middle,
+  such as Qwen2.5-Coder with 1.5 or 3 billion parameters.
+- "By its name" recognizes Qwen Coder, CodeQwen, StarCoder, Code Llama, DeepSeek Coder, Codestral, and CodeGemma,
+  and asks any other one as a chat model. That is slower and less reliable. "Fills in the middle" is for a model
+  with another name. It needs a server that takes `suffix` in `/v1/completions`, as Ollama does.
+- An empty server is the one of Nano, with its key. A server of its own has a key of its own, kept like the one
+  of Nano, and does not wait for Nano.
+- "Try it" has the model complete a short example, and shows the answer and how long it took. It saves nothing.
+
 **Checks.** The commands that test the work of each task in this project: the `[checks]` table of
 `ferrus.toml`, with its comments. Saving replaces only that table, and refuses a text that is not one.
 
@@ -317,6 +403,44 @@ file](ferrus-nano/ferrus-nano-provider.md); the window keeps the settings in it 
   is still empty, and press "Suggest".
 - A suggestion replaces the text in the field, and nothing is saved or run until you do it. Read it first:
   these commands run on your computer.
+
+**Language servers.** The programs that show [errors and hints](#errors-and-hints) in the files of this project,
+find [definitions and uses](#definitions-and-uses), and [complete names](#completions). The page has those for
+the languages of the project:
+
+| Language | Server |
+|---|---|
+| Rust | `rust-analyzer` |
+| Go | `gopls` |
+| TypeScript, JavaScript | `typescript-language-server` |
+| Python | `basedpyright` |
+
+- Ferrus finds a server on this computer and does not install it. If it is missing, the page shows the command
+  that installs it. Run that yourself, and press "Look again".
+- A server can run code of the project with your rights: `rust-analyzer` runs build scripts and macros. The page
+  says for each what it does. Turn it on in projects you trust. The choice stays on this computer, so a
+  repository cannot turn it on.
+- It ends when nobody has used it for 20 minutes. If it ends three times in five minutes by itself, it stays
+  off, and the page says why. "Start again" tries once more.
+- For Rust, "All features" gives help for code behind the features of the crates. Features that exclude each
+  other then cause errors that a build does not have. The `cargo check` of the server works in
+  `target/rust-analyzer` and does not hold up other builds.
+- `basedpyright` uses the rules of Pyright, unless `pyproject.toml` or `pyrightconfig.json` chooses others, and
+  the packages in `.venv` of the project.
+- `typescript-language-server` works with the compiler before TypeScript 7.
+
+"Add a server..." is for any other program that speaks the Language Server Protocol, or for another one in the
+place of a server above. For C, for example:
+
+| Field | Example |
+|---|---|
+| Command | `clangd --background-index` |
+| Files | `.c .h` |
+
+- The command is one line. Put a path with spaces in quotes. It runs without a shell, and has to speak over its
+  standard input and output: `vtsls`, for example, needs `--stdio`.
+- For its files, a server you have added comes before one that Ferrus knows, while it is on.
+- It is added to this project only, and gets no settings of its own from Ferrus.
 
 **MCP servers.** Servers for this project, over HTTP or as a program on this computer. "Check"
 connects and lists the tools, and you choose which of them Nano may call. The

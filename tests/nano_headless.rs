@@ -257,7 +257,7 @@ fn serve(
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|tool| tool["function"]["name"] == "repository_search"),
+                    .any(|tool| tool["function"]["name"] == "repository_fallback"),
                 native_context
             );
             if turn == 0

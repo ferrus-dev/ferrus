@@ -87,6 +87,11 @@ in [Desktop application](../desktop.md).
   file they bring their first lines along, and `Comment::follow` finds these again when the file has changed.
 - A comment records where it was sent, and the next task has only those that were not. A note is never sent
   until the user says so. A task with comments must be complete: until then its changes are not in the project.
+- A comment that went into a task has its number there, and the task asks for an answer to each under that number.
+  The bridge finds the answers in the submission of a complete task on request (`src/hq/bridge/replies.rs`), and
+  stores nothing: the submission is free text, so it also reads the forms that models use by themselves, and
+  falls back to the whole text. The submission of the MCP tools has no field for it, since only this kind of task
+  has comments.
 - Comments become an ordinary task of the queue, or the start of a Supervisor session that answers them and
   proposes at most one task. That session is bound to a specification without milestones: the host sets the
   specification, and a task that claims a milestone goes back to Nano.
@@ -95,6 +100,48 @@ in [Desktop application](../desktop.md).
 - The user edits files of the workspace through the bridge (`src/nano/workspace/user.rs`), with the path
   rules of Nano: inside of the project, no links, nothing of Git or Ferrus. A save names the digest of what
   was read, and holds the canonical approval lock, since an integration may take the same files back.
+- The client for language servers is in the bridge (`src/lsp/`, `src/hq/bridge/code.rs`), so that it can serve
+  Nano later. The window sends the text of the open editors and asks about places in it. It never sees the
+  protocol of the server.
+- A language server runs code of the project, so it is off until the user turns it on. The choice is
+  machine-local, in `language-servers.toml` of the data directory, and is never read from the repository: a
+  cloned project must not choose a program to run. For the same reason a look for the server runs outside of the
+  project, and takes from `rust-toolchain.toml` only the name of a toolchain. Ferrus installs no server.
+- A server that the user adds is a command and the files it takes, kept in the same file. It runs without a
+  shell. What it does with an argument such as `--version` is not known, so a look for it only finds the program.
+- A file has one server. One that is on comes first, and then one that the user has added. The bridge and the
+  window choose alike (`LanguageServer::of` in `src/bridge/code.rs`).
+- Most servers wait to be told which files have changed on the disk. The bridge compares the files that Git lists
+  after a task and when the user opens or saves a file (`src/hq/bridge/code/watch.rs`). `rust-analyzer` watches
+  by itself.
+- One server process serves a language of a project. It starts with the first text of that language, and stops
+  with the project or when it was idle for long. After repeated crashes it stays off until the user starts it.
+  The bridge keeps the open texts, and gives them to the next process.
+- A place in a text is a line and a number of Unicode characters, as the editor counts them. `src/lsp/wire.rs`
+  translates for a server that counts in another unit.
+- The places of a name come with their lines, from the open texts first and then from the disk, so that the
+  window can list them without reading files. It opens a file outside of the project only for reading, and the
+  bridge reads such a file only if a language server has named it.
+- Completions are chosen in the bridge, which sends the best of them with the beginning of their documentation.
+  The editor applies an item at once and cannot wait for more. So the bridge asks for the imports of an item
+  before it lists it, of a limited number, and leaves out one whose import the server does not say in time. A
+  server that says only the names at first is asked about each item it lists. An item without an answer is
+  listed as it is, since nobody knows what is missing.
+- Suggestions of a model go through the bridge too (`src/hq/bridge/suggestions.rs`), which has the settings and
+  the key. They are for all projects, in `suggestions.toml` beside the settings of Nano, and are read for each
+  question, since another bridge may have changed them. They are off without that file.
+- The bridge sends text only from a file that Git tracks or would add, and asks Git each time. What Git ignores
+  may be secret.
+- A model that fills in the middle gets the marks it was taught in the prompt, by its name, since most servers
+  do not take `suffix`. Ollama sets the marks itself, so it gets `suffix` first. A way that the server refuses
+  gives place to the next one, and the bridge remembers what has worked until it ends. Any other model is asked
+  in a chat, without reasoning if the server allows it.
+- svir has no `/v1/completions`, so the bridge makes that one request with reqwest. Address, key, and the rules
+  for HTTP are those of the [provider](../ferrus-nano/ferrus-nano-provider.md). The chat uses the client of Nano.
+- One question is open at a time. The next one, or `stop_suggesting`, closes the connection, and the server stops.
+  The bridge also stops reading when it has whole lines enough.
+- A Cargo workspace is linked when one of its files is opened. A repository can have several, such as
+  `desktop/` in this one, and reading all of them at the start would cost much memory.
 - The changes "as they are now" are a diff from the tree the last run of the task started from, or from the
   base of the review, to a tree of the workspace. It is limited to the paths in the saved patch, computed on
   request, and stored nowhere.
@@ -126,7 +173,8 @@ in [Desktop application](../desktop.md).
 
 - Colors and metrics are in `desktop/src/theme.rs`, and follow `ferrus-chat`. Views take them from there.
 - The window records the page on screen in its history (`desktop/src/history.rs`) after any change. A view
-  shows another page and does not report it.
+  shows another page and does not report it. Each jump within the files is a stay of its own, with a number.
+  The history keeps the number, and the page of files keeps where the cursor was when the user left.
 - `desktop/assets/logo.svg` is the logo. `icon.png` is the same picture at 824 of 1024 pixels, the grid of
   macOS icons. `desktop/bundle-macos.sh` makes the icon of `Ferrus.app` from it, and outside of the bundle
   the program sets it at startup. Change both together.
@@ -135,6 +183,20 @@ in [Desktop application](../desktop.md).
 - `desktop/src/comments.rs` has the cards and the buttons of all comments. In changes they are annotations of
   that `Diff`. In a file they stand beside the editor, which can mark lines and has no room between them.
   One comment is written at a time.
+- `desktop/src/assist.rs` draws what a language server says about a file. Problems move along with the text
+  while it changes, since a server does not repeat those that stay the same, and one that a change cuts into
+  goes. What is wrong and what the name is share one popover: two would cover each other.
+- The editor asks for completions with each letter. The window answers at once from the last list, by the rule
+  the bridge has (`fit` in `src/bridge/code.rs`), and replaces it when the server has answered, but not while the
+  user is choosing from it.
+- A suggestion is drawn by the editor, which asks after each typed letter and drops the question with the next
+  key. `desktop/src/assist/suggestions.rs` waits for a pause, keeps what the user has not written yet, and
+  inserts it. The editor covers the rest of the line, so what is drawn has that rest too, and what is inserted
+  does not. The editor does not ask after Enter, or after a suggestion was taken, so the window makes it ask.
+- Only the window knows of all open projects. So it decides that suggestions wait while Nano works at the same
+  server, and the bridge says whether it is the same.
+- New lines are indented as the others of the file (`desktop/src/indent.rs`). What a model suggests would not fit
+  otherwise.
 - A page with a comment or a file that is not saved is kept when another one is opened (`desktop/src/held.rs`),
   and quitting asks first.
 - A long text folds through `desktop/src/fold.rs`, which measures it when it is drawn. A page keeps what is

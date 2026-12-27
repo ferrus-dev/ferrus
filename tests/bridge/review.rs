@@ -91,7 +91,10 @@ fn commented(bridge: &mut Bridge, id: &str) {
     assert!(report.starts_with(REPORT), "{report}");
     let outside = "\n\n## Outside of the changes\n\n**`docs/other.md:2`**\n\nStill says half";
     assert!(report.ends_with(outside), "{report}");
-    let task = Sent::Task { id: "t-002".into() };
+    let task = Sent::Task {
+        id: "t-002".into(),
+        number: Some(1),
+    };
     let comments = details.comments.iter().map(|comment| {
         assert_eq!(
             (&*comment.path, comment.by),
@@ -331,7 +334,9 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
 
     // The old ones can still be read without their conversations, and what they left sent on.
     let run_id = first.clone();
-    let delete = Action::DeleteConversation { run_id };
+    let delete = Action::DeleteConversation {
+        run_id: run_id.clone(),
+    };
     assert_eq!(bridge.call(delete), Ok(Answer::Done));
     commented(&mut bridge, &first);
     // A note is sent only when the user asks for that.
@@ -344,6 +349,7 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
         panic!("{read:?}");
     };
     comments[1].note = false;
+    let ids = [0, 1].map(|at: usize| comments[at].id.clone());
     let save = Action::SaveComments {
         on: on.clone(),
         comments,
@@ -353,7 +359,10 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     let Ok(Answer::Comments { comments }) = sent else {
         panic!("{sent:?}");
     };
-    let third = Sent::Task { id: "t-003".into() };
+    let third = Sent::Task {
+        id: "t-003".into(),
+        number: Some(1),
+    };
     assert_eq!(comments[1].sent.as_ref(), Some(&third));
     let task = fs::read_to_string(project.root.join(".ferrus/tasks/t-003.md")).unwrap();
     assert!(task.starts_with("# Address the comments on the review of done.md\n"));
@@ -362,6 +371,17 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
         "{task}"
     );
     completes(&mut bridge, "t-003");
+    // Each comment has the answer of its own task.
+    let on = Subject::Review { id: run_id };
+    let replies = comments_tests::replies(&mut bridge, on);
+    let replies = replies
+        .iter()
+        .map(|reply| (&*reply.comment, reply.text.as_deref()));
+    let text = Some("Says it whole.");
+    assert_eq!(
+        replies.collect::<Vec<_>>(),
+        [(&*ids[0], text), (&*ids[1], text)]
+    );
     let on = Subject::Review { id: "../x".into() };
     let refusal = bridge.call(Action::ReadComments { on }).unwrap_err();
     assert!(refusal.contains("does not exist"), "{refusal}");

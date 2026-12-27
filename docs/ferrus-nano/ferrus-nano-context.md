@@ -50,6 +50,13 @@ whole lines, and `next_line` says where the rest starts: the model reads on from
 | `project_context` | Explicit-domain context with evidence-backed cross-domain links |
 | `repository_fallback` | Explicit bounded workspace read/search with a coverage reason |
 
+Each request carries the description of every tool, so a session is offered only those that have
+something to answer from: the `repository_*` tools if `[repository_graph]` is enabled, the `project_*`
+tools if the project has a memory index. `repository_fallback` is always there. This is settled when the
+session starts, since a list that changes later costs a server its prompt cache: a memory that is built
+meanwhile is there for the next session. If it cannot be told, for example because the settings are not
+valid, the tools stay and say what is wrong. A standalone Nano follows the same rule.
+
 Queries use `LocalGraphContext` and `LocalProjectContext` directly. Responses retain the typed
 domain payload up to final model-tool encoding; no MCP server/client, subprocess, or serialized
 MCP response parsing is involved. The native response envelope identifies the operation and

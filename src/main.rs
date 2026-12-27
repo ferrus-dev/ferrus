@@ -13,6 +13,8 @@ mod config;
 mod git;
 mod hq;
 mod legacy_state;
+#[cfg(feature = "bridge")]
+mod lsp;
 mod shared;
 
 // Optional native frontend/provider entry points also build without nano-openai.
