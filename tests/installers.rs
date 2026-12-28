@@ -208,6 +208,10 @@ Compress-Archive -Path $Source -DestinationPath $Destination -Force
             command
         };
         assert_success(&self.execute(&mut command, None));
+        self.write_checksum();
+    }
+
+    fn write_checksum(&self) {
         let digest = Sha256::digest(fs::read(self.archive()).unwrap());
         let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         fs::write(
@@ -532,7 +536,7 @@ fn help_does_not_download() {
     let fixture = Fixture::new();
     let output = fixture.run_options(None, true, false);
     assert_success(&output);
-    assert!(output_text(&output).contains("all|ferrus|nano"));
+    assert!(output_text(&output).contains("all|ferrus|nano|desktop"));
     assert!(!fixture.downloads.exists());
 }
 
@@ -586,4 +590,120 @@ fn scriptblock_supports_legacy_release() {
     fixture.make_archive(&["ferrus"]);
     assert_success(&fixture.run(Some("all")));
     fixture.assert_installed(&["ferrus"]);
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn desktop_is_refused_where_it_is_not_released() {
+    let fixture = Fixture::new();
+    let output = fixture.run(Some("desktop"));
+    assert!(!output.status.success());
+    assert!(output_text(&output).contains("only released for macOS on Apple Silicon"));
+    assert!(!fixture.downloads.exists());
+    assert!(!fixture.destination.exists());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod desktop {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const EXECUTABLES: &[&str] = &["ferrus-desktop", "ferrus"];
+
+    fn fixture(executables: &[&str]) -> Fixture {
+        let mut fixture = Fixture::new();
+        fixture.archive_name = "ferrus-desktop-aarch64-apple-darwin.tar.gz".into();
+        let staging = fixture.temp.path().join("app staging");
+        write_app(&staging.join("Ferrus.app"), executables);
+        let mut command = Command::new("tar");
+        command.arg("-czf").arg(fixture.archive());
+        command.arg("-C").arg(&staging).arg("Ferrus.app");
+        assert_success(&fixture.execute(&mut command, None));
+        fixture.write_checksum();
+        fixture
+    }
+
+    fn write_app(app: &Path, executables: &[&str]) {
+        let folder = app.join("Contents/MacOS");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(app.join("Contents/Info.plist"), "fixture").unwrap();
+        for name in executables {
+            let path = folder.join(name);
+            fs::write(&path, format!("#!/bin/sh\necho '{name} fixture'\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// An application that is there already, with a file that the new one does not have.
+    fn installed(fixture: &Fixture) -> PathBuf {
+        let app = fixture.destination.join("Ferrus.app");
+        write_app(&app, EXECUTABLES);
+        fs::write(app.join("Contents/old"), "").unwrap();
+        app.join("Contents/old")
+    }
+
+    #[test]
+    fn installs_only_the_application() {
+        let fixture = fixture(EXECUTABLES);
+        let retained = fixture.retain("ferrus", b"existing ferrus");
+        let output = fixture.run(Some("desktop"));
+        assert_success(&output);
+        fixture.assert_installed(&["Ferrus.app", "ferrus"]);
+        assert_eq!(fs::read(retained).unwrap(), b"existing ferrus");
+        assert!(!fixture.home.join(".ferrus").exists());
+        let text = output_text(&output);
+        assert!(text.contains("installed Ferrus.app to"), "{text}");
+        assert!(text.contains("version: ferrus fixture"), "{text}");
+        assert!(!text.contains("PATH"), "{text}");
+        let downloads = fs::read_to_string(&fixture.downloads).unwrap();
+        assert_eq!(downloads.lines().count(), 2);
+        assert!(downloads.contains(&fixture.archive_name));
+    }
+
+    #[test]
+    fn replaces_the_whole_application() {
+        let fixture = fixture(EXECUTABLES);
+        let old = installed(&fixture);
+        let output = fixture.run(Some("desktop"));
+        assert_success(&output);
+        assert!(output_text(&output).contains("overwriting existing installation"));
+        assert!(!old.exists());
+        fixture.assert_installed(&["Ferrus.app"]);
+    }
+
+    #[test]
+    fn a_wrong_archive_leaves_the_installed_application() {
+        let incomplete = fixture(&["ferrus-desktop"]);
+        let old = installed(&incomplete);
+        let output = incomplete.run(Some("desktop"));
+        assert!(!output.status.success());
+        assert!(output_text(&output).contains("Contents/MacOS/ferrus"));
+        assert!(old.exists());
+
+        let changed = fixture(EXECUTABLES);
+        let old = installed(&changed);
+        fs::write(changed.checksum(), "0".repeat(64)).unwrap();
+        assert!(!changed.run(Some("desktop")).status.success());
+        assert!(old.exists());
+        changed.assert_installed(&["Ferrus.app"]);
+    }
+
+    #[test]
+    fn an_open_application_is_not_replaced() {
+        let fixture = fixture(EXECUTABLES);
+        let old = installed(&fixture);
+        // The installer goes by the command of the process, as macOS starts it.
+        let mut open = Command::new("sh");
+        let window = old.with_file_name("MacOS/ferrus-desktop");
+        open.args(["-c", "exec -a \"$0\" sleep 30"]).arg(window);
+        let mut open = open.spawn().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let output = fixture.run(Some("desktop"));
+        open.kill().unwrap();
+        open.wait().unwrap();
+        assert!(!output.status.success());
+        let text = output_text(&output);
+        assert!(text.contains("is open. Quit it"), "{text}");
+        assert!(old.exists() && !fixture.downloads.exists());
+    }
 }

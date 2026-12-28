@@ -68,7 +68,8 @@ cat >"$contents/Info.plist" <<PLIST
 PLIST
 plutil -lint -s "$contents/Info.plist"
 
-# An ad-hoc signature is enough for this computer. Others need a Developer ID and notarization.
+# An ad-hoc signature runs on any Mac, unless macOS holds the application in quarantine, as it does with what a
+# browser downloads. Without a Developer ID and notarization the user has to allow that.
 codesign --force --sign - "$contents/MacOS/ferrus"
 codesign --force --sign - "$stage/Ferrus.app"
 codesign --verify --deep --strict "$stage/Ferrus.app"

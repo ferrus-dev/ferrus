@@ -1,11 +1,21 @@
 # Desktop application
 
 A window over your Ferrus projects: pick one on the left, talk to Nano about it, write and archive
-specifications, and queue tasks that Nano implements. The application is experimental, is
-built from source, and works with [Nano](ferrus-nano/ferrus-nano-launch.md) only. External agents stay
-in [HQ](cli-and-runtime.md).
+specifications, and queue tasks that Nano implements. The application is experimental, and works with
+[Nano](ferrus-nano/ferrus-nano-launch.md) only. External agents stay in [HQ](cli-and-runtime.md).
 
-## Build and run
+## Install
+
+On a Mac with Apple Silicon:
+
+```sh
+curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
+```
+
+[Installation](installation.md#desktop-application) says where it goes and how to update it. Then add a
+[project](#projects), and choose a model in its [settings](#settings).
+
+### Build from source
 
 On macOS, build `Ferrus.app` and open it, or move it to Applications:
 
@@ -15,7 +25,7 @@ open desktop/target/Ferrus.app
 ```
 
 It contains the window and the `ferrus` it starts for each project, and does not touch an installed one.
-It is signed for this computer only: another Mac needs its own build.
+It is neither signed with a developer certificate nor notarized.
 
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
@@ -27,7 +37,7 @@ cargo run --manifest-path desktop/Cargo.toml --release
 `ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your shell, and
 in the usual install directories. An older one, or one without the feature, is reported in the window.
 
-macOS is the platform the application is developed and tested on. GPUI also supports Linux and
+macOS on Apple Silicon is the platform the application is developed and tested on. GPUI also supports Linux and
 Windows; the application has not been run there. The [development notes](contributing/development.md#desktop)
 have the build requirements.
 

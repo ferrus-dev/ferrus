@@ -182,6 +182,28 @@ jobs:
           ARCHIVE: ferrus-aarch64-apple-darwin.tar.gz
         run: bash .github/scripts/build-macos-release.sh
 
+  macos-desktop-release:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop
+
+      - name: Build, package, and verify Ferrus.app
+        run: bash .github/scripts/build-macos-desktop.sh
+
   smoke:
     strategy:
       fail-fast: false

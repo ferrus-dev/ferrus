@@ -51,6 +51,19 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 
 `/status` shows where every task is, and `/help` lists the other commands.
 
+## Desktop application
+
+On a Mac with Apple Silicon, Ferrus also comes as a window:
+
+```sh
+curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
+```
+
+Open a project, talk to Nano about it, write specifications, queue their milestones as tasks, and comment on
+the changes. The models are yours to choose, from a server such as LM Studio, or from GitHub Copilot, Anthropic,
+or OpenAI. The application is experimental, brings its own `ferrus`, and works with Nano only. The
+[guide](docs/desktop.md) has the rest.
+
 ## Supported agents
 
 | Agent | Supervisor and Reviewer | Executor |
@@ -65,9 +78,8 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 Roles are independent: plan with one agent and implement with another. The
 [adapter notes](docs/cli-and-runtime.md#agent-adapters) list the limits of each. Nano needs a model
 server and a short [setup](docs/ferrus-nano/ferrus-nano-launch.md); it also runs without Ferrus HQ, as
-[`ferrus-nano`](docs/ferrus-nano/ferrus-nano-standalone.md), or in the experimental
-[desktop application](docs/desktop.md), where it can also use models of GitHub Copilot, Anthropic, and
-OpenAI.
+[`ferrus-nano`](docs/ferrus-nano/ferrus-nano-standalone.md), or in the
+[desktop application](docs/desktop.md).
 
 ## What you get
 

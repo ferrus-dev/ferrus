@@ -57,6 +57,9 @@ On macOS it needs the Xcode command line tools. Shaders are compiled at startup,
 is not needed. `FERRUS_BIN` selects a `ferrus` built with `--features bridge`.
 
 `desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`.
+`.github/scripts/build-macos-desktop.sh` packs that into `dist/` for a release, and installs it from there with
+`install.sh` into a temporary folder. Its version is the one of `desktop/Cargo.toml`: keep it the same as in
+`Cargo.toml`.
 
 Everybody who signs in with GitHub does so through one OAuth app, "Ferrus" of the organization `ferrus-dev`. Its
 client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the device flow needs no client secret.
@@ -84,13 +87,15 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
 - Linux: Clippy with `bridge`, and the tests of the bridge and of skills.
 - macOS: formatting, Clippy, and tests of `desktop/`.
+- The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
+  opened.
 - Windows: the core tests, and the Nano suites in a job of their own.
 - The packaged Apple Silicon archive: its deployment target (macOS 11.0), its checksum, and a run of
   the binary. It runs on the runner's macOS; older versions are not exercised.
 - A smoke test of `ferrus init` and `ferrus doctor` on each OS.
 
-The `Publish` workflow runs when a GitHub release is published: it publishes the crate and builds the
-release archives.
+The `Publish` workflow runs when a GitHub release is published: it publishes the crate, and builds the
+release archives, the one with `Ferrus.app` included.
 
 ## Dependencies
 

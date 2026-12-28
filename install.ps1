@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("all", "ferrus", "nano")]
+    [ValidateSet("all", "ferrus", "nano", "desktop")]
     [string]$Components = $(if ($env:FERRUS_INSTALL_COMPONENTS) { $env:FERRUS_INSTALL_COMPONENTS } else { "all" }),
     [switch]$Help
 )
@@ -9,22 +9,27 @@ $ErrorActionPreference = "Stop"
 
 if ($Help) {
     Write-Host @"
-Usage: install.ps1 [-Components all|ferrus|nano] [-Help]
+Usage: install.ps1 [-Components all|ferrus|nano|desktop] [-Help]
 
 Components default to FERRUS_INSTALL_COMPONENTS, or all when unset.
-  all     Install ferrus and ferrus-nano when available (default).
-  ferrus  Install only ferrus; retain any existing ferrus-nano.
-  nano    Install only ferrus-nano; fail if unavailable; retain existing ferrus.
+  all      Install ferrus and ferrus-nano when available (default).
+  ferrus   Install only ferrus; retain any existing ferrus-nano.
+  nano     Install only ferrus-nano; fail if unavailable; retain existing ferrus.
+  desktop  Not available on Windows yet: only released for macOS on Apple Silicon.
 
-All modes download the same release archive. Selecting ferrus does not
+The others download the same release archive. Selecting ferrus does not
 disable the Nano support compiled into the ferrus binary.
 "@
     return
 }
 
 # Parameter validation does not validate a default supplied by the environment.
-if ($Components -notin @("all", "ferrus", "nano")) {
-    throw "invalid components: $Components (expected all, ferrus, or nano)"
+if ($Components -notin @("all", "ferrus", "nano", "desktop")) {
+    throw "invalid components: $Components (expected all, ferrus, nano, or desktop)"
+}
+
+if ($Components -eq "desktop") {
+    throw "the desktop application is only released for macOS on Apple Silicon, not for Windows`nhint: docs/desktop.md in the repository says how to build it"
 }
 
 $Binaries = switch ($Components) {

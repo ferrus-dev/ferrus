@@ -11,20 +11,25 @@ CHECKSUM_FILE=""
 RELEASE_URL=""
 CHECKSUM_URL=""
 INSTALL_DIR=""
+APP=""
+STAGE=""
 TMP_DIR=""
 HAS_CHECKSUM=0
 
 usage() {
     cat <<'EOF'
-Usage: install.sh [--components all|ferrus|nano] [--help]
+Usage: install.sh [--components all|ferrus|nano|desktop] [--help]
 
 Components default to FERRUS_INSTALL_COMPONENTS, or all when unset.
-  all     Install ferrus and ferrus-nano when available (default).
-  ferrus  Install only ferrus; retain any existing ferrus-nano.
-  nano    Install only ferrus-nano; fail if unavailable; retain existing ferrus.
+  all      Install ferrus and ferrus-nano when available (default).
+  ferrus   Install only ferrus; retain any existing ferrus-nano.
+  nano     Install only ferrus-nano; fail if unavailable; retain existing ferrus.
+  desktop  Install only Ferrus.app, on a Mac with Apple Silicon.
 
-All modes download the same release archive. Selecting ferrus does not
-disable the Nano support compiled into the ferrus binary.
+The first three download the same release archive. Selecting ferrus does not
+disable the Nano support compiled into the ferrus binary. The desktop
+application is not part of all. It has an archive of its own, brings the
+ferrus that it needs, and leaves installed binaries as they are.
 EOF
 }
 
@@ -33,7 +38,7 @@ parse_args() {
         case "$1" in
             --components)
                 if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-                    echo "error: --components requires all, ferrus, or nano" >&2
+                    echo "error: --components requires all, ferrus, nano, or desktop" >&2
                     exit 1
                 fi
                 COMPONENTS="$2"
@@ -59,8 +64,9 @@ parse_args() {
         all) BINARIES="ferrus ferrus-nano" ;;
         ferrus) BINARIES="ferrus" ;;
         nano) BINARIES="ferrus-nano" ;;
+        desktop) ;;
         *)
-            echo "error: invalid components: $COMPONENTS (expected all, ferrus, or nano)" >&2
+            echo "error: invalid components: $COMPONENTS (expected all, ferrus, nano, or desktop)" >&2
             exit 1
             ;;
     esac
@@ -76,6 +82,22 @@ need_cmd() {
 detect_platform() {
     os="$(uname -s)"
     arch="$(uname -m)"
+
+    if [ "$COMPONENTS" = "desktop" ]; then
+        case "${os}-${arch}" in
+            Darwin-arm64|Darwin-aarch64)
+                TARGET="aarch64-apple-darwin"
+                ARCHIVE="ferrus-desktop-${TARGET}.tar.gz"
+                CHECKSUM_FILE="${ARCHIVE}.sha256"
+                return
+                ;;
+            *)
+                echo "error: the desktop application is only released for macOS on Apple Silicon, not for ${os} ${arch}" >&2
+                echo "hint: docs/desktop.md in the repository says how to build it" >&2
+                exit 1
+                ;;
+        esac
+    fi
 
     case "$os" in
         Linux)
@@ -138,7 +160,12 @@ pick_install_dir() {
         return
     fi
 
-    if [ -n "${XDG_BIN_HOME:-}" ]; then
+    if [ "$COMPONENTS" = "desktop" ] && [ -w /Applications ]; then
+        INSTALL_DIR="/Applications"
+        return
+    fi
+
+    if [ "$COMPONENTS" != "desktop" ] && [ -n "${XDG_BIN_HOME:-}" ]; then
         INSTALL_DIR="$XDG_BIN_HOME"
         return
     fi
@@ -148,7 +175,19 @@ pick_install_dir() {
         exit 1
     fi
 
-    INSTALL_DIR="${HOME}/.local/bin"
+    if [ "$COMPONENTS" = "desktop" ]; then
+        INSTALL_DIR="${HOME}/Applications"
+    else
+        INSTALL_DIR="${HOME}/.local/bin"
+    fi
+}
+
+# The window and its ferrus have to be of one version, so a running one is not replaced.
+ensure_app_is_closed() {
+    if [ -e "$APP" ] && pgrep -f "^${APP}/Contents/MacOS/" >/dev/null 2>&1; then
+        echo "error: ${APP} is open. Quit it, and run this again." >&2
+        exit 1
+    fi
 }
 
 download_file() {
@@ -284,6 +323,48 @@ verify_archive_layout() {
     done
 }
 
+verify_app() {
+    tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
+    for entry in Info.plist MacOS/ferrus-desktop MacOS/ferrus; do
+        if [ ! -f "$TMP_DIR/Ferrus.app/Contents/$entry" ]; then
+            echo "error: archive does not contain expected entry: Ferrus.app/Contents/$entry" >&2
+            exit 1
+        fi
+    done
+}
+
+install_app() {
+    mkdir -p "$INSTALL_DIR"
+    # Copy it next to its place first, so that a failure leaves the installed one alone.
+    STAGE="$(mktemp -d "$INSTALL_DIR/.ferrus-install.XXXXXX")"
+    cp -R "$TMP_DIR/Ferrus.app" "$STAGE/Ferrus.app"
+    ensure_app_is_closed
+    # The installed one is in the temporary folder for a moment, and must not be cleaned up with it.
+    trap '' INT TERM
+    if [ -e "$APP" ]; then
+        echo "warning: overwriting existing installation at $APP" >&2
+        mv "$APP" "$STAGE/previous.app"
+    fi
+    if ! mv "$STAGE/Ferrus.app" "$APP"; then
+        if [ -e "$STAGE/previous.app" ]; then
+            mv "$STAGE/previous.app" "$APP"
+        fi
+        echo "error: failed to install $APP" >&2
+        exit 1
+    fi
+}
+
+print_app_success() {
+    echo "installed Ferrus.app to $APP"
+    installed_version="$("$APP/Contents/MacOS/ferrus" --version 2>/dev/null || true)"
+    if [ -n "$installed_version" ]; then
+        echo "version: ${installed_version}"
+    else
+        echo "warning: failed to determine the installed version" >&2
+    fi
+    echo "open it with: open \"$APP\""
+}
+
 install_binaries() {
     mkdir -p "$INSTALL_DIR"
     if [ "$COMPONENTS" != "nano" ] && [ -n "${HOME:-}" ]; then
@@ -329,16 +410,27 @@ main() {
     detect_platform
     resolve_url
     pick_install_dir
+    if [ "$COMPONENTS" = "desktop" ]; then
+        APP="${INSTALL_DIR}/Ferrus.app"
+        ensure_app_is_closed
+    fi
 
     echo "installing ferrus components: ${COMPONENTS} (${VERSION}) for ${TARGET}"
     echo "download: ${RELEASE_URL}"
 
     TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+    trap 'rm -rf "$TMP_DIR" ${STAGE:+"$STAGE"}' EXIT INT TERM
 
     download_archive
     download_checksum
     verify_checksum
+    if [ "$COMPONENTS" = "desktop" ]; then
+        verify_app
+        install_app
+        print_app_success
+        return
+    fi
+
     verify_archive_layout
     install_binaries
     print_success
