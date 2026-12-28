@@ -176,6 +176,66 @@ async fn approve_rolls_back_patch_when_post_apply_checks_fail() {
 }
 
 #[tokio::test]
+async fn a_stopped_integration_puts_the_files_back_and_stays_in_review() {
+    let _guard = crate::test_support::cwd_lock().lock().unwrap();
+    let (dir, previous) = setup().await;
+    // The checks change files too, and would go on for longer than any test.
+    tokio::fs::write(
+        "ferrus.toml",
+        "[checks]\ncommands = [\"echo made > generated.txt\", \"echo began > began.txt && sleep 600 || ping -n 600 127.0.0.1\"]\n\n[limits]\nmax_check_retries = 20\nmax_review_cycles = 3\nmax_feedback_lines = 30\nwait_timeout_secs = 1\n\n[lease]\nttl_secs = 60\n",
+    )
+    .await
+    .unwrap();
+    assert!(git(dir.path(), ["init"]).success());
+    assert!(git(dir.path(), ["config", "core.autocrlf", "false"]).success());
+    tokio::fs::write("file.txt", "base\n").await.unwrap();
+    assert!(git(dir.path(), ["add", "file.txt", "ferrus.toml"]).success());
+    let baseline = git_output(dir.path(), ["write-tree"]).trim().to_owned();
+    tokio::fs::write("file.txt", "changed\n").await.unwrap();
+    assert!(git(dir.path(), ["add", "file.txt"]).success());
+    let submitted = git_output(dir.path(), ["write-tree"]).trim().to_owned();
+    let patch = git_output(dir.path(), ["diff", "--binary", &baseline, &submitted]);
+    tokio::fs::write("file.txt", "base\n").await.unwrap();
+    assert!(git(dir.path(), ["add", "file.txt"]).success());
+    prepare_frozen_review(dir.path(), &baseline, &submitted, &patch).await;
+    let before = crate::repository_graph::source::capture_worktree_tree(dir.path()).unwrap();
+
+    let context = require_runtime_task_context("supervisor:codex:7")
+        .await
+        .unwrap();
+    let root = project::canonical_project_root().await.unwrap();
+    let stop = Cancellation::default();
+    let approval = run_until(context.clone(), root.clone(), None, Some(&stop));
+    tokio::pin!(approval);
+    let has_begun = async {
+        while !dir.path().join("began.txt").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut approval => panic!("no check has begun: {result:?}"),
+        _ = has_begun => {}
+    }
+    assert_eq!(std::fs::read_to_string("file.txt").unwrap(), "changed\n");
+    stop.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(60), approval).await;
+    assert!(stopped.unwrap().unwrap_err().is::<Interrupted>());
+    let after = crate::repository_graph::source::capture_worktree_tree(dir.path()).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(git_output(dir.path(), ["write-tree"]).trim(), baseline);
+
+    // One that has not begun does not begin.
+    let late = run_until(context, root, None, Some(&stop)).await;
+    assert!(late.unwrap_err().is::<Interrupted>());
+    let tasks = crate::project::list_tasks().await.unwrap();
+    let task = tasks.iter().find(|task| task.id == "t-007").unwrap();
+    assert_eq!(task.status, "reviewing");
+    assert_eq!(task.failure_reason, None);
+
+    teardown(previous);
+}
+
+#[tokio::test]
 async fn failed_integration_marks_actual_partial_canonical_manifest_stale() {
     let _guard = crate::test_support::cwd_lock().lock().unwrap();
     let (dir, previous) = setup().await;

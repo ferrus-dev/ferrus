@@ -22,6 +22,8 @@ use crate::{
     state::store,
 };
 
+use crate::{checks::runner::Interrupted, nano::tools::Cancellation};
+
 use super::{
     check_gate::{self, CheckGateResult},
     ensure_lease_owner_or_reclaim, require_runtime_task_context, tool_err,
@@ -78,10 +80,29 @@ pub(crate) async fn run_for_context(
     project_root: PathBuf,
     native_scope: Option<project::ExecutorSessionScope>,
 ) -> Result<String> {
+    run_until(context, project_root, native_scope, None).await
+}
+
+/// The same, unless `stop` comes first. Then the canonical files are as they were, the task is still in
+/// review, and the error is [`Interrupted`]. Dropping the future instead would leave the applied patch.
+pub(crate) async fn run_until(
+    context: RuntimeTaskContext,
+    project_root: PathBuf,
+    native_scope: Option<project::ExecutorSessionScope>,
+    stop: Option<&Cancellation>,
+) -> Result<String> {
     // Observe both manifests while integration is serialized, then release the
     // approval lock before waiting for a potentially long graph refresh.
     let (integration_result, refresh_canonical_graph) = {
-        let _approval_lock = acquire_canonical_approval_lock(&context).await?;
+        let _approval_lock = match stop {
+            None => acquire_canonical_approval_lock(&context).await?,
+            // Another integration may hold it for as long as its checks take.
+            Some(stop) => tokio::select! {
+                biased;
+                _ = stop.cancelled() => return Err(Interrupted.into()),
+                lock = acquire_canonical_approval_lock(&context) => lock?,
+            },
+        };
         if let Some(scope) = native_scope.as_ref() {
             let expected = context.repository_view.frozen_source_tree.clone();
             project::with_supervisor_session(scope, false, move |tx, scope, current| {
@@ -92,7 +113,7 @@ pub(crate) async fn run_for_context(
 
         let observer = CanonicalIntegrationObserver::capture(&project_root).await;
         let integration_result =
-            integrate_approved_task(&context, &project_root, native_scope.as_ref()).await;
+            integrate_approved_task(&context, &project_root, native_scope.as_ref(), stop).await;
         let refresh_canonical_graph = observer
             .finish(&context, &project_root, integration_result.is_ok())
             .await;
@@ -139,6 +160,7 @@ async fn integrate_approved_task(
     context: &RuntimeTaskContext,
     project_root: &Path,
     native_scope: Option<&project::ExecutorSessionScope>,
+    stop: Option<&Cancellation>,
 ) -> Result<()> {
     let canonical_snapshot = apply_approved_patch(context, project_root).await?;
     if let Some(canonical_snapshot) = canonical_snapshot.as_ref() {
@@ -156,7 +178,8 @@ async fn integrate_approved_task(
             }
         };
         let integration_checks =
-            run_post_apply_integration_checks(context, &post_apply_config, project_root).await;
+            run_post_apply_integration_checks(context, &post_apply_config, project_root, stop)
+                .await;
         if let Err(err) = integration_checks {
             if let Err(rollback_err) = canonical_snapshot.restore(project_root).await {
                 return Err(rollback_failed(err, rollback_err));
@@ -532,6 +555,7 @@ async fn run_post_apply_integration_checks(
     context: &RuntimeTaskContext,
     config: &Config,
     project_root: &Path,
+    stop: Option<&Cancellation>,
 ) -> Result<()> {
     if config.checks.commands.is_empty() {
         info!("No check commands configured; skipping post-approve integration gate");
@@ -544,7 +568,7 @@ async fn run_post_apply_integration_checks(
         .run_id
         .as_deref()
         .unwrap_or(context.task_id.as_str());
-    match check_gate::run_in(config, attempt, log_scope, project_root).await? {
+    match check_gate::run_in(config, attempt, log_scope, project_root, stop).await? {
         CheckGateResult::Passed => {
             project::record_runtime_event_best_effort(
                 context.run_id.clone(),

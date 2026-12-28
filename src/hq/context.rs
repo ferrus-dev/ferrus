@@ -27,6 +27,7 @@ impl HqContext {
             urgent_task: None,
             reviews_tasks: true,
             acceptances: std::collections::HashMap::new(),
+            stop_acceptances: Default::default(),
         }
     }
 

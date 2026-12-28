@@ -682,6 +682,7 @@ pub(crate) struct HqContext {
     reviews_tasks: bool,
     /// Submissions the host is integrating, by task.
     acceptances: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
+    stop_acceptances: crate::nano::tools::Cancellation,
 }
 
 mod context;

@@ -3,7 +3,10 @@
 use anyhow::{Context, Result};
 use std::{path::Path, process::Stdio};
 
-use crate::platform;
+use crate::{
+    nano::tools::Cancellation,
+    platform::{self, HeadlessProcessGuard, ShutdownSignal},
+};
 
 pub(crate) mod output;
 pub(crate) use output::CapturedOutput;
@@ -20,18 +23,26 @@ pub struct CheckResult {
     pub commands: Vec<CommandResult>,
 }
 
+/// The checks were stopped before they could say anything about the project.
+#[derive(Debug, thiserror::Error)]
+#[error("The checks were stopped")]
+pub(crate) struct Interrupted;
+
 /// HQ needs exit statuses only; discard output directly rather than buffering it.
 pub async fn run_checks(commands: &[String]) -> Result<CheckResult> {
-    run_checks_with_cwd(commands, None, None, 0).await
+    run_checks_with_cwd(commands, None, None, 0, None).await
 }
 
-pub async fn run_checks_logged(
+/// With `stop`, a command that is told to end takes what it started with it, and the result is
+/// [`Interrupted`]. Its processes are gone then.
+pub(crate) async fn run_checks_logged(
     commands: &[String],
     cwd: Option<&Path>,
     log_path: &Path,
     max_feedback_lines: usize,
+    stop: Option<&Cancellation>,
 ) -> Result<CheckResult> {
-    run_checks_with_cwd(commands, cwd, Some(log_path), max_feedback_lines).await
+    run_checks_with_cwd(commands, cwd, Some(log_path), max_feedback_lines, stop).await
 }
 
 async fn run_checks_with_cwd(
@@ -39,11 +50,12 @@ async fn run_checks_with_cwd(
     cwd: Option<&Path>,
     log_path: Option<&Path>,
     max_feedback_lines: usize,
+    stop: Option<&Cancellation>,
 ) -> Result<CheckResult> {
     let mut results = Vec::with_capacity(commands.len());
     let mut passed = true;
     for cmd in commands {
-        let result = run_command(cmd, cwd, log_path, max_feedback_lines)
+        let result = run_command(cmd, cwd, log_path, max_feedback_lines, stop)
             .await
             .with_context(|| format!("Failed to run command: {cmd}"))?;
         passed &= result.passed;
@@ -61,6 +73,7 @@ async fn run_command(
     cwd: Option<&Path>,
     log_path: Option<&Path>,
     max_feedback_lines: usize,
+    stop: Option<&Cancellation>,
 ) -> Result<CommandResult> {
     if cmd.trim().is_empty() {
         return Ok(CommandResult {
@@ -93,17 +106,36 @@ async fn run_command(
     let stderr_spool = Spool::new(log_path, "stderr")?;
     let mut stdout_file = tokio::fs::File::from_std(stdout_spool.file()?.try_clone()?);
     let mut stderr_file = tokio::fs::File::from_std(stderr_spool.file()?.try_clone()?);
+    if stop.is_some() {
+        platform::configure_headless_command(command.as_std_mut());
+    }
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let family = stop.and_then(|_| Family::of(&child));
     let mut stdout = child.stdout.take().context("Missing stdout is piped")?;
     let mut stderr = child.stderr.take().context("Missing stderr is piped")?;
-    let (status, _, _) = tokio::try_join!(
-        child.wait(),
-        tokio::io::copy(&mut stdout, &mut stdout_file),
-        tokio::io::copy(&mut stderr, &mut stderr_file),
-    )?;
+    let finished = tokio::select! {
+        biased;
+        _ = stopped(stop) => None,
+        finished = async {
+            tokio::try_join!(
+                child.wait(),
+                tokio::io::copy(&mut stdout, &mut stdout_file),
+                tokio::io::copy(&mut stderr, &mut stderr_file),
+            )
+        } => Some(finished?),
+    };
+    let Some((status, _, _)) = finished else {
+        if let Some(family) = family {
+            family.end();
+        }
+        // It may have ended before what it left behind did.
+        let _ = child.start_kill();
+        child.wait().await?;
+        return Err(Interrupted.into());
+    };
     // Tokio file writes may still be in flight after the last poll_write.
     use tokio::io::AsyncWriteExt;
     stdout_file.flush().await?;
@@ -128,6 +160,34 @@ async fn run_command(
         passed,
         output,
     })
+}
+
+async fn stopped(stop: Option<&Cancellation>) {
+    match stop {
+        Some(stop) => stop.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A command with everything it started.
+struct Family {
+    pid: u32,
+    /// Windows ends all of them when it is closed. A command that is over already has none.
+    _job: Option<HeadlessProcessGuard>,
+}
+
+impl Family {
+    fn of(child: &tokio::process::Child) -> Option<Self> {
+        let pid = child.id()?;
+        Some(Self {
+            pid,
+            _job: platform::attach_headless_process(pid).ok(),
+        })
+    }
+
+    fn end(self) {
+        platform::signal_process_group(self.pid, ShutdownSignal::Kill);
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +245,7 @@ mod tests {
                 Some(dir.path()),
                 &dir.path().join("checks.log"),
                 30,
+                None,
             )
             .await
             .unwrap()
@@ -206,7 +267,7 @@ mod tests {
         ];
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            run_checks_logged(&commands, Some(dir.path()), &log_path, 3),
+            run_checks_logged(&commands, Some(dir.path()), &log_path, 3, None),
         )
         .await
         .unwrap()
@@ -238,6 +299,35 @@ mod tests {
         );
     }
 
+    /// What a command started writes nothing once the result is there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_check_takes_what_it_started_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("check.txt");
+        let commands = [
+            "touch began; (while true; do echo more >> written; sleep 0.02; done) & wait"
+                .to_owned(),
+            "touch second".to_owned(),
+        ];
+        let stop = Cancellation::default();
+        let checks = run_checks_logged(&commands, Some(dir.path()), &log, 5, Some(&stop));
+        let began = async {
+            while !dir.path().join("written").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            stop.cancel();
+        };
+        let (result, ()) = tokio::join!(checks, began);
+        assert!(result.is_err_and(|error| error.is::<Interrupted>()));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let written = std::fs::metadata(dir.path().join("written")).unwrap().len();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let later = std::fs::metadata(dir.path().join("written")).unwrap().len();
+        assert_eq!(later, written);
+        assert!(!dir.path().join("second").exists());
+    }
+
     #[tokio::test]
     async fn logged_checks_clean_spools_after_spawn_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -246,6 +336,7 @@ mod tests {
             Some(&dir.path().join("missing-directory")),
             &dir.path().join("checks.log"),
             30,
+            None,
         )
         .await;
         assert!(result.is_err());
@@ -330,6 +421,7 @@ mod tests {
             Some(dir.path()),
             &dir.path().join("checks.log"),
             30,
+            None,
         )
         .await
         .unwrap();

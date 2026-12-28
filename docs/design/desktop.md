@@ -31,8 +31,9 @@ in [Desktop application](../desktop.md).
   it is for, so one that arrives late cannot save another draft.
 - Conversations have two slots: one for work, one for specifications and the tasks of milestones. A new
   conversation ends the live one in its slot, and the window tells the user before it does.
-- When stdin closes, the bridge stops the agents it started, finishes an integration that has begun, for
-  ten minutes at most, and exits. An orphaned bridge must not keep working, and must not leave changes
+- When stdin closes, the bridge stops the agents it started, finishes an integration that has begun, and exits.
+  After ten minutes it stops the checks of the integration and takes its changes back. The task stays in review,
+  and is integrated after the next start. An orphaned bridge must not keep working, and must not leave changes
   in the files of the user that nobody accepted.
 
 ## Authority

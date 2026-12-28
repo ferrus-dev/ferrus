@@ -3,6 +3,8 @@
 
 use super::super::*;
 use crate::{
+    checks::runner::Interrupted,
+    nano::tools::Cancellation,
     project,
     server::tools::{approve, reject},
     state::store,
@@ -12,7 +14,7 @@ use std::time::Duration;
 /// The claim is renewed while the work goes on. After a crash another host waits for no longer.
 const CLAIM_SECS: u64 = 60;
 const RENEWAL: Duration = Duration::from_secs(20);
-/// A check that never ends must not keep a closed host running.
+/// A check that never ends must not keep a closed host running. After this it is stopped.
 #[cfg(feature = "bridge")]
 const FAREWELL: Duration = Duration::from_secs(10 * 60);
 const REASON_CHARS: usize = 600;
@@ -38,8 +40,9 @@ impl HqContext {
             }
 
             let (id, path, display) = (task.id.clone(), task.path.clone(), self.display.clone());
+            let stop = self.stop_acceptances.clone();
             let work = tokio::spawn(async move {
-                if let Err(error) = accept(&id, &path, &host).await {
+                if let Err(error) = accept(&id, &path, &host, &stop).await {
                     display.error(format!("Cannot integrate {id}: {error:#}"));
                 }
             });
@@ -53,10 +56,21 @@ impl HqContext {
     /// the files of the user, accepted by nobody.
     #[cfg(feature = "bridge")]
     pub(in crate::hq) async fn finish_acceptances(&mut self) {
+        self.finish_acceptances_within(FAREWELL).await;
+    }
+
+    #[cfg(feature = "bridge")]
+    async fn finish_acceptances_within(&mut self, patience: Duration) {
         let work = futures_util::future::join_all(self.acceptances.drain().map(|(_, work)| work));
-        if tokio::time::timeout(FAREWELL, work).await.is_err() {
-            tracing::warn!("gave up on an integration that does not end");
+        tokio::pin!(work);
+        if tokio::time::timeout(patience, &mut work).await.is_ok() {
+            return;
         }
+
+        tracing::warn!("stopping the checks of an integration that takes too long");
+        self.stop_acceptances.cancel();
+        // It puts the files of the user back first. The task is integrated after the next start.
+        work.await;
     }
 }
 
@@ -70,13 +84,13 @@ fn host_id(task_id: &str) -> String {
     format!("host:ferrus:{}:{task_id}", std::process::id())
 }
 
-async fn accept(task_id: &str, task_path: &str, host: &str) -> Result<()> {
+async fn accept(task_id: &str, task_path: &str, host: &str, stop: &Cancellation) -> Result<()> {
     let claim = project::claim_task(task_id, task_path, host, CLAIM_SECS).await?;
     if matches!(claim, project::TaskClaim::ClaimedByOther { .. }) {
         return Ok(());
     }
 
-    let work = integrate(task_id, host);
+    let work = integrate(task_id, host, stop);
     tokio::pin!(work);
     let mut renewal = tokio::time::interval(RENEWAL);
     loop {
@@ -92,7 +106,7 @@ async fn accept(task_id: &str, task_path: &str, host: &str) -> Result<()> {
 }
 
 /// Integrate one submission. What does not merge or fails the checks goes back to the Executor.
-async fn integrate(task_id: &str, host: &str) -> Result<()> {
+async fn integrate(task_id: &str, host: &str, stop: &Cancellation) -> Result<()> {
     let context = project::runtime_task_context_for_agent(host)
         .await?
         .filter(|context| context.task_id == task_id)
@@ -116,9 +130,17 @@ async fn integrate(task_id: &str, host: &str) -> Result<()> {
         return Ok(());
     }
 
-    let Err(error) = approve::run_for_context(context.clone(), root.clone(), None).await else {
+    let approval = approve::run_until(context.clone(), root.clone(), None, Some(stop));
+    let Err(error) = approval.await else {
         return Ok(());
     };
+    if error.is::<Interrupted>() {
+        tracing::info!(
+            task_id,
+            "the integration was stopped, and its changes taken back"
+        );
+        return Ok(());
+    }
 
     let run_dir = context.run_dir.clone();
     let report = plain(&store::read_integration_error_for_run_dir(&run_dir).await?);
@@ -194,6 +216,26 @@ fn list(files: &[impl AsRef<str>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Leaving before the files of the user are back would keep changes that nobody accepted.
+    #[cfg(feature = "bridge")]
+    #[tokio::test]
+    async fn an_integration_that_takes_too_long_is_stopped_and_waited_for() {
+        let (_state, state) = tokio::sync::watch::channel(None);
+        let (messages, _shown) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctx = HqContext::new(state, Display(messages), false);
+        let is_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stop, put_back) = (ctx.stop_acceptances.clone(), is_back.clone());
+        let work = tokio::spawn(async move {
+            stop.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            put_back.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        ctx.acceptances.insert("t-001".into(), work);
+        ctx.finish_acceptances_within(Duration::from_millis(20))
+            .await;
+        assert!(is_back.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn the_executor_reads_the_report_and_no_advice_for_a_reviewer() {
