@@ -17,9 +17,7 @@ fn converse(bridge: &mut Bridge) -> String {
         text: "What is in ferrus.toml?".into(),
     };
     bridge.call(message).unwrap();
-    until(bridge, &mut Vec::new(), |activity| {
-        *activity == Activity::Waiting
-    });
+    until_answered(bridge, &mut Vec::new());
     run_id
 }
 

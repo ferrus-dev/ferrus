@@ -605,6 +605,17 @@ fn until(bridge: &mut Bridge, entries: &mut Vec<Entry>, accept: impl Fn(&Activit
     }
 }
 
+/// Collect the transcript until the session has answered. It also waits before the first message, and that state
+/// may only arrive after the message was sent.
+fn until_answered(bridge: &mut Bridge, entries: &mut Vec<Entry>) {
+    loop {
+        until(bridge, entries, |activity| *activity == Activity::Waiting);
+        if matches!(entries.last(), Some(Entry::Assistant { .. })) {
+            return;
+        }
+    }
+}
+
 #[test]
 fn a_malformed_request_ends_the_bridge() {
     let project = Project::new();

@@ -31,15 +31,7 @@ fn a_specification_is_written_with_nano_and_saved_once_the_user_approves() {
 
     let mut entries = Vec::new();
     bridge.call(say("1", "Greet the user")).unwrap();
-    until(&mut bridge, &mut entries, |activity| {
-        *activity == Activity::Waiting
-    });
-    if !matches!(entries.last(), Some(Entry::Assistant { .. })) {
-        // The session also waited for the first message.
-        until(&mut bridge, &mut entries, |activity| {
-            *activity == Activity::Waiting
-        });
-    }
+    until_answered(&mut bridge, &mut entries);
     // Both conversations live side by side.
     bridge.until(|state| state.conversations.iter().filter(|chat| chat.live).count() == 2);
     let kind = |id: &str| {

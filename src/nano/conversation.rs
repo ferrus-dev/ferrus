@@ -53,10 +53,8 @@ impl Records {
     pub(crate) fn replay(&mut self, mut each: impl FnMut(&Record, &Replay)) -> Result<bool> {
         let mut file = match private::read_only_file(&self.path) {
             Ok(file) => file,
-            Err(error) if !self.path.exists() => {
-                let _ = error;
-                return Ok(false);
-            }
+            // Asking whether it exists now would be another look: Nano may have created it since.
+            Err(error) if is_missing(&error) => return Ok(false),
             Err(error) => return Err(error),
         };
         let length = file.metadata()?.len();
@@ -94,6 +92,11 @@ impl Records {
 
         Ok(self.offset != before)
     }
+}
+
+fn is_missing(error: &anyhow::Error) -> bool {
+    let error = error.downcast_ref::<std::io::Error>();
+    error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 pub(crate) struct Reader {
@@ -374,6 +377,25 @@ mod tests {
         file.seek(SeekFrom::End(0)).unwrap();
         file.write_all(b"invalid\n").unwrap();
         assert!(Reader::new(path, "view-test".into()).poll().is_err());
+    }
+
+    /// A journal that appears while it is looked for is not an error: the next look finds it.
+    #[test]
+    fn a_journal_may_appear_while_it_is_looked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..400 {
+            let path = dir.path().join(format!("{round}.jsonl"));
+            let mut records = Records::new(path.clone(), "view-test".into());
+            let created = std::thread::spawn({
+                let path = path.clone();
+                move || private::file(&path, true).unwrap()
+            });
+            while !created.is_finished() {
+                assert!(!records.poll(|_| {}).unwrap());
+            }
+            created.join().unwrap();
+            assert!(!records.poll(|_| {}).unwrap());
+        }
     }
 
     #[test]
