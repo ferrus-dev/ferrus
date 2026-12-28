@@ -1,7 +1,7 @@
 //! One opened project: its bridge process, and the state and conversation it reports.
 
 use crate::{
-    assist::places::Found,
+    assist::{Texts, places::Found},
     conversation::{Change, Conversation, Pending},
     link::{Incoming, Link, Reply},
     locate::Ferrus,
@@ -29,6 +29,8 @@ pub struct Project {
     listing: usize,
     /// Why the project cannot be used, once its process has ended.
     pub failure: Option<SharedString>,
+    /// What the editors have sent to the language servers.
+    pub texts: Texts,
     ferrus: Ferrus,
     link: Option<Link>,
     _events: Task<()>,
@@ -54,6 +56,8 @@ pub enum ProjectEvent {
         version: i32,
         items: Vec<Diagnostic>,
     },
+    /// One of several editors with this file was closed, and the language server may have its text.
+    TextLeft(String),
     /// An editor leads to the settings of its language server.
     OpenLanguageServers,
     /// Or to those of the model for suggestions.
@@ -74,6 +78,7 @@ impl Project {
             models_problem: None,
             listing: 0,
             failure: None,
+            texts: Texts::default(),
             ferrus,
             link: None,
             _events: Task::ready(()),

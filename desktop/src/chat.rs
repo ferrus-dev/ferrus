@@ -76,6 +76,7 @@ impl Chat {
                 | ProjectEvent::Started(_)
                 | ProjectEvent::Deleted { .. }
                 | ProjectEvent::Diagnostics { .. }
+                | ProjectEvent::TextLeft(_)
                 | ProjectEvent::OpenLanguageServers
                 | ProjectEvent::OpenModelSettings
                 | ProjectEvent::Found(_) => {}

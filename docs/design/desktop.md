@@ -118,6 +118,9 @@ in [Desktop application](../desktop.md).
 - One server process serves a language of a project. It starts with the first text of that language, and stops
   with the project or when it was idle for long. After repeated crashes it stays off until the user starts it.
   The bridge keeps the open texts, and gives them to the next process.
+- A server knows one text for each file, but several editors may show it. The window counts them
+  (`desktop/src/assist/texts.rs`): the last one closes the file, and an editor sends its text again when that of
+  another one was sent since.
 - A place in a text is a line and a number of Unicode characters, as the editor counts them. `src/lsp/wire.rs`
   translates for a server that counts in another unit.
 - The places of a name come with their lines, from the open texts first and then from the disk, so that the

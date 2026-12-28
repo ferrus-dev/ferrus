@@ -5,6 +5,9 @@
 mod completions;
 pub mod places;
 mod suggestions;
+mod texts;
+
+pub use texts::Texts;
 
 use crate::{
     project::{Project, ProjectEvent},
@@ -167,16 +170,16 @@ impl Assist {
     ) -> Self {
         let _events = vec![
             cx.observe(&project, |this, _, cx| this.follow_server(cx)),
-            cx.subscribe(&project, |this, _, event, cx| {
-                if let ProjectEvent::Diagnostics {
+            cx.subscribe(&project, |this, _, event, cx| match event {
+                ProjectEvent::Diagnostics {
                     path,
                     version,
                     items,
-                } = event
-                    && *this.path == *path
-                {
-                    this.receive(*version, items, cx);
+                } if *this.path == *path => this.receive(*version, items, cx),
+                ProjectEvent::TextLeft(path) if *this.path == *path => {
+                    this.send(this.text.clone(), false, cx);
                 }
+                _ => {}
             }),
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.edited(cx),
@@ -190,7 +193,7 @@ impl Assist {
                 let (text, cursor) = (editor.text().clone(), editor.cursor());
                 this.follow_cursor(&text, cursor);
             }),
-            cx.on_release(|this, cx| this.leave(cx)),
+            cx.on_release(|this, cx| this.leave(true, cx)),
             cx.observe_global::<Theme>(|this, cx| this.show(cx)),
         ];
         let (underlines, marks) = editor.update(cx, |editor, cx| {
@@ -238,9 +241,7 @@ impl Assist {
         let server = server.map(|server| server.name.clone());
         if server != self.asked {
             // The last one may still be there for other files.
-            if server.is_some() {
-                self.leave(cx);
-            }
+            self.leave(server.is_some(), cx);
             self.asked = server;
             self.stop(cx);
         }
@@ -302,6 +303,8 @@ impl Assist {
         self.text = text.clone();
         let version = self.sending(text.clone());
         self.provide(cx);
+        self.project
+            .update(cx, |project, _| project.texts.open(&self.path, version));
         let open = Command::OpenDocument {
             path: self.path.to_string(),
             version,
@@ -338,13 +341,19 @@ impl Assist {
     }
 
     fn send(&mut self, text: Rope, saved: bool, cx: &mut Context<Self>) {
-        // Empty while the server is off.
-        let is_new = self.sent.back().is_some_and(|(_, last)| *last != text);
+        // Empty while the server is off. Another editor with this file may have sent its text since.
+        let texts = &self.project.read(cx).texts;
+        let is_new = self
+            .sent
+            .back()
+            .is_some_and(|(version, last)| *last != text || !texts.has(&self.path, *version));
         if !is_new && (!saved || self.sent.is_empty()) {
             return;
         }
 
         let version = self.sending(text.clone());
+        self.project
+            .update(cx, |project, _| project.texts.send(&self.path, version));
         let change = Command::ChangeDocument {
             path: self.path.to_string(),
             version,
@@ -370,13 +379,21 @@ impl Assist {
             .update(cx, |project, cx| project.order(command, cx));
     }
 
-    fn leave(&mut self, cx: &mut App) {
-        if !self.sent.is_empty() {
-            let path = self.path.to_string();
-            self.project.update(cx, |project, cx| {
-                project.order(Command::CloseDocument { path }, cx);
-            });
+    /// The editor closes, or its server is another one now. `tell` is false when there is none to tell.
+    fn leave(&mut self, tell: bool, cx: &mut App) {
+        if self.sent.is_empty() {
+            return;
         }
+
+        let path = self.path.to_string();
+        self.project.update(cx, |project, cx| {
+            let is_last = project.texts.close(&path);
+            match (tell, is_last) {
+                (true, true) => project.order(Command::CloseDocument { path }, cx),
+                (true, false) => cx.emit(ProjectEvent::TextLeft(path)),
+                (false, _) => {}
+            }
+        });
     }
 
     /// The server says nothing about problems that only moved, so they move with the text here.

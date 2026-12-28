@@ -42,6 +42,14 @@ impl Ferrus {
     }
 
     /// `ferrus` in `directory`, without the identity of a managed run this process may be in.
+    #[cfg(test)]
+    pub fn at(program: PathBuf) -> Self {
+        Self {
+            program,
+            path: std::env::var_os("PATH").unwrap_or_default(),
+        }
+    }
+
     pub fn command(&self, directory: &Path) -> Command {
         self.program_in(directory, self.program.as_ref())
     }
@@ -264,10 +272,7 @@ mod tests {
 
     #[test]
     fn a_repository_is_found_from_the_folders_inside_it() {
-        let ferrus = Ferrus {
-            program: "ferrus".into(),
-            path: std::env::var_os("PATH").unwrap(),
-        };
+        let ferrus = Ferrus::at("ferrus".into());
         let folder = tempfile::tempdir().unwrap();
         let inner = folder.path().join("inner");
         std::fs::create_dir(&inner).unwrap();

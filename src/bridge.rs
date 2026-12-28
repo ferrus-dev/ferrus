@@ -187,6 +187,7 @@ pub enum Command {
         /// It is also what the file has now.
         saved: bool,
     },
+    /// No editor shows the file any more. There is one text for each file, whatever the number of editors.
     CloseDocument {
         path: String,
     },

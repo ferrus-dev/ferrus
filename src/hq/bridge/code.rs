@@ -268,6 +268,11 @@ impl Code {
 
     pub(super) fn open_text(&self, path: String, version: i32, text: String) {
         if let Some(session) = self.session(&path) {
+            // Another one had it if the user has just changed which server is for this file.
+            let others = self.sessions.values();
+            others
+                .filter(|other| !std::ptr::eq(*other, session))
+                .for_each(|other| other.close(path.clone()));
             session.open(path, version, text);
             self.look_around();
         }
