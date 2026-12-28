@@ -126,6 +126,10 @@ impl Tasks {
         let waiting = state.tasks.iter().filter(|task| is_open(task)).count();
         let text = match (running, waiting) {
             (true, 0) => "Running. New tasks start by themselves.".into(),
+            (true, count) if state.parallel_tasks > 1 => format!(
+                "Running. {count} to finish, up to {} at the same time.",
+                state.parallel_tasks
+            ),
             (true, count) => format!("Running. {count} to finish."),
             (false, 0) => "Stopped. Nothing is waiting.".into(),
             (false, count) => format!("Stopped. {count} waiting."),

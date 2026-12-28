@@ -27,9 +27,7 @@ fn converse(bridge: &mut Bridge) -> String {
 fn a_conversation_is_archived_and_deleted() {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    let key = KeyChange::Keep;
-    let provider = provider(serve_model());
-    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    bridge.set_up(&setup(serve_model()));
     let first = converse(&mut bridge);
     let second = converse(&mut bridge);
     let is = |state: &ProjectState, id: &str, live: bool, archived: bool| {
@@ -75,7 +73,7 @@ fn a_conversation_is_archived_and_deleted() {
 
 #[test]
 fn the_run_of_a_task_is_not_a_conversation_to_delete() {
-    let (project, mut bridge) = restart_tests::with_task(provider(serve_model()));
+    let (project, mut bridge) = restart_tests::with_task(&setup(serve_model()));
     bridge.call(Action::SetQueue { running: true }).unwrap();
     restart_tests::ends(&mut bridge, "complete");
     let run_id = bridge.state.runs[0].id.clone();

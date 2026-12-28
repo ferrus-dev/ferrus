@@ -746,7 +746,7 @@ impl Chat {
             .gap_2()
             .child(ui::hint(text, cx).flex_1().min_w_0())
             .children(project.chat.model.as_ref().map(|model| {
-                ui::mono(models::describe(model), cx)
+                ui::mono(models::describe(project.models.as_ref(), model), cx)
                     .max_w(px(320.))
                     .truncate()
                     .text_size(px(11.))

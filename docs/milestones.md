@@ -133,6 +133,8 @@ What is implemented:
 - submissions preserve `PATCH.diff`, a reachable immutable Git tree, and best-effort frozen graph context;
 - approval integrates baseline, current canonical tree, and frozen submitted tree using three-way merge semantics;
 - conflicts and failed integration checks produce scoped `INTEGRATION_ERROR.md`; rollback restores the captured canonical tree;
+- in the desktop application, work that comes back is
+  [merged with the present files](design/runtime.md#accepting-a-submission-without-a-review) in its worktree;
 - Executor respawns are bounded per work phase by `max_executor_dispatches`.
 
 What remains:
@@ -172,6 +174,7 @@ Implemented foundation:
 - native typed claim, status, and heartbeat, with exact run validation at transaction boundaries;
 - sequential provider/tool/host boundaries, persisted budgets, cancellation, a private single-writer journal, and pure recorded replay;
 - an opt-in Chat Completions adapter targeting LM Studio, with private credential-file references, bounded streaming, and shared retry accounting;
+- the Responses and Messages APIs for GitHub Copilot, Anthropic, and OpenAI, as [providers of a project](design/desktop.md#providers) in the desktop application, with encrypted settings;
 - bounded native workspace read/search and exact digest-checked patch tools, with protected runtime paths and explicit partial-edit results ([contract](ferrus-nano/ferrus-nano-workspace.md));
 - trusted-local command sessions with tree cancellation, environment isolation, output cursors/quotas, and engine shutdown cleanup ([contract](ferrus-nano/ferrus-nano-commands.md));
 - scoped instructions and selected skills with digests/caps, native graph/memory retrieval, and labeled workspace fallback ([contract](ferrus-nano/ferrus-nano-context.md));

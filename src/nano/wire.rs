@@ -596,6 +596,7 @@ mod tests {
         assert_eq!(
             read_command(&mut Cursor::new(choose)).unwrap(),
             Some(CommandKind::Choose(ModelChoice {
+                provider: None,
                 model: "local/model".into(),
                 reasoning_effort: Some(crate::nano::provider::ReasoningEffort::High),
             }))

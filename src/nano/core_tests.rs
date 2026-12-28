@@ -315,6 +315,7 @@ struct CompactionProvider {
     fail_summary: bool,
     summary_failure_retryable: bool,
     summary_stream_error: Option<ProviderErrorKind>,
+    summary_answer: Option<ModelResponse>,
     stall_summary: bool,
     active_summary: bool,
     summary_started: Arc<AtomicBool>,
@@ -336,12 +337,12 @@ impl Provider for CompactionProvider {
             }
 
             ProviderEvent::Completed {
-                response: ModelResponse {
+                response: self.summary_answer.clone().unwrap_or(ModelResponse {
                     finish: FinishReason::Stop,
                     text: "Earlier edits completed; recheck source before changing it.".into(),
                     calls: Vec::new(),
                     continuation: None,
-                },
+                }),
                 usage: Some(Usage {
                     input_tokens: 17,
                     output_tokens: 9,

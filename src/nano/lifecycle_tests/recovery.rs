@@ -102,7 +102,7 @@ async fn live_lm_studio_replays_a_stopped_request_without_executing_tools() {
     let session = FerrusSession::bind(f.launch()).await.unwrap();
     let (native, _) = native(&f, session.clone(), RUN);
     let tools = ManagedTools::new(session, native, Cancellation::default());
-    let mut provider = crate::nano::providers::openai::OpenAi::new(config).unwrap();
+    let mut provider = crate::nano::providers::client::ModelClient::new(config).unwrap();
     let mut request = ModelRequest {
         messages: replay
             .projection

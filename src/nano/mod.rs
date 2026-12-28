@@ -1,5 +1,7 @@
 //! Native agent core and managed Ferrus adapter; frontend and provider wiring are separate.
 
+#[cfg(feature = "bridge")]
+pub(crate) mod accounts;
 pub(crate) mod agent;
 mod binding;
 pub(crate) mod checks;
@@ -51,5 +53,7 @@ pub(crate) mod session;
 #[cfg(feature = "bridge")]
 pub(crate) mod statistics;
 pub(crate) mod tools;
+#[cfg(feature = "bridge")]
+pub(crate) mod vault;
 pub(crate) mod working_set;
 pub(crate) mod workspace;

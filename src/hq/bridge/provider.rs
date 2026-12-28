@@ -1,57 +1,157 @@
-//! Read and edit the user's Nano provider settings, and list the models a server offers.
+//! The providers of this project, the models it uses, and the settings of Nano before it has any.
+
+pub(super) mod catalog;
+pub(super) mod github;
 
 use super::suggestions;
 use crate::nano::{
-    agent::config_path,
+    accounts::{self, Account, Accounts, Listed},
     config::{Config, bearer},
     private, provider as nano,
 };
 use anyhow::{Context, Result, ensure};
-use ferrus::bridge::{KeyChange, ModelChoice, Provider, Secret, same_server};
-use std::{
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    time::Duration,
+use ferrus::bridge::{
+    KeyChange, ModelChoice, ModelSettings, Provider, ProviderKind, Roles, Secret, USER_SERVER,
+    same_server,
 };
-use toml_edit::{DocumentMut, Item, Table, TableLike, value};
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
-const DEFAULT_BASE_URL: &str = "http://127.0.0.1:1234/v1";
 const SETTINGS_BYTES: u64 = 16 * 1024;
-const MODELS_BYTES: usize = 1024 * 1024;
-/// Key files that were written here, beside the settings. A key file of the user has another name.
-const KEY_FILE: &str = "nano-key-";
-
-pub(super) fn read() -> Result<Provider> {
-    read_from(&config_path(None)?)
+/// Held from reading the file to writing it.
+fn writing() -> MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read_from(path: &Path) -> Result<Provider> {
-    let Some(text) = settings(path)? else {
-        return Ok(Provider {
-            base_url: DEFAULT_BASE_URL.into(),
-            ..Provider::default()
-        });
+/// Do this away from the loop of the bridge: the Keychain may ask the user first.
+pub(super) async fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work).await?
+}
+
+/// What the project has, and whether that is saved. Until then it goes by the settings of the user.
+pub(super) fn load(data_dir: &Path) -> Result<(Accounts, bool)> {
+    match accounts::load(&accounts::file(data_dir))? {
+        Some(accounts) => Ok((accounts, true)),
+        None => {
+            let host = accounts::host_file()?.map(|path| of_host(&path));
+            Ok((host.transpose()?.unwrap_or_default(), false))
+        }
+    }
+}
+
+pub(super) fn change<T>(
+    data_dir: &Path,
+    change: impl FnOnce(&mut Accounts) -> Result<T>,
+) -> Result<T> {
+    let _writing = writing();
+    let (mut accounts, _) = load(data_dir)?;
+    let done = change(&mut accounts)?;
+    accounts::save(&accounts::file(data_dir), &accounts)?;
+    Ok(done)
+}
+
+fn of_host(path: &Path) -> Result<Accounts> {
+    let mut accounts = Accounts::default();
+    if let Some(text) = settings(path)? {
+        let config = parse(&text)?;
+        let choice = |own: nano::ModelChoice| nano::ModelChoice {
+            provider: Some(USER_SERVER.into()),
+            ..own
+        };
+        accounts.executor = Some(choice(nano::ModelChoice {
+            provider: None,
+            model: config.model.trim().to_owned(),
+            reasoning_effort: config.reasoning_effort,
+        }));
+        accounts.supervisor = config.supervisor.clone().map(choice);
+        accounts.session_minutes = config.session_minutes;
+        accounts.session_tokens = config.session_tokens;
+        accounts.session_requests = config.session_requests;
+        accounts.providers.push(server_of(USER_SERVER, &config));
+    }
+    suggestions::add_host(path, &mut accounts)?;
+    Ok(accounts)
+}
+
+/// The server that settings outside of the project name, with its key.
+pub(super) fn server_of(id: &str, config: &Config) -> Account {
+    // Without a key that can be read the server says what is missing.
+    let key = config.authorization().ok().flatten();
+    let key = key.as_ref().and_then(|header| header.to_str().ok());
+    let key = key.and_then(|header| header.strip_prefix("Bearer "));
+    Account {
+        id: id.into(),
+        kind: ProviderKind::Server,
+        name: usual_name(ProviderKind::Server, &config.base_url),
+        base_url: config.base_url.trim().to_owned(),
+        key: key.map(|key| Secret(key.to_owned())),
+        models: Vec::new(),
+    }
+}
+
+fn usual_name(kind: ProviderKind, base_url: &str) -> String {
+    let url = reqwest::Url::parse(base_url).ok();
+    let host = url.as_ref().and_then(|url| url.host_str());
+    let port = url.as_ref().and_then(|url| url.port());
+    match (kind, host, port) {
+        // These are the ports they start with.
+        (ProviderKind::Server, Some(_), Some(1234)) => "LM Studio".into(),
+        (ProviderKind::Server, Some(_), Some(11434)) => "Ollama".into(),
+        (ProviderKind::Server, Some(host), Some(port)) => format!("{host}:{port}"),
+        (ProviderKind::Server, Some(host), None) => host.to_owned(),
+        _ => kind.name().to_owned(),
+    }
+}
+
+/// For the frontend. No key leaves the bridge.
+fn show(accounts: &Accounts, is_saved: bool, problems: &HashMap<String, String>) -> ModelSettings {
+    let provider = |account: &Account| Provider {
+        id: account.id.clone(),
+        kind: account.kind,
+        name: account.name.clone(),
+        base_url: account.base_url.clone(),
+        has_key: account.key.is_some(),
+        models: account
+            .models
+            .iter()
+            .filter(|listed| !listed.is_hidden)
+            .map(|listed| listed.shown.clone())
+            .collect(),
+        problem: problems.get(&account.id).cloned(),
     };
-    let config = parse(&text)?;
-    Ok(Provider {
-        executor: shown(config.model, config.reasoning_effort),
-        supervisor: config
-            .supervisor
-            .map(|own| shown(own.model, own.reasoning_effort)),
-        base_url: config.base_url,
-        session_minutes: config.session_minutes,
-        session_tokens: config.session_tokens,
-        session_requests: config.session_requests,
-        configured: true,
-        has_key: config.api_key_file.is_some(),
-    })
+    ModelSettings {
+        providers: accounts.providers.iter().map(provider).collect(),
+        roles: Roles {
+            executor: accounts.executor.clone().map(shown).unwrap_or_default(),
+            supervisor: accounts.supervisor.clone().map(shown),
+            session_minutes: accounts.session_minutes,
+            session_tokens: accounts.session_tokens,
+            session_requests: accounts.session_requests,
+        },
+        suggestions: accounts.suggestions.clone(),
+        saved: is_saved,
+    }
+}
+
+pub(super) fn read(data_dir: &Path) -> Result<ModelSettings> {
+    let (accounts, is_saved) = load(data_dir)?;
+    Ok(show(&accounts, is_saved, &HashMap::new()))
 }
 
 /// A choice of Nano, for the frontend.
-pub(super) fn shown(model: String, effort: Option<nano::ReasoningEffort>) -> ModelChoice {
+pub(super) fn shown(choice: nano::ModelChoice) -> ModelChoice {
     ModelChoice {
-        model,
-        reasoning_effort: effort
+        provider: choice.provider.unwrap_or_default(),
+        model: choice.model,
+        reasoning_effort: choice
+            .reasoning_effort
             .and_then(|effort| serde_json::to_value(effort).ok())
             .and_then(|effort| effort.as_str().map(str::to_owned)),
     }
@@ -60,7 +160,9 @@ pub(super) fn shown(model: String, effort: Option<nano::ReasoningEffort>) -> Mod
 /// A choice of the user, for Nano.
 pub(super) fn chosen(choice: &ModelChoice) -> Result<nano::ModelChoice> {
     let effort = choice.reasoning_effort.as_deref();
+    let provider = choice.provider.trim();
     let choice = nano::ModelChoice {
+        provider: (!provider.is_empty()).then(|| provider.to_owned()),
         model: choice.model.trim().to_owned(),
         reasoning_effort: effort
             .map(|effort| serde_json::from_value(effort.into()))
@@ -71,133 +173,209 @@ pub(super) fn chosen(choice: &ModelChoice) -> Result<nano::ModelChoice> {
     Ok(choice)
 }
 
-pub(super) fn save(provider: &Provider, key: &KeyChange) -> Result<Provider> {
-    let path = config_path(None)?;
-    save_to(&path, provider, key)?;
-    read_from(&path)
+/// Add a provider, or change the one with its ID. The result is its ID.
+pub(super) fn save(data_dir: &Path, provider: &Provider, key: &KeyChange) -> Result<String> {
+    change(data_dir, |accounts| put(accounts, provider, key))
 }
 
-/// Change the settings shown, and keep everything else in the file as it is.
-fn save_to(path: &Path, provider: &Provider, key: &KeyChange) -> Result<()> {
-    let mut document = settings(path)?
-        .unwrap_or_default()
-        .parse::<DocumentMut>()
-        .map_err(|_| anyhow::anyhow!("The Nano settings file is not valid TOML"))?;
-    let text = |document: &DocumentMut, name: &str| {
-        let text = document.get(name).and_then(|item| item.as_str());
-        text.map(str::to_owned)
-    };
-    let same = text(&document, "base_url").is_some_and(|url| same_server(&url, &provider.base_url));
-    let old_key = text(&document, "api_key_file").map(PathBuf::from);
-    document["base_url"] = value(provider.base_url.trim());
-    write_choice(document.as_table_mut(), &provider.executor).context("Executor")?;
-    match &provider.supervisor {
-        Some(own) => {
-            let table = document
-                .entry("supervisor")
-                .or_insert(Item::Table(Table::new()))
-                .as_table_like_mut()
-                .context("The Nano settings are not valid")?;
-            write_choice(table, own).context("Supervisor")?;
-        }
-        None => {
-            document.remove("supervisor");
-        }
-    }
-
-    for (name, limit) in [
-        ("session_minutes", provider.session_minutes),
-        ("session_tokens", provider.session_tokens),
-        ("session_requests", provider.session_requests),
-    ] {
-        match limit {
-            Some(limit) => {
-                let limit = i64::try_from(limit).context("The limit is too high")?;
-                document[name] = value(limit);
-            }
-            None => {
-                document.remove(name);
-            }
-        }
-    }
-
-    let key_file = match key {
+fn put(accounts: &mut Accounts, provider: &Provider, key: &KeyChange) -> Result<String> {
+    let base_url = address(provider.kind, &provider.base_url)?;
+    let last = accounts.account(&provider.id).cloned();
+    ensure!(
+        last.is_some() || provider.id.is_empty(),
+        "This provider is gone. Add it again."
+    );
+    let last = last.unwrap_or_default();
+    let is_same = last.kind == provider.kind && same_server(&last.base_url, &base_url);
+    let new_key = match key {
         KeyChange::Set(Secret(key)) => {
-            let file = new_key_file(path, key)?;
-            let name = file
-                .to_str()
-                .context("The path of the settings is not text")?;
-            document["api_key_file"] = value(name);
-            Some((file, key.trim()))
+            bearer(key).context("The API key has characters a key cannot have")?;
+            Some(Secret(key.trim().to_owned()))
         }
-        KeyChange::Keep if same => None,
         // A key must not follow the settings to another server.
-        KeyChange::Keep | KeyChange::Remove => {
-            document.remove("api_key_file");
-            None
-        }
+        KeyChange::Keep if is_same => last.key.clone(),
+        KeyChange::Keep | KeyChange::Remove => None,
     };
+    ensure!(
+        new_key.is_some() || !provider.kind.needs_key(),
+        "{} needs a key",
+        provider.kind.name()
+    );
+    let name = provider.name.trim();
+    ensure!(
+        name.len() <= 100 && !name.chars().any(char::is_control),
+        "The name is too long"
+    );
+    let account = Account {
+        id: match last.id.as_str() {
+            "" => crate::project::allocate_run_id("provider", "bridge"),
+            id => id.to_owned(),
+        },
+        kind: provider.kind,
+        name: match name {
+            "" => usual_name(provider.kind, &base_url),
+            name => name.to_owned(),
+        },
+        models: last
+            .models
+            .into_iter()
+            .filter(|_| is_same && new_key == last.key)
+            .collect(),
+        base_url,
+        key: new_key,
+    };
+    let id = account.id.clone();
+    match accounts.providers.iter_mut().find(|known| known.id == id) {
+        Some(known) => *known = account,
+        None => accounts.providers.push(account),
+    }
+    Ok(id)
+}
 
-    let text = document.to_string();
-    let config = parse(&text)?;
+/// The address as it is saved. People write the one of a server with and without its `/v1`.
+fn address(kind: ProviderKind, base_url: &str) -> Result<String> {
+    let mut base_url = base_url.trim().trim_end_matches('/').to_owned();
+    if base_url.is_empty() {
+        ensure!(
+            kind != ProviderKind::Server,
+            "Enter the address of the server"
+        );
+        return Ok(base_url);
+    }
+
+    let path = reqwest::Url::parse(&base_url).map(|url| url.path().to_owned());
+    if kind == ProviderKind::Server && path.is_ok_and(|path| path == "/") {
+        base_url.push_str("/v1");
+    }
+    let mut config = Config::new(&base_url, "-")?;
+    config.access.kind = kind;
     config.validate()?;
-    // The settings name the new file, so the address and the key change in one step.
-    if let Some((file, key)) = &key_file {
-        replace_private(file, key.as_bytes())?;
-    }
+    Ok(base_url)
+}
 
-    if let Err(error) = replace_private(path, text.as_bytes()) {
-        if let Some((file, _)) = &key_file {
-            let _ = std::fs::remove_file(file);
+/// The account that the user has signed in to. The result is its ID.
+pub(super) fn save_sign_in(data_dir: &Path, provider: Provider, token: Secret) -> Result<String> {
+    change(data_dir, |accounts| {
+        // One that was removed in the meantime is a new one.
+        let known = accounts.account(&provider.id);
+        let provider = Provider {
+            id: known.map(|known| known.id.clone()).unwrap_or_default(),
+            kind: ProviderKind::GithubCopilot,
+            base_url: String::new(),
+            ..provider
+        };
+        put(accounts, &provider, &KeyChange::Set(token))
+    })
+}
+
+pub(super) fn remove(data_dir: &Path, id: &str) -> Result<()> {
+    change(data_dir, |accounts| {
+        let uses = |choice: &Option<nano::ModelChoice>| {
+            let provider = choice.as_ref().and_then(|own| own.provider.as_deref());
+            provider == Some(id)
+        };
+        let suggests = accounts.suggestions.enabled && accounts.suggestions.provider == id;
+        for (is_used, by) in [
+            (uses(&accounts.executor), "The Executor"),
+            (uses(&accounts.supervisor), "The Supervisor"),
+            (suggests, "The editor"),
+        ] {
+            // Without any other provider there is nothing to choose instead.
+            ensure!(
+                !is_used || accounts.providers.len() == 1,
+                "{by} uses a model of it. Choose another one first."
+            );
         }
 
-        return Err(error);
-    }
-
-    if let Some(old) = old_key.filter(|old| config.api_key_file.as_ref() != Some(old)) {
-        discard_key(path, &old)?;
-    }
-
-    Ok(())
-}
-
-fn write_choice(table: &mut dyn TableLike, choice: &ModelChoice) -> Result<()> {
-    chosen(choice)?;
-    *table.entry("model").or_insert(Item::None) = value(choice.model.trim());
-    match &choice.reasoning_effort {
-        Some(effort) => *table.entry("reasoning_effort").or_insert(Item::None) = value(effort),
-        None => {
-            table.remove("reasoning_effort");
+        accounts.providers.retain(|account| account.id != id);
+        if accounts.providers.is_empty() {
+            accounts.executor = None;
+            accounts.supervisor = None;
         }
-    }
-
-    Ok(())
+        if accounts.suggestions.provider == id {
+            accounts.suggestions = Default::default();
+        }
+        Ok(())
+    })
 }
 
-/// Where a new key goes, beside the settings that name it.
-pub(super) fn new_key_file(settings: &Path, key: &str) -> Result<PathBuf> {
-    bearer(key).context("The API key has characters a key cannot have")?;
-    let id = crate::project::allocate_run_id("key", "bridge");
-    Ok(settings.with_file_name(format!("{KEY_FILE}{id}")))
+pub(super) fn save_roles(data_dir: &Path, roles: &Roles) -> Result<()> {
+    change(data_dir, |accounts| {
+        let known = |choice: &ModelChoice, role: &'static str| {
+            let choice = chosen(choice).context(role)?;
+            let id = choice.provider.as_deref().unwrap_or_default();
+            let account = accounts.account(id);
+            account.with_context(|| format!("{role}: its provider is gone"))?;
+            anyhow::Ok(choice)
+        };
+        let executor = known(&roles.executor, "Executor")?;
+        let supervisor = roles.supervisor.as_ref();
+        let supervisor = supervisor.map(|own| known(own, "Supervisor")).transpose()?;
+        for limit in [
+            roles.session_minutes,
+            roles.session_tokens,
+            roles.session_requests,
+        ] {
+            ensure!(limit != Some(0), "A limit must be more than nothing");
+        }
+
+        accounts.executor = Some(executor.clone());
+        accounts.supervisor = supervisor;
+        accounts.session_minutes = roles.session_minutes;
+        accounts.session_tokens = roles.session_tokens;
+        accounts.session_requests = roles.session_requests;
+        let mut config = accounts.config(&executor, Path::new("/"))?;
+        config.access.others = None;
+        config.validate().map(|_| ())
+    })
 }
 
-/// Delete a key that is no longer used, if it was written here.
-pub(super) fn discard_key(settings: &Path, key: &Path) -> Result<()> {
-    let ours = key.parent() == settings.parent()
-        && key
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(KEY_FILE));
-    if !ours {
-        return Ok(());
-    }
-
-    match std::fs::remove_file(key) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error)
-            .with_context(|| format!("Saved, but cannot delete the old key in {}", key.display())),
-        _ => Ok(()),
-    }
+/// Ask one provider for its models, or all at once. Who does not answer keeps the ones it had.
+pub(super) async fn list(data_dir: &Path, only: Option<String>) -> Result<ModelSettings> {
+    let place = data_dir.to_path_buf();
+    let (accounts, _) = apart(move || load(&place)).await?;
+    let asked = accounts.providers.into_iter();
+    let asked = asked.filter(|account| only.as_ref().is_none_or(|id| *id == account.id));
+    let answers = asked.map(|account| async {
+        let models = catalog::list(&account).await;
+        (account, models)
+    });
+    let answers = futures_util::future::join_all(answers).await;
+    let place = data_dir.to_path_buf();
+    apart(move || {
+        let _writing = writing();
+        let (mut accounts, is_saved) = load(&place)?;
+        let mut problems = HashMap::new();
+        let mut is_new = false;
+        for (asked, answer) in answers {
+            // It may have been changed in the meantime.
+            let account = accounts.providers.iter_mut().find(|account| {
+                account.id == asked.id
+                    && account.base_url == asked.base_url
+                    && account.key == asked.key
+            });
+            match (account, answer) {
+                (Some(account), Ok(models)) => {
+                    is_new |= account.models != models;
+                    account.models = models;
+                }
+                (Some(_), Err(problem)) => {
+                    problems.insert(asked.id, format!("{problem:#}"));
+                }
+                (None, _) => {}
+            }
+        }
+        // A project that goes by the settings of the user stays so until the user changes something.
+        if is_new && is_saved {
+            accounts::save(&accounts::file(&place), &accounts)?;
+        }
+        Ok(show(&accounts, is_saved, &problems))
+    })
+    .await
 }
+
+/// The models of an account, to be saved with it.
+type Models = Vec<Listed>;
 
 pub(super) fn settings(path: &Path) -> Result<Option<String>> {
     if !path.try_exists()? {
@@ -213,340 +391,10 @@ pub(super) fn settings(path: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// The settings of a server that may not be saved yet.
-pub(super) fn server(base_url: &str) -> Result<Config> {
-    parse(&format!(
-        "base_url = {}\nmodel = \"-\"",
-        value(base_url.trim())
-    ))
-}
-
 /// The file may hold secrets in fields it does not know, so its text stays out of errors.
 pub(super) fn parse(text: &str) -> Result<Config> {
     toml::from_str(text).map_err(|_| anyhow::anyhow!("The Nano settings are not valid"))
 }
 
-/// Write an owner-only file whole, so a failure leaves the previous one in place.
-pub(super) fn replace_private(path: &Path, contents: &[u8]) -> Result<()> {
-    let directory = path.parent().context("The file has no directory")?;
-    std::fs::create_dir_all(directory)?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("The file has no name")?;
-    let temporary = directory.join(format!(
-        ".{name}.{}",
-        crate::project::allocate_run_id("write", "bridge")
-    ));
-    let written = (|| -> Result<()> {
-        let mut file = private::file(&temporary, true)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        drop(file);
-        private::rename(&temporary, path)?;
-        Ok(private::sync_directory(directory)?)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-
-    written.with_context(|| format!("Cannot write {}", path.display()))
-}
-
-/// `base_url` names a server that may not be saved yet, and `key` its key. The configured key goes
-/// only to the configured server.
-pub(super) async fn models(base_url: Option<&str>, key: Option<&Secret>) -> Result<Vec<String>> {
-    let path = config_path(None)?;
-    let configured = settings(&path)?.map(|text| parse(&text)).transpose()?;
-    let mut request = match (base_url, configured) {
-        (Some(url), Some(config)) if same_server(url, &config.base_url) => config,
-        (None, Some(config)) => config,
-        // The one for suggestions has a key of its own.
-        (Some(url), _) => suggestions::own_server(url)?.map_or_else(|| server(url), Ok)?,
-        (None, None) => anyhow::bail!("No model provider is configured"),
-    };
-    request.base_url = request.base_url.trim().to_owned();
-    if request.model.trim().is_empty() {
-        request.model = "-".into();
-    }
-
-    let (mut url, _) = request.validate()?;
-    url.set_path("/v1/models");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut call = client.get(url);
-    let authorization = match key {
-        Some(Secret(key)) => Some(bearer(key)?),
-        None => request.authorization()?,
-    };
-    let with_key = authorization.is_some();
-    if let Some(authorization) = authorization {
-        call = call.header(reqwest::header::AUTHORIZATION, authorization);
-    }
-
-    let mut response = call
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("No answer from {}", request.base_url))?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        anyhow::bail!(
-            "{} {}",
-            request.base_url,
-            if with_key {
-                "did not accept the API key"
-            } else {
-                "asks for an API key"
-            }
-        );
-    }
-
-    ensure!(
-        response.status().is_success(),
-        "{} answered {}",
-        request.base_url,
-        response.status()
-    );
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        ensure!(
-            body.len() + chunk.len() <= MODELS_BYTES,
-            "The model list is too long"
-        );
-        body.extend_from_slice(&chunk);
-    }
-
-    model_ids(&body)
-}
-
-fn model_ids(body: &[u8]) -> Result<Vec<String>> {
-    #[derive(serde::Deserialize)]
-    struct Models {
-        data: Vec<Model>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct Model {
-        id: String,
-    }
-
-    let models: Models = serde_json::from_slice(body).context("Not a model list")?;
-    Ok(models
-        .data
-        .into_iter()
-        .map(|model| model.id)
-        .filter(|id| {
-            let id = id.to_ascii_lowercase();
-            !id.contains("embed") && !id.contains("rerank")
-        })
-        .collect())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::nano::agent::{Role, load_config};
-
-    fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
-        ModelChoice {
-            model: model.into(),
-            reasoning_effort: effort.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn saving_keeps_the_settings_it_does_not_show_and_stays_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nano.toml");
-        let initial = read_from(&path).unwrap();
-        assert!(!initial.configured);
-        assert_eq!(initial.base_url, DEFAULT_BASE_URL);
-
-        let text = "# mine\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'a'\ntemperature = 0.7\nreasoning_effort = 'low'\n";
-        replace_private(&path, text.as_bytes()).unwrap();
-        let mut provider = read_from(&path).unwrap();
-        assert_eq!(provider.executor, choice("a", Some("low")));
-        assert_eq!(provider.supervisor, None);
-
-        provider.executor = choice(" b ", None);
-        assert_eq!(provider.session_minutes, None);
-        provider.session_minutes = Some(90);
-        provider.session_tokens = Some(3_000_000);
-        provider.session_requests = Some(400);
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        let mut saved = read_from(&path).unwrap();
-        assert_eq!(saved.executor, choice("b", None));
-        assert_eq!(saved.session_minutes, Some(90));
-        let limits = load_config(&path, Role::Executor, None).unwrap().limits();
-        assert_eq!(limits.elapsed_ms, Some(90 * 60 * 1000));
-        assert_eq!(limits.tokens, Some(3_000_000));
-        assert_eq!(limits.model_turns, Some(400));
-        saved.session_minutes = None;
-        saved.session_tokens = None;
-        saved.session_requests = None;
-        save_to(&path, &saved, &KeyChange::Keep).unwrap();
-        assert_eq!(read_from(&path).unwrap(), saved);
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.contains("# mine") && written.contains("temperature = 0.7"));
-        assert!(private::read_only_file(&path).is_ok());
-    }
-
-    #[test]
-    fn the_supervisor_has_its_own_model_until_it_shares_one_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nano.toml");
-        let mut provider = Provider {
-            base_url: DEFAULT_BASE_URL.into(),
-            executor: choice("fast", Some("low")),
-            supervisor: Some(choice(" deep ", Some("high"))),
-            ..Provider::default()
-        };
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        let model = |role| {
-            let config = load_config(&path, role, None).unwrap();
-            let settings = config.validate().unwrap().1.choice();
-            shown(settings.model, settings.reasoning_effort)
-        };
-        assert_eq!(model(Role::Executor), choice("fast", Some("low")));
-        assert_eq!(model(Role::Supervisor), choice("deep", Some("high")));
-        // The model of a role in `ferrus.toml` still wins.
-        let over = load_config(&path, Role::Supervisor, Some("hq")).unwrap();
-        assert_eq!(over.model, "hq");
-
-        provider = read_from(&path).unwrap();
-        provider.supervisor = Some(choice("deep", None));
-        provider.session_minutes = Some(5);
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        assert_eq!(model(Role::Supervisor), choice("deep", None));
-        assert_eq!(read_from(&path).unwrap().session_minutes, Some(5));
-
-        provider.supervisor = None;
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        assert_eq!(model(Role::Supervisor), choice("fast", Some("low")));
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("supervisor")
-        );
-    }
-
-    #[test]
-    fn invalid_settings_never_replace_valid_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nano.toml");
-        let provider = Provider {
-            base_url: DEFAULT_BASE_URL.into(),
-            executor: choice("a", None),
-            ..Provider::default()
-        };
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        for broken in [
-            Provider {
-                base_url: "http://example.com/v1".into(),
-                ..provider.clone()
-            },
-            Provider {
-                executor: choice(" ", None),
-                ..provider.clone()
-            },
-            Provider {
-                executor: choice("a", Some("lots")),
-                ..provider.clone()
-            },
-            Provider {
-                supervisor: Some(choice("", None)),
-                ..provider.clone()
-            },
-            Provider {
-                session_minutes: Some(0),
-                ..provider.clone()
-            },
-            Provider {
-                session_tokens: Some(0),
-                ..provider.clone()
-            },
-            Provider {
-                session_requests: Some(u64::MAX),
-                ..provider.clone()
-            },
-        ] {
-            let key = KeyChange::Set(Secret("new-key".into()));
-            assert!(save_to(&path, &broken, &key).is_err());
-            assert_eq!(read_from(&path).unwrap().executor.model, "a");
-        }
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn a_key_stays_private_and_belongs_to_one_server() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nano.toml");
-        let mut provider = Provider {
-            base_url: "https://a.example/v1".into(),
-            executor: choice("a", None),
-            ..Provider::default()
-        };
-        let set = |key: &str| KeyChange::Set(Secret(key.into()));
-        let keys = || {
-            let files = std::fs::read_dir(dir.path()).unwrap();
-            let files = files.map(|file| file.unwrap().path());
-            files.filter(|file| *file != path).collect::<Vec<_>>()
-        };
-        let sent = || {
-            let config = parse(&settings(&path).unwrap().unwrap()).unwrap();
-            let header = config.authorization().unwrap();
-            header.map(|header| header.to_str().unwrap().to_owned())
-        };
-
-        save_to(&path, &provider, &set(" first \n")).unwrap();
-        assert!(read_from(&path).unwrap().has_key);
-        assert_eq!(sent().as_deref(), Some("Bearer first"));
-        assert!(private::read_only_file(&keys()[0]).is_ok());
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("first"));
-
-        for bad in ["", "two words", "caf\u{e9}"] {
-            let error = format!("{:#}", save_to(&path, &provider, &set(bad)).unwrap_err());
-            assert!(bad.is_empty() || !error.contains(bad), "{error}");
-        }
-        save_to(&path, &provider, &set("second")).unwrap();
-        provider.executor = choice("b", None);
-        provider.base_url = "https://a.example/v1/".into();
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        assert_eq!(sent().as_deref(), Some("Bearer second"));
-        assert_eq!(keys().len(), 1);
-
-        provider.base_url = "https://b.example/v1".into();
-        save_to(&path, &provider, &KeyChange::Keep).unwrap();
-        assert_eq!((sent(), keys().len()), (None, 0));
-        assert!(!read_from(&path).unwrap().has_key);
-    }
-
-    #[test]
-    fn a_key_file_of_the_user_is_never_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nano.toml");
-        let own = dir.path().join("my-key");
-        replace_private(&own, b"mine").unwrap();
-        let text = format!(
-            "base_url = 'https://a.example/v1'\nmodel = 'a'\napi_key_file = {}\n",
-            value(own.to_str().unwrap())
-        );
-        for change in [KeyChange::Set(Secret("other".into())), KeyChange::Remove] {
-            replace_private(&path, text.as_bytes()).unwrap();
-            let provider = read_from(&path).unwrap();
-            assert!(provider.has_key);
-            save_to(&path, &provider, &change).unwrap();
-            assert_eq!(std::fs::read(&own).unwrap(), b"mine");
-            let kept = read_from(&path).unwrap().has_key;
-            assert_eq!(kept, change != KeyChange::Remove);
-        }
-    }
-
-    #[test]
-    fn only_chat_models_are_offered() {
-        let body = br#"{"data":[{"id":"qwen"},{"id":"text-embedding-x"},{"id":"bge-reranker"}]}"#;
-        assert_eq!(model_ids(body).unwrap(), ["qwen"]);
-        assert!(model_ids(b"<html>").is_err());
-    }
-}
+mod tests;

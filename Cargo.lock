@@ -749,6 +749,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "security-framework",
  "semver",
  "serde",
  "serde_json",
@@ -2471,9 +2472,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svir"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d6f602f26cdf888d0eaf7e1fbc97f4fb4a52b4256e0f54cbf1ebfa5f6c42e57"
+checksum = "7cc779966d1528918d1a543d5ee998dd0de4ca47e869b95151ce371a5f43a3dd"
 dependencies = [
  "base64",
  "bytes",

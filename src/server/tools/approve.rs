@@ -674,6 +674,9 @@ pub(crate) use lock::*;
 mod integration;
 use integration::*;
 
+mod renewal;
+pub(crate) use renewal::{Renewal, files_with_marks, renew_worktree};
+
 #[cfg(test)]
 #[path = "approve_tests.rs"]
 mod tests;

@@ -12,7 +12,7 @@ use super::{
     instructions,
     journal::{FileJournal, Quotas},
     provider::Message,
-    providers::openai::OpenAi,
+    providers::client::ModelClient,
     session::*,
     tools::*,
 };
@@ -242,7 +242,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     #[cfg(feature = "nano-mcp")]
     let mcp_config_file = config.mcp_config_file.clone();
-    let provider = OpenAi::new(config)?;
+    let provider = ModelClient::new(config)?;
     let session_id = match cli.session_id {
         Some(id) => id,
         None => storage::fresh_id()?,

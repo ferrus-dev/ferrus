@@ -166,6 +166,9 @@ pub(crate) enum ReasoningEffort {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelChoice {
+    /// The provider in the file of the project. Without one the session stays with its server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub model: String,
     /// Without one the endpoint decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +177,7 @@ pub(crate) struct ModelChoice {
 
 impl ModelChoice {
     pub(crate) fn is_valid(&self) -> bool {
-        valid_model(&self.model)
+        valid_model(&self.model) && self.provider.as_deref().is_none_or(valid_model)
     }
 }
 
@@ -187,6 +190,10 @@ pub(crate) fn valid_model(id: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderSettings {
     pub api: String,
+    /// The provider in the file of the project, for a session that has its settings from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Empty for a provider of a project.
     pub base_url: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +215,7 @@ pub(crate) struct ProviderSettings {
 impl ProviderSettings {
     pub(crate) fn choice(&self) -> ModelChoice {
         ModelChoice {
+            provider: self.provider.clone(),
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort,
         }

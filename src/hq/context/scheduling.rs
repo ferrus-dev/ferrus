@@ -8,9 +8,7 @@ impl HqContext {
         self.ensure_hq_config().await?;
         let config = Config::load().await?;
         let max_parallel = config.limits.max_parallel_tasks.max(1);
-        let tasks = crate::project::list_tasks().await?;
-        self.schedule_queued_tasks_from(tasks, max_parallel, true)
-            .await
+        self.schedule_ready_tasks(max_parallel, true).await
     }
 
     pub(super) async fn schedule_reviewing_tasks(
@@ -311,14 +309,22 @@ impl HqContext {
         Ok(spawned)
     }
 
-    pub(super) async fn schedule_queued_tasks_from(
+    pub(super) async fn schedule_ready_tasks(
         &mut self,
-        tasks: Vec<TaskRecord>,
         max_parallel: usize,
         report_waiting: bool,
     ) -> Result<usize> {
         let now = chrono::Utc::now();
+        // The tasks come after the runs. In the other order, a task whose Executor submits and ends between
+        // the two reads looks like one that nobody works on, and gets an Executor that finds nothing to do.
         let live_run_task_ids = crate::project::live_active_run_task_ids().await?;
+        let tasks = crate::project::list_tasks().await?;
+        // The next task starts from the files of the project, and they are only complete once submitted work
+        // is in them. While its checks run, it may also be taken back.
+        if !self.reviews_tasks && tasks.iter().any(super::acceptance::is_submitted) {
+            return Ok(0);
+        }
+
         let max_parallel = executor_parallel_limit(max_parallel).await?;
         let mut ready_tasks = Vec::new();
         let ended = [TaskStatus::Complete, TaskStatus::Failed, TaskStatus::Reset];

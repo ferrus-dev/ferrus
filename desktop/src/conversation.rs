@@ -448,6 +448,7 @@ mod tests {
     fn a_chosen_model_holds_until_the_session_uses_it() {
         let choice = |model: &str| {
             Some(ModelChoice {
+                provider: "server".into(),
                 model: model.into(),
                 reasoning_effort: None,
             })

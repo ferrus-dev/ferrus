@@ -1,10 +1,10 @@
 //! The model of the conversation on screen, under its input.
 
 use crate::{
-    models::{self, LevelList, ModelList, REASONING, Row},
+    models::{self, Choice, LevelList, ModelList, REASONING},
     project::Project,
 };
-use ferrus::bridge::ModelChoice;
+use ferrus::bridge::{ModelChoice, Provider};
 use gpui::{Context, Entity, Pixels, SharedString, Subscription, Window, div, prelude::*, px};
 use gpui_component::{
     Sizable,
@@ -14,14 +14,14 @@ use gpui_component::{
 const TEXT: Pixels = px(12.);
 /// The arrow of the list, and the space around the text.
 const FRAME: Pixels = px(34.);
-const LONGEST: Pixels = px(300.);
+const LONGEST: Pixels = px(360.);
 
 pub struct ModelPicker {
     project: Entity<Project>,
     models: Entity<ModelList>,
     levels: Entity<LevelList>,
-    /// What the lists show: the models, and the one in use.
-    shown: (Vec<String>, Option<ModelChoice>),
+    /// What the lists show: the providers, and the model in use.
+    shown: (Vec<Provider>, Option<ModelChoice>),
     _events: [Subscription; 3],
 }
 
@@ -34,9 +34,22 @@ impl ModelPicker {
                 this.follow(window, cx);
             }),
             cx.subscribe(&models, |this, _, event, cx| {
-                if let SelectEvent::Confirm(Some(Row::Listed(model))) = event {
-                    let model = model.clone();
-                    this.choose(|choice| choice.model = model, cx);
+                if let SelectEvent::Confirm(Some(Choice::Model { provider, id })) = event {
+                    let chosen = ModelChoice {
+                        provider: provider.clone(),
+                        model: id.clone(),
+                        reasoning_effort: None,
+                    };
+                    // The new model may not have the level of the last one.
+                    let levels = models::levels(&this.shown.0, &chosen);
+                    this.choose(
+                        |choice| {
+                            let level = choice.reasoning_effort.take();
+                            *choice = chosen;
+                            choice.reasoning_effort = level.filter(|level| levels.contains(level));
+                        },
+                        cx,
+                    );
                 }
             }),
             cx.subscribe(&levels, |this, _, event, cx| {
@@ -59,18 +72,24 @@ impl ModelPicker {
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let used = project.model();
-        if self.shown.0 == project.models && self.shown.1.as_ref() == used {
+        let providers = project.models.as_ref();
+        let providers = providers.map_or(&[][..], |settings| &settings.providers);
+        if self.shown.0 == providers && self.shown.1.as_ref() == used {
             return;
         }
 
-        self.shown = (project.models.clone(), used.cloned());
-        let (listed, used) = &self.shown;
+        self.shown = (providers.to_vec(), used.cloned());
+        let (providers, used) = &self.shown;
         if let Some(used) = used {
-            let rows = models::rows(listed, &used.model);
-            let chosen = Row::Listed(used.model.clone());
-            models::show_rows(&self.models, rows, &chosen, window, cx);
+            let groups = models::groups(providers, Some(used), false);
+            let chosen = Choice::Model {
+                provider: models::home(used).to_owned(),
+                id: used.model.clone(),
+            };
+            models::show_groups(&self.models, groups, &chosen, window, cx);
+            let levels = models::levels(providers, used);
             let level = used.reasoning_effort.as_deref();
-            models::show_level(&self.levels, level, window, cx);
+            models::show_levels(&self.levels, &levels, level, window, cx);
         }
         cx.notify();
     }
@@ -86,35 +105,41 @@ impl ModelPicker {
 }
 
 impl Render for ModelPicker {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Without settings there is nothing to choose from.
         let Some(used) = &self.shown.1 else {
             return div();
         };
         let level = used.reasoning_effort.as_deref();
-        let level = format!("{REASONING}{}", level.unwrap_or(models::SERVER_DEFAULT));
+        let level = format!("{REASONING}{}", level.unwrap_or(models::DEFAULT_LEVEL));
+        let settings = self.project.read(cx).models.as_ref();
+        let name = models::name(settings, used);
+        let origin = models::origin(settings, used);
         let width = |text: SharedString, window: &Window| {
             let run = window.text_style().to_run(text.len());
             let line = window.text_system().shape_line(text, TEXT, &[run], None);
-            (line.width() + FRAME).min(LONGEST)
+            line.width()
         };
-        let list = |width: Pixels| div().flex_none().w(width);
+        let origin = origin.map(|origin| models::ORIGIN_GAP + width(origin.into(), window));
+        let name = width(name.into(), window) + origin.unwrap_or_default();
+        let level = width(level.into(), window);
+        let list = |text: Pixels| div().flex_none().w((text + FRAME).min(LONGEST));
         div()
             .flex()
             .gap_1()
             .child(
-                list(width(used.model.clone().into(), window)).child(
+                list(name).child(
                     Select::new(&self.models)
                         .small()
                         .appearance(false)
                         .text_size(TEXT)
                         .menu_width(px(340.))
-                        .search_placeholder("Find a model")
+                        .search_placeholder("Find a model or a provider")
                         .accessibility_label("Model of this conversation"),
                 ),
             )
             .child(
-                list(width(level.into(), window)).child(
+                list(level).child(
                     Select::new(&self.levels)
                         .small()
                         .appearance(false)

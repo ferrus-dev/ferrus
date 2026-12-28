@@ -30,19 +30,14 @@ fn a_role_has_its_own_model_and_a_conversation_can_change_it() {
         let _ = sender.send(choice);
     });
     let asked = || requests.try_iter().collect::<Vec<_>>();
-    let settings = Provider {
-        supervisor: Some(choice("big", Some("high"))),
-        ..provider(base_url)
+    let mut roles = setup(String::new()).roles;
+    roles.supervisor = Some(choice("big", Some("high")));
+    let id = bridge.set_up(&Setup { base_url, roles });
+    // The server learns the model, and not where the user has it from.
+    let known = |choice: &ModelChoice| ModelChoice {
+        provider: id.clone(),
+        ..choice.clone()
     };
-    let saved = bridge.call(Action::SaveProvider {
-        provider: settings.clone(),
-        key: KeyChange::Keep,
-    });
-    let Ok(Answer::Provider { provider: saved }) = saved else {
-        panic!("not saved");
-    };
-    assert_eq!(saved.executor, settings.executor);
-    assert_eq!(saved.supervisor, settings.supervisor);
 
     let start = |bridge: &mut Bridge, kind| {
         let started = bridge.call(Action::StartConversation {
@@ -57,13 +52,13 @@ fn a_role_has_its_own_model_and_a_conversation_can_change_it() {
     };
     let chat = start(&mut bridge, ConversationKind::Work);
     let (small, other) = (choice("small", None), choice("other", Some("low")));
-    assert_eq!(ask(&mut bridge, &chat, "First"), Some(small.clone()));
+    assert_eq!(ask(&mut bridge, &chat, "First"), Some(known(&small)));
     // One request calls a tool, and one answers.
     assert_eq!(asked(), [small.clone(), small.clone()]);
 
     let choose = |choice: &ModelChoice| Action::ChooseModel {
         run_id: chat.clone(),
-        choice: choice.clone(),
+        choice: known(choice),
     };
     for wrong in [choice(" ", None), choice("other", Some("lots"))] {
         assert!(bridge.call(choose(&wrong)).is_err());
@@ -71,25 +66,25 @@ fn a_role_has_its_own_model_and_a_conversation_can_change_it() {
     assert_eq!(bridge.call(choose(&other)), Ok(Answer::Done));
     // The choice is known before anything is asked.
     bridge.wait(|event| {
-        matches!(event, Event::Transcript { update } if update.model.as_ref() == Some(&other))
+        matches!(event, Event::Transcript { update } if update.model == Some(known(&other)))
     });
-    assert_eq!(ask(&mut bridge, &chat, "Second"), Some(other.clone()));
+    assert_eq!(ask(&mut bridge, &chat, "Second"), Some(known(&other)));
     assert_eq!(asked(), [other.clone(), other.clone()]);
 
     let spec = start(&mut bridge, ConversationKind::Spec);
     let big = choice("big", Some("high"));
-    assert_eq!(ask(&mut bridge, &spec, "Greet"), Some(big.clone()));
+    assert_eq!(ask(&mut bridge, &spec, "Greet"), Some(known(&big)));
     assert_eq!(asked(), [big]);
 
     // The choice was only for that conversation, which remembers it.
     let next = start(&mut bridge, ConversationKind::Work);
-    assert_eq!(ask(&mut bridge, &next, "Third"), Some(small.clone()));
+    assert_eq!(ask(&mut bridge, &next, "Third"), Some(known(&small)));
     assert_eq!(asked(), [small.clone(), small]);
     assert!(bridge.call(choose(&other)).is_err());
     // Its history comes before the answer.
     bridge.send(Action::OpenConversation { run_id: chat });
     bridge.wait(|event| {
-        matches!(event, Event::Transcript { update } if update.model.as_ref() == Some(&other))
+        matches!(event, Event::Transcript { update } if update.model == Some(known(&other)))
     });
     assert!(bridge.close());
 }

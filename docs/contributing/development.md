@@ -58,12 +58,21 @@ is not needed. `FERRUS_BIN` selects a `ferrus` built with `--features bridge`.
 
 `desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`.
 
+Everybody who signs in with GitHub does so through one OAuth app, "Ferrus" of the organization `ferrus-dev`. Its
+client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the device flow needs no client secret.
+
+- The app has "Enable Device Flow" on and "Expire user access tokens" off: Ferrus does not renew tokens.
+- A fork needs an app of its own. Set `FERRUS_GITHUB_CLIENT_ID` when building `ferrus` or the bundle, or when
+  running it. An empty value turns the sign-in off, as the tests do.
+- `cargo test --features bridge github_knows_ferrus -- --ignored` asks github.com whether the app is set up.
+
 `tour` is an ignored test that opens the real window without a display, follows a script, and saves
-pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out:
+pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out, and
+`FERRUS_VAULT_KEY_FILE` to a file in it to keep out your Keychain, which does not go by `HOME`:
 
 ```sh
 printf 'wait 2\nshot home\nquit\n' > /tmp/script
-FERRUS_TOUR=/tmp/script FERRUS_SHOTS=/tmp cargo test tour -- --ignored
+FERRUS_VAULT_KEY_FILE=/tmp/vault.key FERRUS_TOUR=/tmp/script FERRUS_SHOTS=/tmp cargo test tour -- --ignored
 ```
 
 ## What CI runs

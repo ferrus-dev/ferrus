@@ -128,8 +128,8 @@ in [Desktop application](../desktop.md).
   server that says only the names at first is asked about each item it lists. An item without an answer is
   listed as it is, since nobody knows what is missing.
 - Suggestions of a model go through the bridge too (`src/hq/bridge/suggestions.rs`), which has the settings and
-  the key. They are for all projects, in `suggestions.toml` beside the settings of Nano, and are read for each
-  question, since another bridge may have changed them. They are off without that file.
+  the key. The model is one of the providers of the project, and is read for each question, since the user may
+  have changed it.
 - The bridge sends text only from a file that Git tracks or would add, and asks Git each time. What Git ignores
   may be secret.
 - A model that fills in the middle gets the marks it was taught in the prompt, by its name, since most servers
@@ -160,14 +160,38 @@ in [Desktop application](../desktop.md).
   record exists and its file is gone or has no open milestone, and is then read from the archive.
 - Secrets do not leave the bridge: environment values of MCP servers are read back empty, and an empty
   value keeps the saved one. A provider key only goes in: the window learns whether there is one.
-- A provider key belongs to one address. It is a new owner-only file each time, and the settings file
-  names it, so the address and its key change in one step. Another address without a key of its own drops
-  the saved one. A key file the user made is neither changed nor deleted.
+- A provider key belongs to one address. Both are in one file, so they change in one step. Another address
+  without a key of its own drops the saved one.
 - MCP servers of a project are machine-local, in `nano-mcp.toml` of its data directory. A repository
   cannot bring a server with it, since a stdio server is a program that runs as the user.
 - A skill is untrusted text until the user has seen it. Installation names the digest of the version
   that was shown, downloads over HTTPS from public addresses only, and leaves out `scripts/` and
   binaries. A replaced or removed copy goes to the trash, not away.
+
+## Providers
+
+- A project has its providers, their keys, and the models of its roles in `models.sealed` of its data directory
+  (`src/nano/accounts.rs`). The whole file is encrypted, whether a provider has a key or not: an address or a name
+  can say as much as a key. The journals of the sessions name a provider only by its ID. The desktop application
+  never writes `nano.toml`, which stays for the terminal.
+- The file is sealed with AES-256-GCM (`src/nano/vault.rs`), with a new nonce each time. Its place is part of what
+  is sealed, so a copy in another project does not open. One key serves all projects of the computer. It is in the
+  Keychain on macOS, and in an owner-only file elsewhere. That protects backups and copies of the files, and not
+  against a program that runs as the user and may ask for the key.
+- `FERRUS_VAULT_KEY_FILE` names a key file to use instead. The tests set it, so that they never touch the Keychain
+  of whoever runs them. A unit test has a fixed key.
+- The Keychain may ask the user, so the bridge reads the key away from its loop. What runs on every tick asks only
+  whether the key is there already.
+- Without `models.sealed` the bridge shows what `nano.toml` and `suggestions.toml` say, as one or two providers. It
+  writes the file with the first change of the user, never before.
+- A session gets the path of the file in place of `nano.toml`, and takes the address, key, and API of its model
+  from it. When the user changes the model it reads the file again, so a session can change to a provider that was
+  added after it started. A session that began with `nano.toml` stays with that server.
+- The lists of models are kept in the file, since they say which API has a model and how long its answers may be. A
+  provider that cannot be reached keeps the list it had.
+- A sign-in with GitHub is the device flow. The bridge asks GitHub until the user is done or stops it, and only the
+  bridge sees the token. `src/hq/bridge/provider/github.rs` uses documented addresses only, and none of the
+  internal ones of the GitHub editors.
 
 ## Drawing
 

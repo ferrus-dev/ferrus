@@ -74,6 +74,16 @@ the submission, in `src/hq/context/acceptance.rs`.
   canonical workspace, rollback.
 - `SubmissionMisfit` is a merge conflict or a failed check. The Executor can correct either, so the task
   goes back through the path of `/reject`, with the report as its notes and within the review-cycle budget.
+- Before that, the host merges the present files of the project into the worktree and makes them its
+  baseline (`src/server/tools/approve/renewal.rs`). With the old baseline a conflict could not be
+  corrected: both sides would still differ from it in the same places, also with the right text. The files
+  are written first and the baseline after them, since a baseline that is ahead of its files would take
+  changes of the project back.
+- Conflicts stay in the files as the marks of Git, and the notes name those files. A submission that still
+  has such marks goes back without an integration.
+- No other task starts while a submission waits or is being integrated. A new worktree copies the files
+  of the project, and these are neither complete nor certain before the last check. Tasks that already run
+  go on.
 - Any other failure is one of the host. The task fails with a reason in words, and no run is spent on it.
 - The integration runs beside the scheduler, since checks take long. After a crash the task is still
   `reviewing`, and the next host claims it when the claim runs out.

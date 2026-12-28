@@ -1,27 +1,28 @@
 //! A model suggests what follows at the cursor of an editor.
 //!
-//! Its settings are for all projects of this computer, in a file beside those of Nano. They are read
-//! for each question, since the bridge of another project may have changed them.
+//! It is one of the models of the project. The settings are read for each question, since the user may
+//! have changed them.
 
 mod ask;
 mod text;
 
-use super::provider::{self, replace_private, settings};
+use super::provider::{self, apart, settings};
 use crate::{
     git,
     nano::{
-        agent::config_path,
-        config::{Config, bearer},
+        accounts::{self, Accounts},
+        config::Config,
+        provider::ModelChoice,
+        vault,
     },
 };
 use anyhow::{Context, Result, ensure};
 use ask::Asker;
 use ferrus::bridge::{
-    AFTER_BYTES, Answer, BEFORE_BYTES, KeyChange, Secret, Suggesting, SuggestionSettings,
-    SuggestionWay, TriedSuggestion, same_server,
+    AFTER_BYTES, Answer, BEFORE_BYTES, ProviderKind, Suggesting, SuggestionSettings, SuggestionWay,
+    TriedSuggestion, same_server,
 };
-use reqwest::header::HeaderValue;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -29,7 +30,8 @@ use std::{
 use text::Gap;
 use tokio::sync::oneshot;
 
-const FILE: &str = "suggestions.toml";
+/// Beside the settings of Nano, from the time when all projects had the same model for it.
+const HOST_FILE: &str = "suggestions.toml";
 /// Who waits longer has written it already.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The server may load the model first.
@@ -39,176 +41,116 @@ const EXAMPLE: Gap = Gap {
     after: "\n\n\nprint(area(2, 3))\n",
 };
 
-/// What the file has.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Kept {
-    enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    base_url: Option<String>,
-    model: String,
-    way: SuggestionWay,
-    /// Only for a server of its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_key_file: Option<PathBuf>,
-}
+/// What a project without settings of its own takes from the file of the user.
+pub(super) fn add_host(nano: &Path, accounts: &mut Accounts) -> Result<()> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Kept {
+        enabled: bool,
+        /// None is the server of Nano.
+        base_url: Option<String>,
+        model: String,
+        way: SuggestionWay,
+        api_key_file: Option<PathBuf>,
+    }
 
-impl Kept {
-    /// For the frontend.
-    fn shown(&self) -> SuggestionSettings {
-        SuggestionSettings {
-            enabled: self.enabled,
-            base_url: self.base_url.clone(),
-            model: self.model.clone(),
-            way: self.way,
-            has_key: self.api_key_file.is_some(),
+    let Some(text) = settings(&nano.with_file_name(HOST_FILE))? else {
+        return Ok(());
+    };
+    // Nothing in it is worth more than the rest of the settings.
+    let kept: Kept = toml::from_str(&text).unwrap_or_default();
+    let known = accounts.providers.first();
+    let own = kept.base_url.as_deref().filter(|own| {
+        let is_known = known.is_some_and(|known| same_server(&known.base_url, own));
+        !is_known
+    });
+    let provider = match own {
+        Some(own) => {
+            let config = Config {
+                api_key_file: kept.api_key_file,
+                ..Config::new(own, "-")?
+            };
+            let account = provider::server_of("suggestions", &config);
+            let id = account.id.clone();
+            accounts.providers.push(account);
+            id
         }
-    }
-
-    /// The server and the model.
-    fn config(&self, nano: &Path) -> Result<Config> {
-        let server = match &self.base_url {
-            Some(url) => Config {
-                api_key_file: self.api_key_file.clone(),
-                ..provider::server(url)?
-            },
-            None => {
-                let nano = settings(nano)?.context(
-                    "Set up the model server of Nano first, or give suggestions one of their own",
-                )?;
-                let nano = provider::parse(&nano)?;
-                // The rest of its settings is for sessions.
-                Config {
-                    api_key_file: nano.api_key_file.clone(),
-                    ..provider::server(&nano.base_url)?
-                }
-            }
-        };
-        let config = Config {
-            model: self.model.clone(),
-            temperature: Some(0.),
-            ..server
-        };
-        config.validate()?;
-        Ok(config)
-    }
-}
-
-fn load(nano: &Path) -> Result<Kept> {
-    let text = settings(&nano.with_file_name(FILE)).context("The settings for suggestions")?;
-    toml::from_str(&text.unwrap_or_default())
-        .map_err(|_| anyhow::anyhow!("The settings for suggestions are not valid"))
-}
-
-pub(super) fn read() -> Result<SuggestionSettings> {
-    Ok(load(&config_path(None)?)?.shown())
+        None => match known {
+            Some(known) => known.id.clone(),
+            None => return Ok(()),
+        },
+    };
+    accounts.suggestions = SuggestionSettings {
+        enabled: kept.enabled,
+        provider,
+        model: kept.model,
+        way: kept.way,
+    };
+    Ok(())
 }
 
 /// Settings that cannot be read turn suggestions off. The page of the settings says what is wrong.
-pub(super) fn state() -> Option<Suggesting> {
-    let nano = config_path(None).ok()?;
-    let kept = load(&nano).ok().filter(|kept| kept.enabled)?;
-    let shares_server = match &kept.base_url {
-        None => true,
-        Some(own) => {
-            let nano = settings(&nano).ok().flatten();
-            let nano = nano.and_then(|text| provider::parse(&text).ok());
-            nano.is_some_and(|nano| same_server(own, &nano.base_url))
+pub(super) fn state(data_dir: &Path) -> Option<Suggesting> {
+    // This runs all the time, and must not make the Keychain ask the user.
+    if accounts::file(data_dir).exists() && !vault::is_ready() {
+        return None;
+    }
+
+    let (accounts, _) = provider::load(data_dir).ok()?;
+    let own = Some(&accounts.suggestions).filter(|own| own.enabled)?;
+    let nano = [&accounts.executor, &accounts.supervisor];
+    let is_nanos = nano
+        .into_iter()
+        .flatten()
+        .any(|choice| choice.provider.as_ref() == Some(&own.provider));
+    // A service on the internet answers all at once.
+    let is_server = accounts
+        .account(&own.provider)
+        .is_some_and(|account| account.kind == ProviderKind::Server);
+    Some(Suggesting {
+        shares_server: is_nanos && is_server,
+    })
+}
+
+fn config(accounts: &Accounts, own: &SuggestionSettings) -> Result<Config> {
+    let account = accounts
+        .account(&own.provider)
+        .context("Choose a model for suggestions first")?;
+    let mut config = account.config(&ModelChoice {
+        provider: Some(own.provider.clone()),
+        model: own.model.trim().to_owned(),
+        reasoning_effort: None,
+    })?;
+    if account.kind == ProviderKind::Server {
+        config.temperature = Some(0.);
+    }
+    config.validate()?;
+    Ok(config)
+}
+
+pub(super) fn save(data_dir: &Path, shown: &SuggestionSettings) -> Result<()> {
+    provider::change(data_dir, |accounts| {
+        let own = SuggestionSettings {
+            model: shown.model.trim().to_owned(),
+            ..shown.clone()
+        };
+        if own.enabled {
+            config(accounts, &own)?;
         }
-    };
-    Some(Suggesting { shares_server })
-}
-
-/// The server that suggestions have of their own, with its key, if it is this one.
-pub(super) fn own_server(base_url: &str) -> Result<Option<Config>> {
-    let kept = load(&config_path(None)?).unwrap_or_default();
-    let is_own = |own: &String| same_server(own, base_url);
-    if !kept.base_url.as_ref().is_some_and(is_own) {
-        return Ok(None);
-    }
-
-    Ok(Some(Config {
-        api_key_file: kept.api_key_file,
-        ..provider::server(base_url)?
-    }))
-}
-
-pub(super) fn save(shown: &SuggestionSettings, key: &KeyChange) -> Result<SuggestionSettings> {
-    Ok(save_beside(&config_path(None)?, shown, key)?.shown())
-}
-
-fn save_beside(nano: &Path, shown: &SuggestionSettings, key: &KeyChange) -> Result<Kept> {
-    let path = nano.with_file_name(FILE);
-    // What cannot be read is replaced: nothing in it is worth more than settings that work.
-    let last = load(nano).unwrap_or_default();
-    let mut kept = with_key(&last, shown, key);
-    let new_key = match key {
-        KeyChange::Set(Secret(key)) if kept.base_url.is_some() => {
-            let file = provider::new_key_file(&path, key)?;
-            kept.api_key_file = Some(file.clone());
-            Some((file, key.trim()))
-        }
-        _ => None,
-    };
-    if kept.enabled {
-        kept.config(nano)?;
-    }
-
-    // The settings name the new file, so the address and the key change in one step.
-    if let Some((file, key)) = &new_key {
-        replace_private(file, key.as_bytes())?;
-    }
-
-    if let Err(error) = replace_private(&path, toml::to_string(&kept)?.as_bytes()) {
-        if let Some((file, _)) = &new_key {
-            let _ = std::fs::remove_file(file);
-        }
-
-        return Err(error);
-    }
-
-    if let Some(old) = &last.api_key_file
-        && kept.api_key_file.as_ref() != Some(old)
-    {
-        provider::discard_key(&path, old)?;
-    }
-
-    Ok(kept)
-}
-
-/// The settings of a form. A saved key stays only for its own server.
-fn with_key(last: &Kept, shown: &SuggestionSettings, key: &KeyChange) -> Kept {
-    let base_url = shown.base_url.as_deref().map(str::trim);
-    let base_url = base_url.filter(|url| !url.is_empty());
-    let is_same =
-        matches!((&last.base_url, base_url), (Some(old), Some(new)) if same_server(old, new));
-    let keeps = is_same && *key == KeyChange::Keep;
-    Kept {
-        enabled: shown.enabled,
-        base_url: base_url.map(str::to_owned),
-        model: shown.model.trim().to_owned(),
-        way: shown.way,
-        api_key_file: last.api_key_file.clone().filter(|_| keeps),
-    }
+        accounts.suggestions = own;
+        Ok(())
+    })
 }
 
 pub(super) async fn try_out(
-    shown: &SuggestionSettings,
-    key: &KeyChange,
+    data_dir: PathBuf,
+    shown: SuggestionSettings,
 ) -> Result<TriedSuggestion> {
-    let nano = config_path(None)?;
-    let kept = with_key(&load(&nano).unwrap_or_default(), shown, key);
-    let config = kept.config(&nano)?;
-    let mut authorization = config.authorization()?;
-    if let KeyChange::Set(Secret(key)) = key
-        && kept.base_url.is_some()
-    {
-        authorization = Some(bearer(key).context("The API key has characters a key cannot have")?);
-    }
-
+    let way = shown.way;
+    let config = apart(move || config(&provider::load(&data_dir)?.0, &shown)).await?;
     let asker = Asker::new()?;
     let start = Instant::now();
-    let asked = asker.ask(config, authorization, kept.way, "area.py", EXAMPLE);
+    let asked = asker.ask(config, way, "area.py", EXAMPLE);
     let (text, way) = in_time(TRIAL_PATIENCE, asked).await?;
     Ok(TriedSuggestion {
         text,
@@ -227,15 +169,17 @@ async fn in_time<T>(patience: Duration, work: impl Future<Output = Result<T>>) -
 
 pub(super) struct Suggestions {
     root: PathBuf,
+    data_dir: PathBuf,
     asker: Result<Asker, String>,
     /// The last question ends when this is dropped.
     last: Option<oneshot::Sender<()>>,
 }
 
 impl Suggestions {
-    pub(super) fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: PathBuf, data_dir: PathBuf) -> Self {
         Self {
             root,
+            data_dir,
             asker: Asker::new().map_err(|error| format!("{error:#}")),
             last: None,
         }
@@ -254,12 +198,13 @@ impl Suggestions {
         let (last, ended) = oneshot::channel();
         self.last = Some(last);
         let (root, asker) = (self.root.clone(), self.asker.clone());
+        let data_dir = self.data_dir.clone();
         async move {
             let asker = asker.map_err(anyhow::Error::msg)?;
             let text = tokio::select! {
                 // Nobody waits any more. What it was doing is dropped, its connection as well.
                 _ = ended => String::new(),
-                text = in_time(PATIENCE, suggest(asker, root, path, before, after)) => text?,
+                text = in_time(PATIENCE, suggest(asker, root, data_dir, path, before, after)) => text?,
             };
             Ok(Answer::Suggestion { text })
         }
@@ -269,13 +214,14 @@ impl Suggestions {
 async fn suggest(
     asker: Asker,
     root: PathBuf,
+    data_dir: PathBuf,
     path: String,
     before: String,
     after: String,
 ) -> Result<String> {
-    let nano = config_path(None)?;
-    let kept = load(&nano)?;
-    if !kept.enabled {
+    let (accounts, _) = apart(move || provider::load(&data_dir)).await?;
+    let own = &accounts.suggestions;
+    if !own.enabled {
         return Ok(String::new());
     }
 
@@ -288,16 +234,13 @@ async fn suggest(
         return Ok(String::new());
     }
 
-    let config = kept.config(&nano)?;
-    let authorization = config.authorization()?;
+    let config = config(&accounts, own)?;
     let (before, after) = (text::plain(&before), text::plain(&after));
     let gap = Gap {
         before: &before,
         after: &after,
     };
-    let (text, _) = asker
-        .ask(config, authorization, kept.way, &path, gap)
-        .await?;
+    let (text, _) = asker.ask(config, own.way, &path, gap).await?;
     Ok(text)
 }
 
@@ -309,102 +252,60 @@ fn is_shared(root: &Path, path: &str) -> Result<bool> {
     Ok(succeeded && !listed.is_empty())
 }
 
-/// What an authorization header is, for the requests of [`ask`].
-type Authorization = Option<HeaderValue>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nano::private;
-
-    fn shown(base_url: Option<&str>, enabled: bool) -> SuggestionSettings {
-        SuggestionSettings {
-            enabled,
-            base_url: base_url.map(str::to_owned),
-            model: " small ".into(),
-            ..SuggestionSettings::default()
-        }
-    }
+    use crate::nano::{accounts::Account, private};
 
     #[test]
-    fn a_key_belongs_to_a_server_of_its_own() {
+    fn a_project_without_settings_takes_those_of_the_user() {
         let directory = tempfile::tempdir().unwrap();
         let nano = directory.path().join("nano.toml");
-        assert_eq!(load(&nano).unwrap(), Kept::default());
-        let set = || KeyChange::Set(Secret("fixture-key".into()));
-        let keys = || {
-            let files = std::fs::read_dir(directory.path()).unwrap();
-            let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-            files.filter(|name| name.starts_with("nano-key-")).count()
+        let write = |name: &str, text: &str| {
+            private::replace(&directory.path().join(name), text.as_bytes()).unwrap();
         };
-
-        let own = shown(Some("https://a.example/v1"), true);
-        let kept = save_beside(&nano, &own, &set()).unwrap();
-        assert_eq!(kept.model, "small");
-        assert!(kept.shown().has_key && keys() == 1);
-        assert!(private::read_only_file(&nano.with_file_name(FILE)).is_ok());
-        let config = kept.config(&nano).unwrap();
-        let header = config.authorization().unwrap().unwrap();
-        assert_eq!(header.to_str().unwrap(), "Bearer fixture-key");
-
-        // Turning it off keeps the key, and another server does not get it.
-        let kept = save_beside(
-            &nano,
-            &shown(own.base_url.as_deref(), false),
-            &KeyChange::Keep,
-        );
-        assert!(kept.unwrap().shown().has_key);
-        let other = shown(Some("https://b.example/v1"), true);
-        let kept = save_beside(&nano, &other, &KeyChange::Keep).unwrap();
-        assert!(!kept.shown().has_key && keys() == 0);
-        // Nano has its own.
-        let kept = save_beside(&nano, &shown(Some(" "), false), &set()).unwrap();
-        assert_eq!((kept.base_url, kept.api_key_file, keys()), (None, None, 0));
-    }
-
-    #[test]
-    fn suggestions_that_cannot_work_are_not_turned_on() {
-        let directory = tempfile::tempdir().unwrap();
-        let nano = directory.path().join("nano.toml");
-        let save = |shown: &SuggestionSettings| save_beside(&nano, shown, &KeyChange::Keep);
-        let problem = format!("{:#}", save(&shown(None, true)).unwrap_err());
-        assert!(
-            problem.contains("Set up the model server of Nano"),
-            "{problem}"
-        );
-        assert!(save(&shown(Some("http://a.example/v1"), true)).is_err());
-        let nameless = SuggestionSettings {
-            model: " ".into(),
-            ..shown(Some("https://a.example/v1"), true)
+        let nanos = || Accounts {
+            providers: vec![Account {
+                id: "server".into(),
+                base_url: "http://127.0.0.1:1234/v1".into(),
+                ..Account::default()
+            }],
+            ..Accounts::default()
         };
-        assert!(save(&nameless).is_err());
-        assert_eq!(load(&nano).unwrap(), Kept::default());
+        let read = || {
+            let mut accounts = nanos();
+            add_host(&nano, &mut accounts).unwrap();
+            accounts
+        };
+        assert_eq!(read(), nanos());
 
-        // The server of Nano comes with its key, and without its other settings.
-        let text = "base_url = 'http://127.0.0.1:1/v1'\nmodel = 'big'\nreasoning_effort = 'high'\nmax_output_tokens = 9\n";
-        replace_private(&nano, text.as_bytes()).unwrap();
-        let config = save(&shown(None, true)).unwrap().config(&nano).unwrap();
-        assert_eq!(config.base_url, "http://127.0.0.1:1/v1");
+        write(HOST_FILE, "enabled = true\nmodel = 'small'");
+        let shared = read();
+        assert_eq!(shared.providers.len(), 1);
+        assert_eq!(shared.suggestions.provider, "server");
+        assert!(shared.suggestions.enabled);
+
+        write("key", "fixture-key");
+        let key = directory.path().join("key");
+        write(
+            HOST_FILE,
+            &format!(
+                "enabled = true\nmodel = 'small'\nbase_url = 'http://127.0.0.1:9/v1'\napi_key_file = {:?}",
+                key.to_str().unwrap()
+            ),
+        );
+        let own = read();
+        assert_eq!(own.providers.len(), 2);
+        assert_eq!(own.suggestions.provider, own.providers[1].id);
+        assert_eq!(own.providers[1].name, "127.0.0.1:9");
+        assert_eq!(own.providers[1].key.as_ref().unwrap().0, "fixture-key");
+        let config = config(&own, &own.suggestions).unwrap();
         assert_eq!(
-            (config.model.as_str(), config.max_output_tokens),
-            ("small", None)
+            (config.model.as_str(), config.temperature),
+            ("small", Some(0.))
         );
-        assert!(config.reasoning_effort.is_none());
-    }
 
-    #[test]
-    fn a_file_that_git_ignores_is_not_shared() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        for name in ["a.rs", ".env", "*.rs"] {
-            std::fs::write(root.join(name), "text").unwrap();
-        }
-        assert!(!is_shared(root, "a.rs").unwrap());
-        git::output(root, &["init", "--quiet"]).unwrap();
-        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
-        assert!(is_shared(root, "a.rs").unwrap());
-        for path in [".env", "../a.rs", "gone.rs", ""] {
-            assert!(!is_shared(root, path).unwrap(), "{path}");
-        }
+        write(HOST_FILE, "not toml");
+        assert!(!read().suggestions.enabled);
     }
 }

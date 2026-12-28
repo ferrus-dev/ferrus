@@ -13,8 +13,8 @@ use crate::{
 };
 use agent_manager::NativeDefinition;
 use ferrus::bridge::{
-    self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ModelChoice,
-    ProjectState, Request,
+    self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
+    Request,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -26,6 +26,7 @@ mod checks;
 mod code;
 mod comments;
 mod io;
+mod models;
 mod project;
 mod provider;
 mod replies;
@@ -54,6 +55,7 @@ struct Bridge {
     usage: usage::Usage,
     code: code::Code,
     suggestions: suggestions::Suggestions,
+    sign_in: models::SignIn,
     state: Option<ProjectState>,
     state_error: Option<String>,
     /// The last diagnostic already passed on, by run.
@@ -77,7 +79,8 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
     let mut bridge = Bridge {
         ctx: HqContext::new(state_rx, Display(display), debug),
         code: code::Code::open(root.clone(), &registration.data_dir, output.clone()),
-        suggestions: suggestions::Suggestions::new(root.clone()),
+        suggestions: suggestions::Suggestions::new(root.clone(), registration.data_dir.clone()),
+        sign_in: models::SignIn::default(),
         output,
         data_dir: registration.data_dir,
         root,
@@ -91,6 +94,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         notices: HashMap::new(),
     };
     bridge.use_nano();
+    bridge.unlock_ahead();
     // Each task has the checks. A review of every one costs more than it finds.
     bridge.ctx.reviews_tasks = false;
 
@@ -166,7 +170,7 @@ impl Bridge {
                 input_id,
                 text,
             } => self.send_message(&run_id, input_id, text),
-            Action::ChooseModel { run_id, choice } => self.choose_model(&run_id, &choice),
+            Action::ChooseModel { run_id, choice } => self.choose_model(&run_id, &choice).await,
             Action::CancelConversation { run_id } => self.cancel_conversation(&run_id),
             Action::ArchiveConversation { run_id, archived } => {
                 self.archive_conversation(&run_id, archived).await
@@ -283,14 +287,10 @@ impl Bridge {
                 self.suggestions.stop();
                 Ok(Answer::Done)
             }
-            Action::ReadSuggestionSettings => {
-                suggestions::read().map(|settings| Answer::SuggestionSettings { settings })
-            }
-            Action::SaveSuggestionSettings { settings, key } => suggestions::save(&settings, &key)
-                .map(|settings| Answer::SuggestionSettings { settings }),
-            Action::TrySuggestions { settings, key } => {
+            Action::TrySuggestions { settings } => {
+                let data_dir = self.data_dir.clone();
                 return self.spawn(id, async move {
-                    let tried = suggestions::try_out(&settings, &key).await?;
+                    let tried = suggestions::try_out(data_dir, settings).await?;
                     Ok(Answer::TriedSuggestion { tried })
                 });
             }
@@ -309,6 +309,9 @@ impl Bridge {
                 restarted.map(|()| Answer::Done)
             }
             Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
+            Action::SetParallelTasks { count } => project::set_parallel_tasks(count)
+                .await
+                .map(|()| Answer::Done),
             Action::ReadChecks => checks::read().await.map(|toml| Answer::Checks { toml }),
             Action::SaveChecks { toml } => checks::save(&toml)
                 .await
@@ -334,15 +337,37 @@ impl Bridge {
             }
             Action::InitGit => project::init_repository().await.map(|()| Answer::Done),
             Action::SetQueue { running } => self.set_queue(running).await,
-            Action::ReadProvider => provider::read().map(|provider| Answer::Provider { provider }),
-            Action::SaveProvider { provider, key } => {
-                provider::save(&provider, &key).map(|provider| Answer::Provider { provider })
+            Action::ReadModels => {
+                return self.with_models(id, |_| Ok(()));
             }
-            Action::ListModels { base_url, key } => {
+            Action::ListModels { provider } => {
+                let data_dir = self.data_dir.clone();
                 return self.spawn(id, async move {
-                    let models = provider::models(base_url.as_deref(), key.as_ref()).await?;
-                    Ok(Answer::Models { models })
+                    let settings = Box::new(provider::list(&data_dir, provider).await?);
+                    Ok(Answer::Models { settings })
                 });
+            }
+            Action::SaveProvider { provider, key } => {
+                return self.with_models(id, move |data_dir| {
+                    provider::save(data_dir, &provider, &key).map(|_| ())
+                });
+            }
+            Action::RemoveProvider { id: provider } => {
+                return self.with_models(id, move |data_dir| provider::remove(data_dir, &provider));
+            }
+            Action::SaveRoles { roles } => {
+                return self
+                    .with_models(id, move |data_dir| provider::save_roles(data_dir, &roles));
+            }
+            Action::SaveSuggestions { settings } => {
+                return self
+                    .with_models(id, move |data_dir| suggestions::save(data_dir, &settings));
+            }
+            Action::StartSignIn => return self.start_sign_in(id),
+            Action::FinishSignIn { provider } => return self.finish_sign_in(id, provider),
+            Action::StopSignIn => {
+                self.stop_sign_in();
+                Ok(Answer::Done)
             }
             Action::ListServers => {
                 servers::list(&self.data_dir).map(|servers| Answer::Servers { servers })
@@ -431,6 +456,7 @@ impl Bridge {
         spec: Option<String>,
         milestones: Vec<String>,
     ) -> Result<Answer> {
+        self.unlock().await?;
         // A specification that is not ready for it must not end the conversation in its place.
         let definition = match (kind, spec) {
             (ConversationKind::Work, _) => None,
@@ -571,13 +597,6 @@ impl Bridge {
         Ok(Answer::Done)
     }
 
-    /// Only this session changes its model: the queue and other conversations keep theirs.
-    fn choose_model(&self, run_id: &str, choice: &ModelChoice) -> Result<Answer> {
-        self.live_control(run_id)?
-            .choose(provider::chosen(choice)?)?;
-        Ok(Answer::Done)
-    }
-
     fn save_draft(&self, run_id: &str, draft_id: String) -> Result<Answer> {
         let control = self.live_control(run_id)?;
         // A session that has just ended may still be alive for a moment.
@@ -632,9 +651,9 @@ impl Bridge {
                 project::has_repository().await,
                 "Tasks need a Git repository. Create one in this project first."
             );
+            self.unlock().await?;
             for role in [Role::Executor, Role::Supervisor] {
-                validate_config(None, role, None)
-                    .context("Set up the model provider in Settings first")?;
+                validate_config(None, role, None).context("Choose a model in Settings first")?;
             }
             crate::project::recover_runtime_state().await?;
             reconcile_agent_pids().await;
@@ -768,7 +787,7 @@ impl Bridge {
                 let state = ProjectState {
                     check_run: self.checks.shown(),
                     language_servers: self.code.servers(),
-                    suggestions: suggestions::state(),
+                    suggestions: suggestions::state(&self.data_dir),
                     ..state
                 };
                 self.code.follow(&state);

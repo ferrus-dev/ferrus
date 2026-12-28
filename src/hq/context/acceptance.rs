@@ -22,15 +22,14 @@ impl HqContext {
     /// runs the checks of the project.
     pub(super) async fn accept_submissions(&mut self, tasks: &[TaskRecord]) -> Result<()> {
         self.acceptances.retain(|_, work| !work.is_finished());
-        let submitted = |task: &&TaskRecord| task.status == project::TaskStatus::Reviewing.as_str();
-        if !tasks.iter().any(|task| submitted(&task)) {
+        if !tasks.iter().any(is_submitted) {
             return Ok(());
         }
 
         let now = chrono::Utc::now();
         // An Executor that submitted is still in its worktree until its process ends.
         let live = project::live_active_run_task_ids().await?;
-        for task in tasks.iter().filter(submitted) {
+        for task in tasks.iter().filter(|task| is_submitted(task)) {
             let host = host_id(&task.id);
             if self.acceptances.contains_key(&task.id)
                 || task_claim_blocks_spawn(task, &host, now, &live)
@@ -59,6 +58,11 @@ impl HqContext {
             tracing::warn!("gave up on an integration that does not end");
         }
     }
+}
+
+/// Whether the work of the task waits for the host, or is on its way into the project.
+pub(super) fn is_submitted(task: &TaskRecord) -> bool {
+    task.status == project::TaskStatus::Reviewing.as_str()
 }
 
 /// Another process with this project open is another host.
@@ -100,7 +104,19 @@ async fn integrate(task_id: &str, host: &str) -> Result<()> {
     );
     let root = project::canonical_project_root().await?;
     store::clear_integration_error_for_run_dir(&context.run_dir).await?;
-    let Err(error) = approve::run_for_context(context.clone(), root, None).await else {
+    let patch = store::read_patch_for_run_dir(&context.run_dir).await?;
+    let unresolved = approve::files_with_marks(&patch);
+    if !unresolved.is_empty() {
+        let config = Config::load().await?;
+        let notes = format!(
+            "# The submission still has conflicts\n\nRemove the marks `<<<<<<<`, `=======`, and `>>>>>>>` from these files, keep what both sides want, and submit again.\n\n{}",
+            list(&unresolved)
+        );
+        reject::run_for_context(context, notes, config, None).await?;
+        return Ok(());
+    }
+
+    let Err(error) = approve::run_for_context(context.clone(), root.clone(), None).await else {
         return Ok(());
     };
 
@@ -108,7 +124,20 @@ async fn integrate(task_id: &str, host: &str) -> Result<()> {
     let report = plain(&store::read_integration_error_for_run_dir(&run_dir).await?);
     if error.is::<approve::SubmissionMisfit>() {
         let config = Config::load().await?;
-        reject::run_for_context(context, notes(&report), config, None).await?;
+        // Without this the Executor could not correct a conflict, but a failed check it might.
+        let conflicts = match renew_executor_workspace(&context, &root).await {
+            Ok(conflicts) => Some(conflicts),
+            Err(error) => {
+                tracing::error!(
+                    task_id,
+                    ?error,
+                    "failed to bring the project into a worktree"
+                );
+                None
+            }
+        };
+        let notes = notes(&report, conflicts.as_deref());
+        reject::run_for_context(context, notes, config, None).await?;
         // The Executor and the user read it as the reason why the task came back.
         return store::clear_integration_error_for_run_dir(&run_dir).await;
     }
@@ -140,10 +169,26 @@ fn plain(report: &str) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-fn notes(report: &str) -> String {
-    format!(
-        "# The submission was not integrated\n\nIt passed the checks in this worktree, but not together with the present files of the project. Correct what is reported here, and submit again.\n\n{report}\n"
-    )
+/// What the Executor reads. `conflicts` is `None` when its worktree is as it was.
+fn notes(report: &str, conflicts: Option<&[String]>) -> String {
+    let what = match conflicts {
+        None => {
+            "It passed the checks in this worktree, but not together with the present files of the project. Correct what is reported here, and submit again.".to_owned()
+        }
+        Some([]) => {
+            "It passed the checks in this worktree, but not together with the present files of the project. This worktree has them now, with your work in them, so the checks report the same here. Correct that, and submit again.".to_owned()
+        }
+        Some(files) => format!(
+            "The project changed meanwhile, in the same places as your work. This worktree has the present files now, with your work merged into them. These files have conflicts:\n\n{}\nFrom `<<<<<<<` to `=======` is what the project has, and from there to `>>>>>>>` what you wrote. Keep what both want, and remove the marks. Have its tool write a generated file, such as a lock file, anew. Then run the checks, and submit again.",
+            list(files)
+        ),
+    };
+    format!("# The submission was not integrated\n\n{what}\n\n{report}\n")
+}
+
+fn list(files: &[impl AsRef<str>]) -> String {
+    let lines = files.iter().map(|file| format!("- `{}`\n", file.as_ref()));
+    lines.collect()
 }
 
 #[cfg(test)]
@@ -152,9 +197,12 @@ mod tests {
 
     #[test]
     fn the_executor_reads_the_report_and_no_advice_for_a_reviewer() {
-        let text = notes(&plain(
-            "# Integration Error\n\nTask: t-001\n\nconfigured checks failed\n\nSuggested next step: call `/reject`.\n",
-        ));
+        let text = notes(
+            &plain(
+                "# Integration Error\n\nTask: t-001\n\nconfigured checks failed\n\nSuggested next step: call `/reject`.\n",
+            ),
+            None,
+        );
         assert!(text.contains("configured checks failed") && text.contains("submit again"));
         assert!(!text.contains("/reject") && !text.contains("# Integration Error"));
     }

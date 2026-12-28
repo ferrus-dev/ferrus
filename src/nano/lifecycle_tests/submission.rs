@@ -59,7 +59,7 @@ async fn live_lm_studio_managed_graph_edit_check_and_submit() {
             tokens: config.session_tokens,
             ..Limits::default()
         },
-        crate::nano::providers::openai::OpenAi::new(config).unwrap(),
+        crate::nano::providers::client::ModelClient::new(config).unwrap(),
         tools,
         journal,
         &Cancellation::default(),

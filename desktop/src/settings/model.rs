@@ -1,7 +1,7 @@
-//! One role's model and reasoning, chosen from what the server lists or entered.
+//! One role's model and reasoning, chosen from what the providers list or entered.
 
-use crate::models::{self, LevelList, ModelList, REASONING, Row};
-use ferrus::bridge::ModelChoice;
+use crate::models::{self, Choice, LevelList, ModelList, REASONING};
+use ferrus::bridge::{ModelChoice, Provider};
 use gpui::{App, Context, Entity, Subscription, Window, div, prelude::*, px};
 use gpui_component::{
     input::{Input, InputState},
@@ -15,15 +15,12 @@ pub struct ModelField {
     optional: bool,
     /// Whether it may think first.
     has_levels: bool,
-    /// It has none, and uses the Executor's.
-    shared: bool,
-    /// The ID of the model, chosen or entered.
+    providers: Vec<Provider>,
+    chosen: Choice,
+    /// The ID that the user enters in place of choosing from a list.
     id: Entity<InputState>,
     models: Entity<ModelList>,
     levels: Entity<LevelList>,
-    /// The user enters the ID although there is a list.
-    entering: bool,
-    looking: bool,
     _choice: Subscription,
 }
 
@@ -39,28 +36,25 @@ impl ModelField {
             role,
             optional,
             has_levels: true,
-            shared: optional,
+            providers: Vec::new(),
+            chosen: chosen(&ModelChoice::default(), optional),
             _choice: cx.subscribe_in(&models, window, |this, _, event, window, cx| {
-                let SelectEvent::Confirm(Some(row)) = event else {
+                let SelectEvent::Confirm(Some(choice)) = event else {
                     return;
                 };
-                this.shared = *row == Row::Shared;
-                this.entering = *row == Row::Another;
-                let id = this.id.clone();
-                match row {
-                    Row::Listed(model) => {
-                        id.update(cx, |id, cx| id.set_value(model.clone(), window, cx));
-                    }
-                    Row::Another => id.update(cx, |id, cx| id.focus(window, cx)),
-                    Row::Shared => {}
+                this.chosen = choice.clone();
+                if let Choice::Another { .. } = choice {
+                    this.id.update(cx, |id, cx| id.focus(window, cx));
                 }
+                let level = models::level(this.levels.read(cx).selected_value());
+                // The new model may not have the level of the last one.
+                let level = level.filter(|level| this.offered(cx).contains(level));
+                this.show_levels(level.as_deref(), window, cx);
                 cx.notify();
             }),
             id: cx.new(|cx| InputState::new(window, cx).placeholder("The ID of the model")),
             levels: models::level_list(window, cx),
             models,
-            entering: false,
-            looking: false,
         }
     }
 
@@ -78,51 +72,74 @@ impl ModelField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.shared = shared;
-        self.entering = false;
-        self.id
-            .update(cx, |id, cx| id.set_value(choice.model.clone(), window, cx));
-        let level = choice.reasoning_effort.as_deref();
-        models::show_level(&self.levels, level, window, cx);
+        self.chosen = chosen(choice, shared);
+        self.id.update(cx, |id, cx| id.set_value("", window, cx));
+        self.show_models(window, cx);
+        self.show_levels(choice.reasoning_effort.as_deref(), window, cx);
         cx.notify();
     }
 
-    /// Offer these models. `None` means the server is being asked.
-    pub fn list(&mut self, listed: Option<&[String]>, window: &mut Window, cx: &mut Context<Self>) {
-        self.looking = listed.is_none();
-        cx.notify();
-        let Some(listed) = listed else {
+    /// Offer the models of these providers.
+    pub fn list(&mut self, providers: &[Provider], window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers == providers {
             return;
-        };
+        }
 
-        let id = self.id.read(cx).value().trim().to_owned();
-        // There was no list before.
-        self.entering &= listed.is_empty() || !id.is_empty();
-        let rows = self
-            .optional
-            .then_some(Row::Shared)
-            .into_iter()
-            .chain(models::rows(listed, &id))
-            .chain([Row::Another])
-            .collect();
-        let chosen = if self.shared {
-            Row::Shared
-        } else if self.entering {
-            Row::Another
-        } else {
-            Row::Listed(id)
+        self.providers = providers.to_vec();
+        self.show_models(window, cx);
+        let level = models::level(self.levels.read(cx).selected_value());
+        self.show_levels(level.as_deref(), window, cx);
+        cx.notify();
+    }
+
+    fn show_models(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let used = match &self.chosen {
+            Choice::Model { provider, id } => Some(ModelChoice {
+                provider: provider.clone(),
+                model: id.clone(),
+                reasoning_effort: None,
+            }),
+            _ => None,
         };
-        models::show_rows(&self.models, rows, &chosen, window, cx);
-        // Nothing to choose from, and nothing chosen before.
-        self.entering |= listed.is_empty() && !self.shared && chosen == Row::Listed(String::new());
+        let groups = models::groups(&self.providers, used.as_ref(), true);
+        let shared = self.optional.then(models::shared);
+        let groups = shared.into_iter().chain(groups).collect();
+        models::show_groups(&self.models, groups, &self.chosen, window, cx);
+    }
+
+    /// The levels of the model that is chosen.
+    fn offered(&self, cx: &App) -> Vec<String> {
+        let choice = self.value(cx).unwrap_or_default();
+        models::levels(&self.providers, &choice)
+    }
+
+    fn show_levels(&self, used: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let offered = self.offered(cx);
+        models::show_levels(&self.levels, &offered, used, window, cx);
     }
 
     /// The model as it stands in the form, or `None` for the Executor's.
     pub fn value(&self, cx: &App) -> Option<ModelChoice> {
-        (!self.shared).then(|| ModelChoice {
-            model: self.id.read(cx).value().trim().into(),
+        let (provider, model) = match &self.chosen {
+            Choice::Shared => return None,
+            Choice::Model { provider, id } => (provider, id.clone()),
+            Choice::Another { provider } => (provider, self.id.read(cx).value().trim().to_owned()),
+        };
+        Some(ModelChoice {
+            provider: provider.clone(),
+            model,
             reasoning_effort: models::level(self.levels.read(cx).selected_value()),
         })
+    }
+}
+
+fn chosen(choice: &ModelChoice, shared: bool) -> Choice {
+    match shared {
+        true => Choice::Shared,
+        false => Choice::Model {
+            provider: choice.provider.clone(),
+            id: choice.model.clone(),
+        },
     }
 }
 
@@ -140,16 +157,12 @@ impl Render for ModelField {
                     .child(
                         div().flex_1().min_w_0().child(
                             Select::new(&self.models)
-                                .placeholder(if self.looking {
-                                    "Asking the server for its models..."
-                                } else {
-                                    "Choose a model"
-                                })
-                                .search_placeholder("Find a model")
+                                .placeholder("Choose a model")
+                                .search_placeholder("Find a model or a provider")
                                 .accessibility_label(format!("Model of the {role}")),
                         ),
                     )
-                    .when(self.has_levels && !self.shared, |row| {
+                    .when(self.has_levels && self.chosen != Choice::Shared, |row| {
                         row.child(
                             div().flex_none().w(px(210.)).child(
                                 Select::new(&self.levels)
@@ -159,6 +172,8 @@ impl Render for ModelField {
                         )
                     }),
             )
-            .when(self.entering, |field| field.child(Input::new(&self.id)))
+            .when(matches!(self.chosen, Choice::Another { .. }), |field| {
+                field.child(Input::new(&self.id))
+            })
     }
 }

@@ -250,6 +250,7 @@ fn submission_alone_is_not_an_accepted_evaluation() -> Result<()> {
                 })),
                 inherited_budget: None,
                 provider: Some(Box::new(ProviderSettings {
+                    provider: None,
                     api: "openai_chat_completions_v1".into(),
                     base_url: "http://127.0.0.1:1234/v1".into(),
                     model: "mock-model".into(),

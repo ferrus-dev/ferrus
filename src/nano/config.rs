@@ -5,15 +5,17 @@ use super::{
     provider::{ModelChoice, ProviderSettings, ReasoningEffort, valid_model},
     session::Limits,
 };
+use crate::bridge::{ProviderKind, Secret};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, header::HeaderValue};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub base_url: String,
@@ -50,6 +52,75 @@ pub(crate) struct Config {
     pub native_context_enabled: bool,
     #[serde(default = "default_enabled")]
     pub working_set_enabled: bool,
+    /// What the project says about the provider. A settings file names a plain server.
+    #[serde(skip)]
+    pub access: Access,
+}
+
+/// How a provider of a project is reached.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Access {
+    /// The provider in the file of the project.
+    pub id: Option<String>,
+    pub kind: ProviderKind,
+    pub api: Api,
+    pub key: Option<Secret>,
+    pub others: Option<Others>,
+    /// The APIs of the models that Copilot may pick on its own.
+    pub apis: Vec<(String, Api)>,
+    /// What Copilot gave for the model that it picked.
+    pub session: Option<Secret>,
+}
+
+/// Finds the settings for another model of the project, when a session changes to it.
+#[derive(Clone)]
+pub(crate) struct Others(pub Arc<Find>);
+
+type Find = dyn Fn(&ModelChoice) -> Result<Config> + Send + Sync;
+
+impl std::fmt::Debug for Others {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Others")
+    }
+}
+
+/// The protocol of a model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Api {
+    /// Chat Completions of OpenAI, which most servers have.
+    #[default]
+    Chat,
+    /// Responses of OpenAI.
+    Responses,
+    /// Messages of Anthropic.
+    Messages,
+}
+
+impl Api {
+    /// The API of a model of Copilot whose list does not say it.
+    pub(crate) fn of_copilot(model: &str) -> Self {
+        let version = model.strip_prefix("gpt-").and_then(|rest| {
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            digits.parse::<u32>().ok()
+        });
+        let is_new_gpt =
+            version.is_some_and(|version| version >= 5) && !model.starts_with("gpt-5-mini");
+        if is_new_gpt || model.starts_with("grok-") || model.starts_with("mai-code-") {
+            Self::Responses
+        } else {
+            Self::Chat
+        }
+    }
+
+    /// As the journal has it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "openai_chat_completions_v1",
+            Self::Responses => "openai_responses_v1",
+            Self::Messages => "anthropic_messages_v1",
+        }
+    }
 }
 
 /// The longest credential file.
@@ -84,6 +155,15 @@ fn default_usage() -> bool {
 }
 
 impl Config {
+    /// Only an address and a model, and the defaults for the rest.
+    #[cfg(feature = "bridge")]
+    pub(crate) fn new(base_url: &str, model: &str) -> Result<Self> {
+        let mut table = toml::Table::new();
+        table.insert("base_url".into(), base_url.trim().into());
+        table.insert("model".into(), model.into());
+        table.try_into().context("The settings are not valid")
+    }
+
     /// The limits of a session with these settings.
     pub(crate) fn limits(&self) -> Limits {
         Limits {
@@ -123,8 +203,9 @@ impl Config {
             "Provider requires HTTPS or loopback HTTP"
         );
 
+        let path = base.path().trim_end_matches('/');
         ensure!(
-            base.path().trim_end_matches('/') == "/v1",
+            path == "/v1" || path.is_empty() && self.access.kind != ProviderKind::Server,
             "This adapter requires a /v1 base URL"
         );
 
@@ -176,7 +257,8 @@ impl Config {
         base.set_path("/v1");
 
         let settings = ProviderSettings {
-            api: "openai_chat_completions_v1".into(),
+            api: self.access.api.name().into(),
+            provider: self.access.id.clone(),
             base_url: base.to_string(),
             model: self.model.clone(),
             context_tokens: self.context_tokens,
@@ -196,6 +278,10 @@ impl Config {
     }
 
     pub(crate) fn authorization(&self) -> Result<Option<HeaderValue>> {
+        if let Some(Secret(key)) = &self.access.key {
+            return bearer(key).map(Some);
+        }
+
         let Some(path) = &self.api_key_file else {
             return Ok(None);
         };

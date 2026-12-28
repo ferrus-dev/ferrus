@@ -237,7 +237,7 @@ async fn launch(
         instructions,
         journal::{FileJournal, Quotas},
         native::NativeTools,
-        providers::openai::OpenAi,
+        providers::client::ModelClient,
         session::{EndReason, LimitKind, SessionIdentity},
         tools::Cancellation,
         wire::{self, CommandKind, Event, ObservedJournal, Output},
@@ -259,12 +259,18 @@ async fn launch(
     );
     #[cfg(feature = "nano-mcp")]
     let mcp_config = settings.mcp_config_file.clone();
-    let provider = OpenAi::new(settings)?;
     let launch = if taskless {
         None
     } else {
         Some(LaunchContext::from_env()?)
     };
+    let project = match &launch {
+        Some(launch) => crate::config::Config::load_from(&launch.project_root).await,
+        None => crate::config::Config::load().await,
+    };
+    // A project that cannot be read is refused later, with its reason.
+    let sessions = project.map_or(1, |project| project.limits.max_parallel_tasks);
+    let provider = ModelClient::shared(settings, sessions)?;
     let stop = Cancellation::default();
     let error = Arc::new(Mutex::new(None::<String>));
     let (start_tx, start_rx) = tokio::sync::oneshot::channel();

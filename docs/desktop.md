@@ -82,6 +82,9 @@ specifications included. A new conversation starts with what [Settings](#setting
   and the next conversation starts from the settings again.
 - It can be changed while Nano works: the response that is being written is finished by the model that
   started it, and the next request goes to the new one.
+- The list has the models of all your [providers](#settings), each under the name of its provider. A
+  conversation can go from one provider to another. The new model gets the whole conversation, but not what
+  the last one was thinking.
 - An ended conversation, and each run of a task, shows the model it used last.
 
 ## Specifications
@@ -182,8 +185,12 @@ for the [whole specification](#reviewing-the-whole-change). Without checks nothi
 window says so and leads to [their place in Settings](#settings). HQ still has a Supervisor review every
 submission.
 
+- A task starts from your files as they are then, with the work of all tasks that ended before it. While
+  Ferrus merges one, the next waits.
+- Nano works on one task at a time, or on several if you [set it so](#settings).
 - If the changes conflict with your files, or the checks fail there, your files stay as they were and the
-  task goes back to Nano with the report, up to `limits.max_review_cycles` times.
+  task goes back to Nano with the report, up to `limits.max_review_cycles` times. Nano then has your
+  present files in its copy, and merges its work with them.
 - If Ferrus itself cannot take the changes over, the task fails and says why. The work stays in its
   worktree.
 - Build output does not become part of a task. Nano adds a directory that Git does not ignore to the
@@ -318,8 +325,8 @@ without a language server.
 - The model gets the text around the cursor, 6 KB before it and 2 KB after it at most, with what you have not
   saved. A chat model also gets the path of the file. Nothing is sent from a file that Git ignores, from one
   outside of the project, or without a Git repository.
-- If the model is on the server that Nano uses, suggestions wait while Nano works in any open project, since both
-  would become slower. The bar above the file says so.
+- If the model is on a server that Nano uses too, suggestions wait while Nano works in any open project, since
+  both would become slower. The bar above the file says so. A service such as Anthropic does not make them wait.
 - "Suggestions failed" above the file has the reason when you point at it, and leads to the settings. The
   server is asked again after half a minute.
 
@@ -363,35 +370,62 @@ Some numbers depend on the server and the settings:
 
 ## Settings
 
-**Model.** The server, its API key, the models with their reasoning effort, and the session limits
-Nano uses, shared by every project on this computer. This is Nano's [provider
-file](ferrus-nano/ferrus-nano-provider.md); the window keeps the settings in it that it does not show.
+**Models.** Where this project has its models from, and which of them does what.
+
+*Providers* are the accounts and servers with models. A project can have several, also of the same kind:
+
+| Kind | What it needs | Notes |
+|---|---|---|
+| GitHub Copilot | A GitHub account with a Copilot subscription | [See below](#github-copilot) |
+| Anthropic | An API key from the Claude Console | A Claude subscription cannot be used |
+| OpenAI | An API key | A ChatGPT subscription cannot be used |
+| Model server | An address, and a key if the server asks for one | Any OpenAI-compatible one, such as LM Studio or oMLX |
+
+- Providers belong to one project. Another project has its own.
+- Everything about them is stored encrypted: addresses, keys, and the lists of models. On macOS the key for that
+  is in your Keychain, under "Ferrus". macOS asks before a new build of the application may read it; choose
+  "Always Allow". On other systems it is in `~/.ferrus/vault.key`, readable only by you.
+- The window shows that there is a key, never the key itself. A key is for one address: saving another address
+  without a new key removes it.
+- The lists of models come from the providers when you open the page. The button at the top asks again. A provider
+  that does not answer says why, and keeps the list it had.
+- A provider whose model is in use cannot be removed until you choose another model.
+- Until you change something here, a project has the server of
+  [`~/.ferrus/nano.toml`](ferrus-nano/ferrus-nano-provider.md), which the terminal uses. The first change gives the
+  project settings of its own. That file stays as it is.
+
+*Models of Nano* are for the two roles:
 
 - The Executor works on tasks and answers in chats. The Supervisor writes specifications and tasks with
   you, reviews, archives, and answers the questions of the Executor. It uses the model of the Executor
-  until you choose another one.
-- The lists of models come from the server when you open the page. The button beside them asks again, for
-  example after you changed the address. A model the server does not list can be entered by its ID.
+  until you choose another one, which can be from another provider.
+- A model that a server does not list can be entered by its ID.
+- The reasoning levels are those the provider names for the model, or all of them if it names none.
 - Saved models are for what starts afterwards. A live conversation keeps the one it has.
-- An API key goes into a file of its own beside the provider file, readable only by you. The window shows
-  that there is one, never the key, and it is not sent before you save or refresh the list of models. A
-  key is for one server: saving another address without a new key removes it.
 - A session has no limit of time, tokens, or requests unless you set one. The time Nano waits for you
-  counts, and so does the history, which every request sends again. For a server that costs money, set a
+  counts, and so does the history, which every request sends again. For a provider that costs money, set a
   limit. A task that reaches one fails, and can be started again. The [other limits of a
   session](ferrus-nano/ferrus-nano-sessions.md#budgets) stay.
 
-**Suggestions in the editor.** Below the settings of Nano, the model that [writes ahead of you](#suggestions),
-for every project on this computer.
+*Suggestions in the editor* have a model of their own, which [writes ahead of you](#suggestions):
 
 - It answers while you write, so it has to be small and fast. Best is a model for code that fills in the middle,
-  such as Qwen2.5-Coder with 1.5 or 3 billion parameters.
+  such as Qwen2.5-Coder with 1.5 or 3 billion parameters, on a model server.
 - "By its name" recognizes Qwen Coder, CodeQwen, StarCoder, Code Llama, DeepSeek Coder, Codestral, and CodeGemma,
   and asks any other one as a chat model. That is slower and less reliable. "Fills in the middle" is for a model
-  with another name. It needs a server that takes `suffix` in `/v1/completions`, as Ollama does.
-- An empty server is the one of Nano, with its key. A server of its own has a key of its own, kept like the one
-  of Nano, and does not wait for Nano.
+  with another name. It needs a server that takes `suffix` in `/v1/completions`, as Ollama does. The services
+  are always asked as chat models.
 - "Try it" has the model complete a short example, and shows the answer and how long it took. It saves nothing.
+
+**Tasks.** How many tasks of this project Nano works on at the same time: `limits.max_parallel_tasks` of
+`ferrus.toml`, which is 1 at first. A change counts from the next task on.
+
+- Several at a time are faster only if the model server answers several requests at once. Otherwise the tasks
+  wait for each other, and Nano waits longer for an answer before it gives up.
+- Tasks that change the same places take longer. The one that ends last goes back to Nano, which merges
+  them.
+- "Start all" on a specification starts only milestones that do not depend on each other. For tasks that you
+  write yourself, keep to one at a time if they do.
 
 **Checks.** The commands that test the work of each task in this project: the `[checks]` table of
 `ferrus.toml`, with its comments. Saving replaces only that table, and refuses a text that is not one.
@@ -458,7 +492,33 @@ a `SKILL.md` or a ZIP archive:
 
 Changes to servers and skills apply to conversations and runs that start after them.
 
+### GitHub Copilot
+
+What Nano asks counts against the plan of the account. Ferrus tells Copilot which requests answer a message of
+yours, and which are steps of Nano on the way.
+
+GitHub supports this way of using a subscription for tools it has [an agreement
+with](https://github.blog/changelog/2026-01-16-github-copilot-now-supports-opencode/). Ferrus is not one of
+them. It uses the same addresses as those tools, under its own name, so GitHub may refuse it, or restrict an
+account that uses it. That risk is yours.
+
+There are two ways to connect an account:
+
+- **Sign in with GitHub** shows a code to enter on github.com, where you allow the app "Ferrus" to see who you
+  are. You can take that back in the [settings of your account](https://github.com/settings/applications).
+- **A token**: a [fine-grained personal access
+  token](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) of
+  your account with the permission "Copilot Requests". GitHub documents such tokens for its own command line, and
+  this way has not been tried with a real account.
+
+The list has the models that your account, or its organization, allows. A model that has to be turned on first is
+turned on in the [Copilot settings](https://github.com/settings/copilot) on GitHub.
+
+"Auto" leaves the choice to Copilot, which picks a model by your first message and keeps it for the conversation.
+Some plans, such as Free and Student, have the newer models only this way. For them the list has "Auto" and the
+older models that still answer when they are asked.
+
 ## Not included
 
-There are no accounts and no sign-in, for the application or for MCP servers. An MCP server that asks
-for authorization cannot be added.
+There is no Ferrus account, and no list of providers that several projects share. MCP servers have no sign-in: one
+that asks for authorization cannot be added.

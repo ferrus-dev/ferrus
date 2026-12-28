@@ -3,21 +3,21 @@
 //! A model that fills in the middle takes `/v1/completions`, which svir does not speak, so this
 //! request is made here. A chat model is asked with the client of Nano.
 
-use super::{
-    Authorization,
-    text::{Gap, INSTRUCTIONS, Marks, message},
-};
+use super::text::{Gap, INSTRUCTIONS, Marks, message};
 use crate::nano::{
     config::Config,
     provider::{
         Message, ModelChoice, ModelRequest, Provider, ProviderError, ProviderErrorKind,
         ProviderEvent, ReasoningEffort,
     },
-    providers::openai::OpenAi,
+    providers::client::ModelClient,
 };
 use anyhow::{Context, Result, bail};
-use ferrus::bridge::SuggestionWay;
-use reqwest::{Client, StatusCode, header};
+use ferrus::bridge::{ProviderKind, SuggestionWay};
+use reqwest::{
+    Client, StatusCode,
+    header::{self, HeaderValue},
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -86,11 +86,11 @@ impl Asker {
     pub(super) async fn ask(
         &self,
         config: Config,
-        authorization: Authorization,
         way: SuggestionWay,
         path: &str,
         gap: Gap<'_>,
     ) -> Result<(String, SuggestionWay)> {
+        let authorization = config.authorization()?;
         let key = (config.base_url.clone(), config.model.clone(), way);
         let known = || self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let learned = known().get(&key).copied();
@@ -103,7 +103,9 @@ impl Asker {
         while let Some(ask) = next {
             next = asks.next();
             let answer = match ask {
-                Ask::Chat { is_quick } => chat(&config, &authorization, is_quick, path, gap).await,
+                Ask::Chat { is_quick } => {
+                    chat(&config, authorization.is_some(), is_quick, path, gap).await
+                }
                 Ask::Marks(_) | Ask::Suffix => self.fill(&config, &authorization, ask, gap).await,
             };
             match answer {
@@ -130,7 +132,10 @@ impl Asker {
     async fn asks(&self, config: &Config, way: SuggestionWay) -> Vec<Ask> {
         let chat = [Ask::Chat { is_quick: true }, Ask::Chat { is_quick: false }];
         let marks = Marks::of(&config.model);
-        if way == SuggestionWay::Chat || way == SuggestionWay::Auto && marks.is_none() {
+        // The services have no completions without a chat.
+        let is_service = config.access.kind != ProviderKind::Server;
+        if is_service || way == SuggestionWay::Chat || way == SuggestionWay::Auto && marks.is_none()
+        {
             return chat.into();
         }
 
@@ -167,7 +172,7 @@ impl Asker {
     async fn fill(
         &self,
         config: &Config,
-        authorization: &Authorization,
+        authorization: &Option<HeaderValue>,
         ask: Ask,
         gap: Gap<'_>,
     ) -> Result<String, Problem> {
@@ -196,7 +201,7 @@ impl Asker {
         let mut answer = request.send().await.map_err(unreachable)?;
         let status = answer.status();
         if !status.is_success() {
-            return Err(problem(config, authorization, status));
+            return Err(problem(config, authorization.is_some(), status));
         }
 
         let kind = answer.headers().get(header::CONTENT_TYPE);
@@ -253,12 +258,10 @@ fn piece(json: &[u8]) -> Result<String> {
     Ok(first.and_then(|choice| choice.text).unwrap_or_default())
 }
 
-fn problem(config: &Config, authorization: &Authorization, status: StatusCode) -> Problem {
+fn problem(config: &Config, has_key: bool, status: StatusCode) -> Problem {
     let url = &config.base_url;
     match status.as_u16() {
-        401 | 403 if authorization.is_some() => {
-            anyhow::anyhow!("{url} did not accept the API key").into()
-        }
+        401 | 403 if has_key => anyhow::anyhow!("{url} did not accept the API key").into(),
         401 | 403 => anyhow::anyhow!("{url} asks for an API key").into(),
         429 | 502..=504 => anyhow::anyhow!("{url} is busy, it answered {status}").into(),
         _ => Problem::Refused(format!("{url} answered {status}")),
@@ -267,13 +270,14 @@ fn problem(config: &Config, authorization: &Authorization, status: StatusCode) -
 
 async fn chat(
     config: &Config,
-    authorization: &Authorization,
+    has_key: bool,
     is_quick: bool,
     path: &str,
     gap: Gap<'_>,
 ) -> Result<String, Problem> {
-    let mut provider = OpenAi::with_authorization(config, authorization.as_ref())?;
+    let mut provider = ModelClient::new(config.clone())?;
     provider.choose(ModelChoice {
+        provider: config.access.id.clone(),
         model: config.model.clone(),
         reasoning_effort: is_quick.then_some(ReasoningEffort::None),
     });
@@ -289,7 +293,7 @@ async fn chat(
         tools: Vec::new(),
         max_output_tokens: OUTPUT_TOKENS,
     };
-    let refused = |error| refusal(config, authorization, &error);
+    let refused = |error| refusal(config, has_key, &error);
     provider.start(request).await.map_err(refused)?;
     while let Some(event) = provider.next_event().await.map_err(refused)? {
         if let ProviderEvent::Completed { response, .. } = event {
@@ -299,7 +303,7 @@ async fn chat(
     Err(anyhow::anyhow!("The answer of the model broke off").into())
 }
 
-fn refusal(config: &Config, authorization: &Authorization, error: &ProviderError) -> Problem {
+fn refusal(config: &Config, has_key: bool, error: &ProviderError) -> Problem {
     use ProviderErrorKind::*;
     let url = &config.base_url;
     match error.kind {
@@ -307,8 +311,8 @@ fn refusal(config: &Config, authorization: &Authorization, error: &ProviderError
         TruncatedStream | ResponseLimit => {
             anyhow::anyhow!("The answer of the model broke off").into()
         }
-        RateLimited => problem(config, authorization, StatusCode::TOO_MANY_REQUESTS),
-        Authentication => problem(config, authorization, StatusCode::UNAUTHORIZED),
+        RateLimited => problem(config, has_key, StatusCode::TOO_MANY_REQUESTS),
+        Authentication => problem(config, has_key, StatusCode::UNAUTHORIZED),
         ContextOverflow | Protocol | Unsupported => {
             Problem::Refused(format!("{url} refused the request"))
         }

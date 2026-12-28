@@ -10,13 +10,7 @@ fn a_specification_is_written_with_nano_and_saved_once_the_user_approves() {
         bridge.call(Action::ListSpecs),
         Ok(Answer::Specs { specs: Vec::new() })
     );
-    let provider = provider(serve_model());
-    bridge
-        .call(Action::SaveProvider {
-            provider,
-            key: KeyChange::Keep,
-        })
-        .unwrap();
+    bridge.set_up(&setup(serve_model()));
     let start = |kind| Action::StartConversation {
         kind,
         spec: None,
@@ -177,13 +171,7 @@ fn a_completed_specification_is_archived_with_the_outcome_the_user_approves() {
     fs::create_dir_all(&specs).unwrap();
     fs::write(specs.join("done.md"), DONE).unwrap();
     let mut bridge = Bridge::open(&project);
-    let provider = provider(serve_model());
-    bridge
-        .call(Action::SaveProvider {
-            provider,
-            key: KeyChange::Keep,
-        })
-        .unwrap();
+    bridge.set_up(&setup(serve_model()));
     let description = "# Greet\n\nSay hello.".into();
     bridge.call(Action::EnqueueTask { description }).unwrap();
     // Another specification is being worked on, and stays selected.

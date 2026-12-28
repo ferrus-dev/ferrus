@@ -36,7 +36,7 @@ update-check = ["dep:semver", "dep:ureq"]
 nano-openai = ["dep:reqwest", "dep:svir", "dep:bytes"]
 nano-mcp = ["neva/client", "neva/http-client", "neva/client-tls", "dep:jsonschema"]
 # `ferrus bridge`, the backend of the desktop application in `desktop/`.
-bridge = ["nano-openai", "nano-mcp", "dep:zip"]
+bridge = ["nano-openai", "nano-mcp", "dep:zip", "dep:security-framework"]
 
 [lints.clippy]
 unwrap_used = "deny"
@@ -64,7 +64,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 semver = { version = "1.0.28", optional = true }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"], optional = true }
-svir = { version = "=0.2.5", default-features = false, features = ["client"], optional = true }
+svir = { version = "=0.2.6", default-features = false, features = ["client"], optional = true }
 bytes = { version = "1.12.2", optional = true }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }
@@ -78,6 +78,9 @@ caseless = "0.2.2"
 errno = "0.3.15"
 libc = "0.2"
 unicode-normalization = "0.1.26"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }

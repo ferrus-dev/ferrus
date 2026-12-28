@@ -6,17 +6,15 @@ use serde::{Deserialize, Serialize};
 pub const BEFORE_BYTES: usize = 6 * 1024;
 pub const AFTER_BYTES: usize = 2 * 1024;
 
-/// The model for it, the same for all projects of this computer.
+/// The model for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SuggestionSettings {
     pub enabled: bool,
-    /// None is the server of Nano, with its key.
-    pub base_url: Option<String>,
+    /// The ID of its provider.
+    pub provider: String,
     pub model: String,
     pub way: SuggestionWay,
-    /// Whether there is an API key for a server of its own. Ignored when saving.
-    pub has_key: bool,
 }
 
 /// How the model is asked.

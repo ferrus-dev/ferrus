@@ -4,9 +4,9 @@
 
 use ferrus::bridge::{
     Activity, Answer, Author, Command as Action, Comment, CommentReply, ConversationKind,
-    DraftOutcome, Entry, Event, KeyChange, Line, ModelChoice, Origin, ProjectState, Provider,
-    Request, ReviewDetails, SPEC_BYTES, Secret, Sent, SpecDetails, Subject, TaskDetails, UsageOf,
-    UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
+    DraftOutcome, Entry, Event, KeyChange, Line, ModelChoice, ModelSettings, Origin, ProjectState,
+    Provider, ProviderKind, Request, ReviewDetails, Roles, SPEC_BYTES, Secret, Sent, SpecDetails,
+    Subject, TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -78,6 +78,12 @@ impl Bridge {
             .arg("bridge")
             .current_dir(&project.root)
             .env("FERRUS_NANO_CONFIG", &project.settings)
+            // The Keychain of whoever runs the tests is not theirs to use.
+            .env(
+                "FERRUS_VAULT_KEY_FILE",
+                project.root.join("settings/vault.key"),
+            )
+            .env("FERRUS_GITHUB_CLIENT_ID", "")
             .envs(path.map(|path| ("PATH", path)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -103,6 +109,39 @@ impl Bridge {
         assert!(matches!(hello, Event::Hello { protocol, .. } if protocol == VERSION));
         bridge.wait(|event| matches!(event, Event::Project { .. }));
         bridge
+    }
+
+    fn models(&mut self, action: Action) -> Result<ModelSettings, String> {
+        match self.call(action)? {
+            Answer::Models { settings } => Ok(*settings),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Save a provider, and return its ID.
+    fn save_provider(&mut self, provider: Provider, key: KeyChange) -> Result<String, String> {
+        let id = provider.id.clone();
+        let settings = self.models(Action::SaveProvider { provider, key })?;
+        let saved = settings.providers.last().unwrap().id.clone();
+        Ok(if id.is_empty() { saved } else { id })
+    }
+
+    /// Add this server, and let the roles use it. The result is its ID.
+    fn set_up(&mut self, setup: &Setup) -> String {
+        let provider = Provider {
+            base_url: setup.base_url.clone(),
+            ..Provider::default()
+        };
+        let id = self.save_provider(provider, KeyChange::Keep).unwrap();
+        let mut roles = setup.roles.clone();
+        for choice in [Some(&mut roles.executor), roles.supervisor.as_mut()] {
+            choice.into_iter().for_each(|own| own.provider = id.clone());
+        }
+        let saved = self.models(Action::SaveRoles {
+            roles: roles.clone(),
+        });
+        assert_eq!(saved.unwrap().roles, roles);
+        id
     }
 
     fn wait(&mut self, accept: impl Fn(&Event) -> bool) -> Event {
@@ -273,17 +312,25 @@ fn stream_answer(stream: &mut TcpStream, delta: &Value) {
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
 }
 
-/// The settings of a server with one model for everything.
-fn provider(base_url: String) -> Provider {
-    Provider {
-        base_url,
+/// A server, and what its models do.
+#[derive(Clone)]
+struct Setup {
+    base_url: String,
+    roles: Roles,
+}
+
+/// One model for everything.
+fn setup(base_url: String) -> Setup {
+    let roles = Roles {
         executor: choice("small", None),
-        ..Provider::default()
-    }
+        ..Roles::default()
+    };
+    Setup { base_url, roles }
 }
 
 fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
     ModelChoice {
+        provider: String::new(),
         model: model.into(),
         reasoning_effort: effort.map(str::to_owned),
     }
@@ -374,7 +421,7 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_its_setup() {
     assert!(fs::read_to_string(&config).unwrap().contains("Someone"));
 
     let refusal = bridge.call(start).unwrap_err();
-    assert!(refusal.contains("model provider"), "{refusal}");
+    assert!(refusal.contains("Choose a model"), "{refusal}");
     assert_eq!(
         fs::read_to_string(project.root.join("ferrus.toml")).unwrap(),
         before
@@ -389,21 +436,11 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_its_setup() {
 fn a_conversation_runs_from_settings_to_history() {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    let provider = provider(serve_model());
-    let saved = bridge.call(Action::SaveProvider {
-        provider,
-        key: KeyChange::Keep,
-    });
-    assert!(matches!(saved, Ok(Answer::Provider { provider }) if provider.configured));
-    assert_eq!(
-        bridge.call(Action::ListModels {
-            base_url: None,
-            key: None,
-        }),
-        Ok(Answer::Models {
-            models: vec!["small".into()]
-        })
-    );
+    let id = bridge.set_up(&setup(serve_model()));
+    let listed = bridge.models(Action::ListModels { provider: Some(id) });
+    let models = listed.unwrap().providers.remove(0).models;
+    let ids: Vec<_> = models.iter().map(|model| &*model.id).collect();
+    assert_eq!(ids, ["small"]);
 
     let Ok(Answer::Conversation { run_id }) = bridge.call(Action::StartConversation {
         kind: ConversationKind::Work,
@@ -503,36 +540,44 @@ fn a_key_opens_its_server_and_is_never_read_back() {
     });
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    let list = |key: Option<&str>| Action::ListModels {
-        base_url: Some(base_url.clone()),
-        key: key.map(|key| Secret(key.into())),
+    let list = |bridge: &mut Bridge| {
+        let listed = bridge.models(Action::ListModels { provider: None });
+        let provider = listed.unwrap().providers.remove(0);
+        let ids = provider.models.into_iter().map(|model| model.id);
+        (ids.collect::<Vec<_>>(), provider.problem)
     };
-    let models = Ok(Answer::Models {
-        models: vec!["hosted".into()],
-    });
-    let refusal = bridge.call(list(None)).unwrap_err();
-    assert!(refusal.contains("asks for an API key"), "{refusal}");
-    let refusal = bridge.call(list(Some("wrong-key"))).unwrap_err();
-    assert!(refusal.contains("did not accept"), "{refusal}");
-    assert!(!refusal.contains("wrong-key"));
-    assert_eq!(bridge.call(list(Some("fixture-key"))), models);
+    let server = |id: &str, base_url: &str| Provider {
+        id: id.into(),
+        base_url: base_url.into(),
+        ..Provider::default()
+    };
+    let new = server("", &base_url);
+    let id = bridge.save_provider(new, KeyChange::Keep).unwrap();
+    let (models, problem) = list(&mut bridge);
+    assert!(models.is_empty() && problem.unwrap().contains("asks for an API key"));
 
     let mut save = |base_url: &str, key| {
-        let provider = Provider {
-            base_url: base_url.into(),
-            executor: choice("hosted", None),
-            ..Provider::default()
-        };
-        let saved = bridge.call(Action::SaveProvider { provider, key });
+        let provider = server(&id, base_url);
+        let saved = bridge.models(Action::SaveProvider { provider, key });
         let saved = serde_json::to_string(&saved.unwrap()).unwrap();
-        assert!(!saved.contains("fixture-key"));
-        (saved.contains(r#""has_key":true"#), bridge.call(list(None)))
+        assert!(!saved.contains("fixture-key") && !saved.contains("wrong-key"));
+        (saved.contains(r#""has_key":true"#), list(&mut bridge))
     };
-    let key = KeyChange::Set(Secret("fixture-key".into()));
-    assert_eq!(save(&base_url, key), (true, models.clone()));
-    assert_eq!(save(&base_url, KeyChange::Keep), (true, models));
-    let (has_key, listed) = save("https://elsewhere.example/v1", KeyChange::Keep);
-    assert!(!has_key && listed.is_err());
+    let set = |key: &str| KeyChange::Set(Secret(key.into()));
+    let (_, (_, problem)) = save(&base_url, set("wrong-key"));
+    let problem = problem.unwrap();
+    assert!(problem.contains("did not accept") && !problem.contains("wrong-key"));
+    let hosted = (true, (vec!["hosted".to_owned()], None));
+    assert_eq!(save(&base_url, set("fixture-key")), hosted);
+    assert_eq!(save(&base_url, KeyChange::Keep), hosted);
+    // Neither the key nor what it is for can be read in the file.
+    let sealed = project.root.join(".ferrus/data/models.sealed");
+    let sealed = String::from_utf8_lossy(&fs::read(sealed).unwrap()).into_owned();
+    for secret in ["fixture-key", "hosted", &base_url] {
+        assert!(!sealed.contains(secret));
+    }
+    let (has_key, (models, problem)) = save("http://127.0.0.1:9/v1", KeyChange::Keep);
+    assert!(!has_key && models.is_empty() && problem.is_some());
     assert!(bridge.close());
 }
 
@@ -579,6 +624,10 @@ mod code_tests;
 mod comments_tests;
 #[path = "bridge/models.rs"]
 mod models_tests;
+#[path = "bridge/parallel.rs"]
+mod parallel_tests;
+#[path = "bridge/providers.rs"]
+mod providers_tests;
 #[path = "bridge/restart.rs"]
 mod restart_tests;
 #[path = "bridge/review.rs"]

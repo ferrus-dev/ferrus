@@ -66,7 +66,8 @@ Roles are independent: plan with one agent and implement with another. The
 [adapter notes](docs/cli-and-runtime.md#agent-adapters) list the limits of each. Nano needs a model
 server and a short [setup](docs/ferrus-nano/ferrus-nano-launch.md); it also runs without Ferrus HQ, as
 [`ferrus-nano`](docs/ferrus-nano/ferrus-nano-standalone.md), or in the experimental
-[desktop application](docs/desktop.md).
+[desktop application](docs/desktop.md), where it can also use models of GitHub Copilot, Anthropic, and
+OpenAI.
 
 ## What you get
 

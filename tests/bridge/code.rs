@@ -321,7 +321,12 @@ fn a_language_server_speaks_of_the_text_in_the_editor() {
     open(&mut bridge, "src/lib.rs", 4, &format!("{text}more"));
     let (_, version, items) = said(&mut bridge);
     assert_eq!((version, items.len()), (4, 1));
-    assert!(log().contains("textDocument/didSave"), "{}", log());
+    // The server learns of it after it has spoken of the text.
+    let deadline = Instant::now() + PATIENCE;
+    while !log().contains("textDocument/didSave") {
+        assert!(Instant::now() < deadline, "{}", log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     // The workspace of another file is added to the first.
     open(&mut bridge, "tools/one/src/lib.rs", 5, "BAD");

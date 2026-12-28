@@ -20,6 +20,8 @@ use std::{
 };
 
 const RUNS: usize = 200;
+/// More would only wait for the model server.
+const PARALLEL_TASKS: usize = 16;
 const TITLE_CHARS: usize = 120;
 /// The bookkeeping row taskless runs are recorded under.
 pub(super) const TASKLESS: &str = "current";
@@ -50,13 +52,14 @@ impl Projector {
         let tasks = runtime::list_tasks().await?;
         let runs = runtime::list_runs(RUNS).await?;
         let (git, branch) = repository().await;
-        let (graph_enabled, has_checks) = settings().await?;
+        let settings = settings().await?;
         let mut state = ProjectState {
             git,
             branch,
             queue_running,
-            graph_enabled,
-            has_checks,
+            graph_enabled: settings.graph,
+            has_checks: settings.checks,
+            parallel_tasks: settings.parallel_tasks,
             spec: selected_spec(&tasks).await,
             questions: runtime::list_human_questions()
                 .await?
@@ -216,40 +219,76 @@ pub(super) fn title(text: &str) -> Option<String> {
         .map(|line| line.chars().take(TITLE_CHARS).collect())
 }
 
-/// Whether the repository graph is on, and whether there are checks.
-async fn settings() -> Result<(bool, bool)> {
+/// What `ferrus.toml` says that the window shows.
+struct Settings {
+    graph: bool,
+    checks: bool,
+    parallel_tasks: usize,
+}
+
+async fn settings() -> Result<Settings> {
     let text = tokio::fs::read_to_string("ferrus.toml")
         .await
         .context("Cannot read ferrus.toml")?;
     let graph = RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled;
     // The queue refuses to start with other settings it cannot read, and says so.
-    let checks = Config::load().await.is_ok_and(|config| {
-        let commands = config.checks.commands;
-        commands.iter().any(|command| !command.trim().is_empty())
-    });
-    Ok((graph, checks))
+    let config = Config::load().await.ok();
+    let commands = config.iter().flat_map(|config| &config.checks.commands);
+    let checks = commands
+        .into_iter()
+        .any(|command| !command.trim().is_empty());
+    let parallel = config
+        .as_ref()
+        .map(|config| config.limits.max_parallel_tasks);
+    Ok(Settings {
+        graph,
+        checks,
+        parallel_tasks: parallel.unwrap_or(1).max(1),
+    })
+}
+
+pub(super) async fn enable_graph() -> Result<()> {
+    change_setting("repository_graph", "enabled", true.into()).await
+}
+
+pub(super) async fn set_parallel_tasks(count: usize) -> Result<()> {
+    ensure!(
+        (1..=PARALLEL_TASKS).contains(&count),
+        "Nano can work on 1 to {PARALLEL_TASKS} tasks at the same time"
+    );
+    let count = i64::try_from(count)?;
+    change_setting("limits", "max_parallel_tasks", count.into()).await
 }
 
 /// Change one setting of `ferrus.toml` and keep the rest of the file as it is.
-pub(super) async fn enable_graph() -> Result<()> {
+async fn change_setting(table: &str, name: &str, value: toml_edit::Value) -> Result<()> {
     let text = tokio::fs::read_to_string("ferrus.toml")
         .await
         .context("Cannot read ferrus.toml")?;
-    tokio::fs::write("ferrus.toml", with_graph(&text)?)
+    tokio::fs::write("ferrus.toml", with_setting(&text, table, name, value)?)
         .await
         .context("Cannot write ferrus.toml")
 }
 
-fn with_graph(text: &str) -> Result<String> {
+fn with_setting(
+    text: &str,
+    table: &str,
+    name: &str,
+    mut value: toml_edit::Value,
+) -> Result<String> {
     let mut document = text
         .parse::<toml_edit::DocumentMut>()
         .context("ferrus.toml is not valid TOML")?;
-    let graph = document
-        .entry("repository_graph")
+    let settings = document
+        .entry(table)
         .or_insert_with(toml_edit::table)
         .as_table_like_mut()
-        .context("[repository_graph] in ferrus.toml is not a table")?;
-    graph.insert("enabled", toml_edit::value(true));
+        .with_context(|| format!("[{table}] in ferrus.toml is not a table"))?;
+    // The comment after a value belongs to it.
+    if let Some(present) = settings.get(name).and_then(toml_edit::Item::as_value) {
+        *value.decor_mut() = present.decor().clone();
+    }
+    settings.insert(name, toml_edit::Item::Value(value));
     Ok(document.to_string())
 }
 
@@ -469,6 +508,7 @@ mod tests {
     #[test]
     fn the_graph_is_turned_on_without_touching_other_settings() {
         let fresh = "[checks]\ncommands = [\"true\"] # mine\n";
+        let with_graph = |text| with_setting(text, "repository_graph", "enabled", true.into());
         let on = with_graph(fresh).unwrap();
         assert!(on.starts_with(fresh));
         assert!(on.ends_with("[repository_graph]\nenabled = true\n"), "{on}");
@@ -479,6 +519,13 @@ mod tests {
             "[repository_graph]\nenabled = true\nexclude = [\"a\"]\n"
         );
         assert!(with_graph("repository_graph = 1").is_err());
+
+        // `ferrus init` explains each limit beside its value.
+        let limits = "[limits]\nmax_parallel_tasks = 1 # one at a time\nmax_review_cycles = 3\n";
+        assert_eq!(
+            with_setting(limits, "limits", "max_parallel_tasks", 3.into()).unwrap(),
+            limits.replace("= 1 #", "= 3 #")
+        );
     }
 
     #[test]

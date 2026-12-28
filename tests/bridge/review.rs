@@ -229,9 +229,7 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     fs::write(project.root.join(SPEC), text).unwrap();
     fs::write(project.root.join("notes.md"), "mine\n").unwrap();
     let mut bridge = Bridge::open(&project);
-    let provider = provider(serve_model());
-    let key = KeyChange::Keep;
-    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    bridge.set_up(&setup(serve_model()));
     bridge.call(Action::InitGit).unwrap();
     let description = "# Make a file".into();
     bridge.call(Action::EnqueueTask { description }).unwrap();

@@ -138,6 +138,40 @@ pub(crate) fn handles(messages: &[Message]) -> Vec<Handle> {
     result
 }
 
+/// The text of a summary, whatever the model made of it: too much is cut, and nothing at all becomes a
+/// line that says so.
+pub(crate) fn notes(text: &str, is_whole: bool, prior: &str, limit: usize) -> String {
+    const CUT: &str = "\n(These notes were cut here.)";
+    const NONE: &str =
+        "\n(There are no notes about what followed. The files and the checks show what was done.)";
+
+    let text = text.trim();
+    let (text, end) = if text.is_empty() {
+        (prior.trim(), NONE)
+    } else if is_whole && text.len() <= limit {
+        return text.to_owned();
+    } else {
+        (text, CUT)
+    };
+    // A small model has a small limit, and then the text matters more than its end.
+    let end = if end.len() * 2 > limit && !text.is_empty() {
+        ""
+    } else {
+        end
+    };
+    let kept = clip(text, limit.saturating_sub(end.len()));
+    // The last line is rarely whole, but it may be the only one.
+    let kept = match kept.rfind('\n') {
+        Some(line) if kept.len() < text.len() || end == CUT => &kept[..line],
+        _ => kept,
+    };
+    clip(format!("{}{end}", kept.trim_end()).trim(), limit).to_owned()
+}
+
+fn clip(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}
+
 fn evicted_value(handle: &Handle) -> Value {
     json!({
         "kind":"evicted_output", "digest":handle.digest,
@@ -271,6 +305,25 @@ mod tests {
         let mut tampered = projection;
         tampered.evicted[0].digest = "0".repeat(64);
         assert!(tampered.apply(&messages).is_err());
+    }
+
+    #[test]
+    fn notes_are_never_empty_or_too_long() {
+        assert_eq!(notes(" All of it.\n", true, "Before.", 100), "All of it.");
+        let cut = notes("First.\nSecond.\nThi", false, "Before.", 100);
+        assert_eq!(cut, "First.\nSecond.\n(These notes were cut here.)");
+        let none = notes("", false, "Before.", 200);
+        assert!(none.starts_with("Before.\n(There are no notes"), "{none}");
+        assert!(notes("", true, "", 200).starts_with("(There are no notes"));
+        // One line may be all there is.
+        assert!(notes("Only this", false, "", 100).starts_with("Only this\n("));
+        for limit in 1..120 {
+            for text in ["", "\u{e9}\u{e9}\u{e9}\n\u{e9}", "word word word\nword"] {
+                let notes = notes(text, false, "Before.\nAnd before.", limit);
+                assert!(notes.len() <= limit, "{limit}: {notes}");
+                assert!(limit < 8 || !notes.trim().is_empty(), "{limit}: {text:?}");
+            }
+        }
     }
 
     #[test]

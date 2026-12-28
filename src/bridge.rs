@@ -9,15 +9,17 @@ use serde::{Deserialize, Serialize};
 mod code;
 mod comments;
 mod extensions;
+mod models;
 mod suggestions;
 
 pub use code::*;
 pub use comments::*;
 pub use extensions::*;
+pub use models::*;
 pub use suggestions::*;
 
 /// Both sides refuse to talk to another version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The longest request line, its newline included. A file that the user edits has up to 1 MiB, and
 /// a byte of it can take six here.
 pub const REQUEST_BYTES: usize = 8 * 1024 * 1024;
@@ -232,6 +234,10 @@ pub enum Command {
     },
     /// Turn the repository graph on in `ferrus.toml`.
     EnableGraph,
+    /// Have Nano work on this many tasks at the same time.
+    SetParallelTasks {
+        count: usize,
+    },
     /// Read the `[checks]` table of `ferrus.toml`.
     ReadChecks,
     /// Replace that table with this TOML. The rest of the file stays as it is.
@@ -258,31 +264,40 @@ pub enum Command {
     SetQueue {
         running: bool,
     },
-    ReadProvider,
-    ReadSuggestionSettings,
-    SaveSuggestionSettings {
-        settings: SuggestionSettings,
-        #[serde(default)]
-        key: KeyChange,
+    /// The providers of this project with the models that they listed last, and the chosen ones.
+    ReadModels,
+    /// Ask the providers for their models. The answer has them too.
+    ListModels {
+        /// One provider, or all.
+        provider: Option<String>,
     },
-    /// Have the model go on with a short example. Nothing is saved.
-    TrySuggestions {
-        settings: SuggestionSettings,
-        #[serde(default)]
-        key: KeyChange,
-    },
+    /// Add a provider, or change the one with this ID.
     SaveProvider {
         provider: Provider,
         #[serde(default)]
         key: KeyChange,
     },
-    /// The chat models of the configured provider, or of the one being configured.
-    ListModels {
-        base_url: Option<String>,
-        /// A key that is not saved yet. Without one, a server that is configured, for Nano or for
-        /// suggestions, gets its saved key.
-        #[serde(default)]
-        key: Option<Secret>,
+    /// A model of it that is in use must be replaced first.
+    RemoveProvider {
+        id: String,
+    },
+    /// Begin to connect a GitHub account. The answer says what to do in a browser.
+    StartSignIn,
+    /// Wait until the user has done so, and save the account. A new sign-in ends an earlier one.
+    FinishSignIn {
+        /// An empty ID adds a provider, and any other one gets the new sign-in.
+        provider: Provider,
+    },
+    StopSignIn,
+    SaveRoles {
+        roles: Roles,
+    },
+    SaveSuggestions {
+        settings: SuggestionSettings,
+    },
+    /// Have the model go on with a short example. Nothing is saved.
+    TrySuggestions {
+        settings: SuggestionSettings,
     },
     ListServers,
     /// Connect to a server that is not saved yet and list its tools.
@@ -429,17 +444,14 @@ pub enum Answer {
     Suggestion {
         text: String,
     },
-    SuggestionSettings {
-        settings: SuggestionSettings,
+    Models {
+        settings: Box<ModelSettings>,
+    },
+    SignIn {
+        sign_in: SignIn,
     },
     TriedSuggestion {
         tried: TriedSuggestion,
-    },
-    Provider {
-        provider: Provider,
-    },
-    Models {
-        models: Vec<String>,
     },
     Servers {
         servers: Vec<McpServer>,
@@ -473,6 +485,8 @@ pub struct ProjectState {
     pub graph_enabled: bool,
     /// Whether `ferrus.toml` has checks. Nothing else tests the work of a task.
     pub has_checks: bool,
+    /// How many tasks Nano may work on at the same time.
+    pub parallel_tasks: usize,
     /// The run of the checks that the user started last.
     pub check_run: Option<CheckRun>,
     /// The specification HQ works on now.
@@ -862,81 +876,6 @@ pub enum DraftOutcome {
     /// Ferrus did not take it, and Nano was told why.
     Failed { text: String },
 }
-
-/// A model, and how much it reasons.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelChoice {
-    pub model: String,
-    /// One of [`REASONING_LEVELS`], or the server's default.
-    pub reasoning_effort: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Provider {
-    pub base_url: String,
-    /// For tasks and ordinary chats.
-    pub executor: ModelChoice,
-    /// For specifications, task drafts, and reviews. None is the same as the Executor.
-    #[serde(default)]
-    pub supervisor: Option<ModelChoice>,
-    /// How many minutes a session may take, its waits for the user included. None is no limit.
-    #[serde(default)]
-    pub session_minutes: Option<u64>,
-    /// How many tokens a session may use, input and output of all requests. None is no limit.
-    #[serde(default)]
-    pub session_tokens: Option<u64>,
-    /// How many requests a session may make. None is no limit.
-    #[serde(default)]
-    pub session_requests: Option<u64>,
-    /// Whether the settings file exists. Ignored when saving.
-    #[serde(default)]
-    pub configured: bool,
-    /// Whether there is an API key for this server. The key itself never comes back. Ignored when
-    /// saving.
-    #[serde(default)]
-    pub has_key: bool,
-}
-
-impl Provider {
-    /// What a new conversation of this kind starts with.
-    pub fn choice(&self, kind: ConversationKind) -> &ModelChoice {
-        match &self.supervisor {
-            Some(own) if kind.is_supervised() => own,
-            _ => &self.executor,
-        }
-    }
-}
-
-/// What saving the provider does with its API key.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyChange {
-    /// Keep the saved key, unless the server is another one: a key is only for its own server.
-    #[default]
-    Keep,
-    Set(Secret),
-    Remove,
-}
-
-/// A credential on its way to the bridge. It stays out of debug output.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret")
-    }
-}
-
-/// Whether two addresses are the same model server, and so may share a key.
-pub fn same_server(a: &str, b: &str) -> bool {
-    let bare = |url: &str| url.trim().trim_end_matches('/').to_owned();
-    bare(a) == bare(b)
-}
-
-pub const REASONING_LEVELS: [&str; 7] =
-    ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// A project of the machine-local registry, as `ferrus projects list --json` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

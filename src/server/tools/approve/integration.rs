@@ -161,20 +161,7 @@ pub(super) async fn merge_trees(
     ours: &str,
     theirs: &str,
 ) -> Result<String> {
-    // Older Git versions require commit operands for merge-tree --write-tree.
-    // Give both sides the explicit baseline as their common parent.
-    let baseline_commit = commit_tree(project_root, baseline, None, "baseline").await?;
-    let ours_commit = commit_tree(project_root, ours, Some(&baseline_commit), "canonical").await?;
-    let theirs_commit =
-        commit_tree(project_root, theirs, Some(&baseline_commit), "submitted").await?;
-    let output = approval_git_command()
-        .arg("-C")
-        .arg(project_root)
-        .args(["merge-tree", "--write-tree", "--messages"])
-        .arg(ours_commit)
-        .arg(theirs_commit)
-        .output()
-        .await?;
+    let output = run_merge(project_root, baseline, ours, theirs, &["--messages"]).await?;
     // Git reserves this code for conflicts.
     let conflicts = output.status.code() == Some(1);
     git_stdout(output, "three-way merge approved task").map_err(|error| {
@@ -184,6 +171,31 @@ pub(super) async fn merge_trees(
             error
         }
     })
+}
+
+pub(super) async fn run_merge(
+    project_root: &Path,
+    baseline: &str,
+    ours: &str,
+    theirs: &str,
+    options: &[&str],
+) -> Result<Output> {
+    // Older Git versions require commit operands for merge-tree --write-tree.
+    // Give both sides the explicit baseline as their common parent.
+    let baseline_commit = commit_tree(project_root, baseline, None, "baseline").await?;
+    let ours_commit = commit_tree(project_root, ours, Some(&baseline_commit), "canonical").await?;
+    let theirs_commit =
+        commit_tree(project_root, theirs, Some(&baseline_commit), "submitted").await?;
+    let output = approval_git_command()
+        .arg("-C")
+        .arg(project_root)
+        .args(["merge-tree", "--write-tree"])
+        .args(options)
+        .arg(ours_commit)
+        .arg(theirs_commit)
+        .output()
+        .await?;
+    Ok(output)
 }
 
 #[derive(Debug)]

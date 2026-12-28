@@ -1,23 +1,26 @@
-//! The settings of a project: the model, its checks, its language and MCP servers, and its skills.
+//! The settings of a project: its models, its tasks and checks, its language and MCP servers, and its skills.
 
 use crate::{project::Project, theme::Colors, ui};
-use gpui::{Context, Entity, ScrollHandle, Window, div, prelude::*, px};
+use gpui::{Context, Entity, ScrollHandle, Subscription, Window, div, prelude::*, px};
 use gpui_component::scroll::ScrollableElement;
 
 mod checks;
 mod code;
 mod key;
 mod model;
-mod provider;
+mod providers;
+mod roles;
 mod servers;
 mod skills;
 mod suggestions;
+mod tasks;
 
 const WIDTH: f32 = 680.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Model,
+    Models,
+    Tasks,
     Checks,
     Code,
     Servers,
@@ -27,41 +30,47 @@ enum Tab {
 pub struct Settings {
     tab: Tab,
     scroll: ScrollHandle,
-    provider: Entity<provider::ProviderSettings>,
+    project: Entity<Project>,
+    providers: Entity<providers::ProviderList>,
+    roles: Entity<roles::RoleSettings>,
     suggestions: Entity<suggestions::SuggestionForm>,
+    tasks: Entity<tasks::TaskSettings>,
     checks: Entity<checks::ChecksSettings>,
     code: Entity<code::CodeSettings>,
     servers: Entity<servers::ServerSettings>,
     skills: Entity<skills::SkillSettings>,
+    _changes: Subscription,
 }
 
 impl Settings {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            tab: Tab::Model,
+            tab: Tab::Models,
             scroll: ScrollHandle::new(),
-            provider: cx.new(|cx| provider::ProviderSettings::new(project.clone(), window, cx)),
+            _changes: cx.observe(&project, |_, _, cx| cx.notify()),
+            providers: cx.new(|cx| providers::ProviderList::new(project.clone(), cx)),
+            roles: cx.new(|cx| roles::RoleSettings::new(project.clone(), window, cx)),
             suggestions: cx.new(|cx| suggestions::SuggestionForm::new(project.clone(), window, cx)),
+            tasks: cx.new(|cx| tasks::TaskSettings::new(project.clone(), cx)),
             checks: cx.new(|cx| checks::ChecksSettings::new(project.clone(), window, cx)),
             code: cx.new(|cx| code::CodeSettings::new(project.clone(), cx)),
             servers: cx.new(|cx| servers::ServerSettings::new(project.clone(), window, cx)),
-            skills: cx.new(|cx| skills::SkillSettings::new(project, window, cx)),
+            skills: cx.new(|cx| skills::SkillSettings::new(project.clone(), window, cx)),
+            project,
         }
     }
 
     /// The page is about to be shown.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.provider
-            .update(cx, |provider, cx| provider.open(window, cx));
-        self.suggestions
-            .update(cx, |suggestions, cx| suggestions.open(window, cx));
+        self.project
+            .update(cx, |project, cx| project.refresh_models(cx));
         self.checks.update(cx, |checks, cx| checks.open(window, cx));
         self.code.update(cx, |code, cx| code.open(window, cx));
     }
 
     /// The model for suggestions is at the end of its tab.
     pub fn choose_suggestions(&mut self) {
-        self.tab = Tab::Model;
+        self.tab = Tab::Models;
         self.scroll.scroll_to_bottom();
     }
 
@@ -79,7 +88,8 @@ impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors();
         let tabs = [
-            (Tab::Model, "Model"),
+            (Tab::Models, "Models"),
+            (Tab::Tasks, "Tasks"),
             (Tab::Checks, "Checks"),
             (Tab::Code, "Language servers"),
             (Tab::Servers, "MCP servers"),
@@ -110,13 +120,22 @@ impl Render for Settings {
                 .child(label)
         });
         let body = match self.tab {
-            Tab::Model => div()
-                .flex()
-                .flex_col()
-                .gap_6()
-                .child(self.provider.clone())
-                .child(self.suggestions.clone())
-                .into_any_element(),
+            Tab::Models => {
+                let settings = self.project.read(cx).models.as_ref();
+                let has_providers = settings.is_some_and(|own| !own.providers.is_empty());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(self.providers.clone())
+                    // Without one there is no model to choose.
+                    .when(has_providers, |page| {
+                        page.child(self.roles.clone())
+                            .child(self.suggestions.clone())
+                    })
+                    .into_any_element()
+            }
+            Tab::Tasks => self.tasks.clone().into_any_element(),
             Tab::Checks => self.checks.clone().into_any_element(),
             Tab::Code => self.code.clone().into_any_element(),
             Tab::Servers => self.servers.clone().into_any_element(),

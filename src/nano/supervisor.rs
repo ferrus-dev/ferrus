@@ -10,7 +10,7 @@ use super::{
     journal::{FileJournal, Journal, Quotas},
     native::NativeTools,
     provider::Provider,
-    providers::openai::OpenAi,
+    providers::client::ModelClient,
     replay::saves_definition,
     session::*,
     tools::*,
@@ -774,7 +774,7 @@ async fn run_bound(
     let (mut engine, input) = prepare(
         definition,
         limits,
-        OpenAi::new(settings)?,
+        ModelClient::new(settings)?,
         native,
         journal,
         Approver::Terminal(approvals),

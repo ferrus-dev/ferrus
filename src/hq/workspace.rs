@@ -1,6 +1,7 @@
 //! Prepare isolated Executor worktrees and persist the baseline used to isolate task changes.
 
 use super::*;
+use crate::server::tools::approve::{self, Renewal};
 
 #[derive(Debug, Clone)]
 pub(super) struct ExecutorWorkspace {
@@ -133,6 +134,29 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
     })
 }
 
+/// Bring the present files of the project into the worktree of a task that comes back, and have the task
+/// start from them. Says in which files both changed the same places.
+pub(super) async fn renew_executor_workspace(
+    context: &crate::project::RuntimeTaskContext,
+    project_root: &Path,
+) -> Result<Vec<String>> {
+    let task_id = &context.task_id;
+    let data_dir = crate::project::current_project_data_dir().await?;
+    let worktree = data_dir.join("worktrees").join(task_id);
+    let Renewal {
+        baseline,
+        conflicts,
+    } = approve::renew_worktree(context, project_root, &worktree).await?;
+    // Only now: a baseline that is ahead of the files would make the next patch take changes back.
+    let path = executor_workspace_baseline_path(&data_dir, task_id);
+    write_executor_workspace_baseline_tree(&path, &baseline).await?;
+    crate::project::pin_executor_baseline_tree(project_root, task_id, &baseline).await?;
+    // The graph of the old baseline does not fit any more. The next dispatch builds one.
+    let none = crate::project::RepositoryViewReference::default();
+    crate::project::record_task_repository_view(task_id, &none).await?;
+    Ok(conflicts)
+}
+
 async fn cleanup_failed_executor_workspace(
     project_root: &Path,
     data_dir: &Path,
@@ -216,14 +240,18 @@ async fn write_executor_workspace_baseline_tree(path: &Path, baseline_tree: &str
             .with_context(|| format!("Failed to create {}", parent.display()))?;
     }
 
-    tokio::fs::write(path, format!("{baseline_tree}\n"))
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to write executor workspace baseline {}",
-                path.display()
-            )
-        })
+    // Without a whole file here the worktree would be discarded, with the work in it.
+    let next = path.with_extension("next");
+    let written = async {
+        tokio::fs::write(&next, format!("{baseline_tree}\n")).await?;
+        tokio::fs::rename(&next, path).await
+    };
+    written.await.with_context(|| {
+        format!(
+            "Failed to write executor workspace baseline {}",
+            path.display()
+        )
+    })
 }
 
 async fn persist_executor_workspace_baseline(

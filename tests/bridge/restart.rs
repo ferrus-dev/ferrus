@@ -1,7 +1,7 @@
 //! What becomes of the work of an Executor: it reaches the project without a review, it comes back, or
 //! the user starts it again from the files it left.
 
-use super::*;
+use super::{parallel_tests as parallel, *};
 
 /// Leaves what Cargo does. Nothing in the project says that Git is to ignore it.
 const BUILD: &str = "echo half | tee made.txt; mkdir -p target/debug; echo app > target/debug/app; echo 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG";
@@ -26,6 +26,8 @@ pub(super) fn work(body: &Value) -> Option<Value> {
         } else if task.contains("# Make the checks pass") {
             assert!(task.contains("grep -q ready state.txt"), "{task}");
             "echo ready > state.txt; echo half"
+        } else if let Some(command) = parallel::command(&task) {
+            command
         } else if again {
             "cat made.txt"
         } else {
@@ -50,21 +52,14 @@ pub(super) fn work(body: &Value) -> Option<Value> {
 }
 
 /// A project with one task for the scripted Executor.
-pub(super) fn with_task(provider: Provider) -> (Project, Bridge) {
+pub(super) fn with_task(setup: &Setup) -> (Project, Bridge) {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    bridge.call(save(provider)).unwrap();
+    bridge.set_up(setup);
     bridge.call(Action::InitGit).unwrap();
     let description = "# Make a file".into();
     bridge.call(Action::EnqueueTask { description }).unwrap();
     (project, bridge)
-}
-
-fn save(provider: Provider) -> Action {
-    Action::SaveProvider {
-        provider,
-        key: KeyChange::Keep,
-    }
 }
 
 /// Start the task again, and wait until its failure is gone.
@@ -102,11 +97,9 @@ pub(super) fn ends(bridge: &mut Bridge, status: &str) {
 
 #[test]
 fn a_failed_task_is_started_again_from_the_files_it_left() {
-    let limited = Provider {
-        session_requests: Some(1),
-        ..provider(serve_model())
-    };
-    let (project, mut bridge) = with_task(limited.clone());
+    let mut limits = setup(serve_model());
+    limits.roles.session_requests = Some(1);
+    let (project, mut bridge) = with_task(&limits);
     bridge.call(Action::EnableGraph).unwrap();
     let refusal = bridge.call(restart()).unwrap_err();
     assert!(refusal.contains("t-001 is pending"), "{refusal}");
@@ -122,11 +115,8 @@ fn a_failed_task_is_started_again_from_the_files_it_left() {
     assert!(worktree.join("target/debug/app").exists());
     fs::write(worktree.join(".gitignore"), ".ferrus/\n").unwrap();
 
-    let unlimited = Provider {
-        session_requests: None,
-        ..limited
-    };
-    bridge.call(save(unlimited)).unwrap();
+    limits.roles.session_requests = None;
+    bridge.set_up(&limits);
     start_again(&mut bridge);
     ends(&mut bridge, "complete");
     let made = fs::read_to_string(project.root.join("made.txt")).unwrap();
@@ -145,7 +135,7 @@ fn a_failed_task_is_started_again_from_the_files_it_left() {
 
 #[test]
 fn work_that_does_not_fit_the_project_comes_back() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     // Git ignores one of the two files, so the worktree does not have it and its checks pass.
     let block = project.root.join("block");
     fs::write(&block, "").unwrap();
@@ -178,7 +168,7 @@ fn work_that_does_not_fit_the_project_comes_back() {
 
 #[test]
 fn a_failure_of_the_host_is_no_work_for_the_executor() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     // Git cannot take a snapshot of the project with the worktrees of Ferrus in it.
     fs::remove_file(project.root.join(".gitignore")).unwrap();
     bridge.call(Action::SetQueue { running: true }).unwrap();
@@ -198,7 +188,7 @@ fn a_failure_of_the_host_is_no_work_for_the_executor() {
 
 #[test]
 fn closing_the_project_finishes_an_integration_that_has_begun() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     let block = project.root.join("block");
     fs::write(&block, "").unwrap();
     fs::write(project.root.join(".gitignore"), "block\n.ferrus/\n").unwrap();

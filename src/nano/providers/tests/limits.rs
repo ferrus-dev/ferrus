@@ -10,7 +10,7 @@ async fn context_error_after_a_long_message_keeps_its_typed_limit() {
         serde_json::to_string(&"secret-detail".repeat(7000)).unwrap()
     );
     let (url, server) = server(vec![reply]).await;
-    let mut provider = OpenAi::new(config(&url)).unwrap();
+    let mut provider = ModelClient::new(config(&url)).unwrap();
     let error = provider.start(request()).await.unwrap_err();
     assert_eq!(error.kind, ProviderErrorKind::ContextOverflow);
     assert_eq!(
@@ -30,7 +30,7 @@ fn advertised_tools_are_bounded_by_context_not_generated_call_count() {
         cfg.max_tool_calls = max_tool_calls;
         cfg.context_tokens = Some(32_768);
         let context_tokens = cfg.context_tokens.unwrap();
-        let provider = OpenAi::new(cfg).unwrap();
+        let provider = ModelClient::new(cfg).unwrap();
         let mut request = request();
         request.tools = (0..=max_tool_calls)
             .map(|index| ToolDescriptor {
@@ -57,7 +57,7 @@ fn advertised_tools_are_bounded_by_context_not_generated_call_count() {
 async fn unknown_context_does_not_limit_engine_requests_to_the_old_default() {
     let (url, server) = server(vec![Reply::stream(FINAL)]).await;
     let directory = TempDir::new().unwrap();
-    let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
     engine.set_system_prompt("Host policy").unwrap();
     let text = "x".repeat(40_000);
     let end = engine
@@ -97,7 +97,11 @@ async fn transient_failures_charge_only_the_effective_output_cap() {
     let output_cap = 4096;
     let mut cfg = cfg;
     cfg.max_output_tokens = Some(output_cap);
-    let mut engine = engine_with_limits(OpenAi::new(cfg).unwrap(), &directory, Limits::default());
+    let mut engine = engine_with_limits(
+        ModelClient::new(cfg).unwrap(),
+        &directory,
+        Limits::default(),
+    );
     let end = engine
         .run(
             SessionCommand::Start {

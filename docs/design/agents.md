@@ -28,7 +28,8 @@ profiles, and direct HQ workspace conversations. Its runtime and adapters stay u
   with `load_instructions`. Managed runs keep the instruction documents their profile selects.
 - `ferrus-nano` is a separate trusted-local host, headless or interactive: no registration, task lease,
   or `ferrus.db`. It shares the core tools and contracts; its completion is separate from submit.
-- Keep svir request and stream types inside `src/nano/providers/`. The Engine owns retries, budgets,
+- Keep svir request and stream types inside `src/nano/providers/`. One client (`providers/client.rs`) serves all
+  APIs; what an API wants back of its own answers is in `client/history.rs`. The Engine owns retries, budgets,
   tool effects, and journal contracts. Preserve typed non-secret transport diagnostics and the existing
   continuation format; see the [provider contract](../ferrus-nano/ferrus-nano-provider.md).
 

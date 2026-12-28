@@ -8,7 +8,7 @@ use crate::{
             FinishReason, Message, ModelChoice, ModelRequest, Provider, ProviderError,
             ProviderErrorKind, ProviderEvent, ReasoningEffort,
         },
-        providers::openai::OpenAi,
+        providers::client::ModelClient,
     },
 };
 use anyhow::{Context, Result, bail};
@@ -56,10 +56,11 @@ async fn ask(request: &str) -> Result<String> {
     let config = load_config(&config_path(None)?, Role::Supervisor, None)
         .context("Set up the model in Settings first")?;
     let own = ModelChoice {
+        provider: config.access.id.clone(),
         model: config.model.clone(),
         reasoning_effort: config.reasoning_effort,
     };
-    let mut provider = OpenAi::new(config)?;
+    let mut provider = ModelClient::new(config)?;
     let mut quick = true;
     let mut correction = String::new();
     let mut attempt = 0;
@@ -96,7 +97,7 @@ async fn ask(request: &str) -> Result<String> {
     }
 }
 
-async fn complete(provider: &mut OpenAi, request: String) -> Result<String, ProviderError> {
+async fn complete(provider: &mut ModelClient, request: String) -> Result<String, ProviderError> {
     provider
         .start(ModelRequest {
             messages: vec![

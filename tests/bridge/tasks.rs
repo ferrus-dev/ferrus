@@ -17,13 +17,7 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
     )
     .unwrap();
     let mut bridge = Bridge::open(&project);
-    let provider = provider(serve_model());
-    bridge
-        .call(Action::SaveProvider {
-            provider,
-            key: KeyChange::Keep,
-        })
-        .unwrap();
+    bridge.set_up(&setup(serve_model()));
     let start = |milestones: &[&str]| Action::StartConversation {
         kind: ConversationKind::Tasks,
         spec: Some(PARTS.into()),

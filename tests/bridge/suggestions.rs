@@ -105,19 +105,18 @@ fn answer(kind: Kind, mut stream: TcpStream, seen: &mpsc::Sender<Seen>) {
     );
 }
 
-fn settings(base_url: &str, model: &str) -> SuggestionSettings {
+/// Settings for a model of this server, which the project gets first.
+fn settings(bridge: &mut Bridge, base_url: &str, model: &str) -> SuggestionSettings {
+    let provider = Provider {
+        base_url: base_url.into(),
+        ..Provider::default()
+    };
+    let key = KeyChange::Set(Secret("fixture-key".into()));
     SuggestionSettings {
         enabled: true,
-        base_url: Some(base_url.into()),
+        provider: bridge.save_provider(provider, key).unwrap(),
         model: model.into(),
         ..SuggestionSettings::default()
-    }
-}
-
-fn save(settings: &SuggestionSettings) -> Action {
-    Action::SaveSuggestionSettings {
-        settings: settings.clone(),
-        key: KeyChange::Set(Secret("fixture-key".into())),
     }
 }
 
@@ -156,15 +155,14 @@ fn a_model_goes_on_between_two_texts() {
     assert_eq!(bridge.state.suggestions, None);
     assert_eq!(bridge.call(suggest("a.rs", "a")), suggestion(""));
 
-    let saved = bridge
-        .call(save(&settings(&url, "Qwen2.5-Coder-1.5B")))
-        .unwrap();
-    let said = serde_json::to_string(&saved).unwrap();
-    assert!(said.contains(r#""has_key":true"#) && !said.contains("fixture-key"));
-    let own = Some(Suggesting {
+    let settings = settings(&mut bridge, &url, "Qwen2.5-Coder-1.5B");
+    let own = settings.provider.clone();
+    let saved = bridge.models(Action::SaveSuggestions { settings }).unwrap();
+    assert!(saved.providers[0].has_key && saved.suggestions.enabled);
+    let alone = Some(Suggesting {
         shares_server: false,
     });
-    bridge.until(|state| state.suggestions == own);
+    bridge.until(|state| state.suggestions == alone);
     let area = "fn area() {\n    let a = ";
     assert_eq!(
         bridge.call(suggest("a.rs", area)),
@@ -196,25 +194,10 @@ fn a_model_goes_on_between_two_texts() {
     bridge.wait(ended(second));
     assert_eq!(seen.recv_timeout(PATIENCE).unwrap().0, "closed");
 
-    // The key goes to its own server when that is asked for its models.
-    let models = |base_url: &str| Action::ListModels {
-        base_url: Some(base_url.into()),
-        key: None,
-    };
-    let own = Ok(Answer::Models {
-        models: vec!["own".into()],
-    });
-    assert_eq!(bridge.call(models(&url)), own);
-    let (other, _seen) = serve(Kind::Plain);
-    assert_eq!(
-        bridge.call(models(&other)),
-        Ok(Answer::Models { models: vec![] })
-    );
-
-    // The server of Nano, which is the same one now.
-    let provider = provider(url.clone());
-    let key = KeyChange::Keep;
-    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    // The Executor has the same server now.
+    let mut roles = setup(url).roles;
+    roles.executor.provider = own;
+    bridge.call(Action::SaveRoles { roles }).unwrap();
     let shared = Some(Suggesting {
         shares_server: true,
     });
@@ -230,10 +213,9 @@ fn each_server_is_asked_as_it_can_answer() {
         let (url, seen) = serve(kind);
         let settings = SuggestionSettings {
             way,
-            ..settings(&url, model)
+            ..settings(&mut bridge, &url, model)
         };
-        let key = KeyChange::Set(Secret("fixture-key".into()));
-        let answer = bridge.call(Action::TrySuggestions { settings, key });
+        let answer = bridge.call(Action::TrySuggestions { settings });
         let seen: Vec<_> = seen.try_iter().collect();
         assert!(seen.iter().all(|(_, has_key, _)| *has_key));
         let answer = answer.map(|answer| match answer {

@@ -1,8 +1,16 @@
-# Nano Chat Completions Provider
+# Nano Model Providers
 
-The first inference adapter targets **LM Studio's OpenAI-compatible
-`POST /v1/chat/completions` streaming API**. It is opt-in through the `nano-openai`
-Cargo feature. This implements #75; [CLI/HQ launch](ferrus-nano-launch.md) is implemented in #80.
+Nano asks a model over one of three streaming APIs. It is opt-in through the `nano-openai` Cargo feature.
+
+| API | Used for |
+|---|---|
+| `POST /v1/chat/completions` | Any server in `nano.toml`, first of all LM Studio, and some models of Copilot |
+| `POST /v1/responses` | OpenAI, and some models of Copilot |
+| `POST /v1/messages` | Anthropic, and some models of Copilot |
+
+A settings file names a server with Chat Completions. The others belong to the providers of a project in the
+[desktop application](../desktop.md#settings), and are described [below](#services). What this page says of
+settings, limits, retries, and journals applies to all of them.
 An OpenAI-compatible label alone does not establish endpoint or model compatibility.
 
 svir encodes requests, classifies provider statuses, and decodes streaming
@@ -11,7 +19,7 @@ and typed diagnostics. Engine retries and journal formats stay under Nano's cont
 
 ## Host configuration
 
-The native launcher explicitly loads `nano::config::Config` and constructs `OpenAi`.
+The native launcher explicitly loads `nano::config::Config` and constructs `ModelClient`.
 Selecting Nano in HQ or registration validates its host-local settings and credential.
 Other Ferrus backends, MCP, graph, and memory paths do not initialize this provider.
 No model is selected automatically.
@@ -61,9 +69,10 @@ The adapter neither reads API keys from environment variables nor exports them t
 tool/MCP child environments. It never stores key contents or credential paths in
 session records. Unknown settings, including inline `api_key`, fail explicitly.
 
-The [desktop application](../desktop.md#settings) can save a key: it writes a private `nano-key-*` file
-beside the settings and points `api_key_file` to it. The model for [suggestions](../desktop.md#suggestions) in
-its editor has settings of its own, and Nano does not read them.
+The [desktop application](../desktop.md#settings) keeps the providers of a project, with their keys, in an
+encrypted file of that project, and does not change this one. Older builds of it wrote a private `nano-key-*` file
+beside the settings and pointed `api_key_file` to it. From this file its sessions still take what is not about a
+provider, such as `request_timeout_ms` and `mcp_config_file`, and the rest only for the same server.
 
 HTTP is permitted only on loopback; other hosts require HTTPS, with certificates verified
 against the operating system's trust store. The base URL must
@@ -112,9 +121,11 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
 
 ## Protocol and budgets
 
+The first points are about Chat Completions, and the rest about every API.
+
 - Text-only Chat Completions messages, JSON function schemas, one choice, `max_tokens`,
   and optional `stream_options.include_usage` are supported. A tool-capable loaded
-  model is required. Responses API, audio, images, deprecated function calls,
+  model is required. Audio, images, deprecated function calls,
   refusal/content-filter completion, and unknown delta features fail explicitly.
 - SSE framing supports LF/CRLF, split UTF-8, split function names/arguments, multiple
   indexed calls, comments, and a separate trailing usage event. Calls become executable
@@ -139,6 +150,8 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   response headers and each subsequent read; receiving bytes resets that timeout.
   An active stream can exceed it while the model generates a long response or patch;
   connection establishment is capped at the smaller of 10 seconds and that timeout.
+  When a project runs several Executors at once, the wait is that many times as long: a server
+  that answers one request at a time is silent to the others.
   The engine's independent byte, optional elapsed time, turn, token, and tool budgets still apply.
 - Context admission conservatively counts serialized request bytes as tokens and
   reserves output space. Optionally configure `context_tokens` to match the loaded model's
@@ -156,12 +169,48 @@ Bearer tokens. See [LM Studio authentication](https://lmstudio.ai/docs/developer
   Failed requests consume their reserved input/output budget as estimates; completed
   provider usage remains separate. No adapter-local retries can duplicate effects.
 - Started records contain the validated model, API identity, base URL, and effective
-  provider settings. Model failure records contain typed error codes and optional
-  non-secret transport diagnostics: HTTP status, unexpected content type, or SSE failure.
+  provider settings. For a provider of a project its ID stands in place of the base URL.
+  Model failure records contain typed error codes and optional non-secret transport diagnostics: HTTP status, unexpected content type, or SSE failure.
   The same evidence is logged to stderr and captured in HQ's scoped agent log, without
   response bodies, headers, or credentials. For HTTP 400/422, check the server's request
   validation diagnostics, including the selected model and tool schemas. Existing
   version-1 journals without these optional fields remain readable.
+
+## Services
+
+GitHub Copilot, Anthropic, and OpenAI are reached with the same client. What differs:
+
+- They add fields to their answers at any time, so an unknown one is not an error, unlike with a server.
+- Nano sends no `temperature` to them.
+- A model of Copilot has the API that its list names, in the order Messages, Responses, Chat Completions. Copilot
+  has Chat Completions and Responses without `/v1`. It gets the version of its API, and `x-initiator`: `user` when
+  the last message is from the user, and `agent` when it is the result of a tool. Ferrus names itself in
+  `User-Agent`.
+- Copilot marks the models that an account may choose with `model_picker_enabled`. For some plans it marks none.
+  Then the list has the models without a price, which answer when they are asked, and those with the policy
+  `enabled`. This rests on what users of other tools have reported, since GitHub does not document it.
+- `auto` is a model of Copilot that is not in its list. `POST /auto` gets the last message of the user, 8000
+  characters at most, and names a model and a token that go with every request until the token ends. A request that
+  is refused for good has the model picked again. The journal names the model `auto`, and the reasoning that goes
+  back belongs to the model that was picked.
+- The longest answer of a model bounds `max_tokens`, if the list of the provider says it.
+- For Claude, `minimal` reasoning is sent as `low`, since it has no such level. Prompt caching is requested for
+  five minutes; the other APIs cache without being asked.
+- When a model refuses to answer, what it says is the answer, and its tool calls do not count.
+- `context_tokens` is not set from the list of models. Nano counts bytes as tokens, and would shorten the history
+  far too early.
+
+### Reasoning that goes back
+
+These APIs return the reasoning signed or encrypted, and want it back with the next request. The journal keeps it as
+the continuation of a response: `blocks`, with the API, provider, and model it is from. Another model never gets it.
+
+Claude also ties a block to everything before it, the system prompt and the tools included, and [refuses a
+request][prefix] in which that has changed. Nano shortens old results and sums up long sessions. So each response has
+a digest of the messages it answered, and its reasoning goes back only behind the same ones. After a change the
+reasoning of later answers is left out, and the next answers start anew.
+
+[prefix]: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
 
 ## System policy and task input
 

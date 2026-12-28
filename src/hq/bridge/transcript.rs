@@ -22,7 +22,7 @@ pub(super) struct Shown {
     records: Records,
     reset: bool,
     progress: Progress,
-    model: Option<ModelChoice>,
+    pub(super) model: Option<ModelChoice>,
     tokens: u64,
     live: bool,
     rejected: Option<String>,
@@ -174,7 +174,7 @@ fn model_of(event: &SessionEvent) -> Option<ModelChoice> {
         SessionEvent::ModelChosen { choice } => choice.clone(),
         _ => return None,
     };
-    Some(shown(choice.model, choice.reasoning_effort))
+    Some(shown(choice))
 }
 
 fn activity_of(event: &SessionEvent) -> Option<Activity> {

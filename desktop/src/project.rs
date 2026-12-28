@@ -8,7 +8,7 @@ use crate::{
 };
 use ferrus::bridge::{
     Activity, Answer, Command, ConversationKind, Diagnostic, Event, Level, Milestone, ModelChoice,
-    ProjectState, Provider, Run, Subject,
+    ModelSettings, ProjectState, Run, Subject,
 };
 use futures::StreamExt;
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity, Window};
@@ -21,9 +21,12 @@ pub struct Project {
     pub info: ferrus::bridge::Project,
     pub state: Option<ProjectState>,
     pub chat: Conversation,
-    /// The Nano settings and the models of the server, as a conversation page last read them.
-    pub provider: Option<Provider>,
-    pub models: Vec<String>,
+    /// The providers with their models, and what uses which.
+    pub models: Option<ModelSettings>,
+    /// Why they cannot be read, such as a Keychain that stayed closed.
+    pub models_problem: Option<String>,
+    /// How many times the providers are being asked now.
+    listing: usize,
     /// Why the project cannot be used, once its process has ended.
     pub failure: Option<SharedString>,
     ferrus: Ferrus,
@@ -67,8 +70,9 @@ impl Project {
             info,
             state: None,
             chat: Conversation::default(),
-            provider: None,
-            models: Vec::new(),
+            models: None,
+            models_problem: None,
+            listing: 0,
             failure: None,
             ferrus,
             link: None,
@@ -184,41 +188,59 @@ impl Project {
         .detach();
     }
 
-    /// Read the Nano settings and the models of the server again.
+    /// Read the settings of the models, and ask the providers for their models again.
     pub fn refresh_models(&mut self, cx: &mut Context<Self>) {
-        let provider = self.request(Command::ReadProvider);
-        let models = self.request(Command::ListModels {
-            base_url: None,
-            key: None,
-        });
+        let read = self.request(Command::ReadModels);
+        let listed = self.request(Command::ListModels { provider: None });
+        self.listing += 1;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Ok(Answer::Provider { provider }) = provider.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.provider = Some(provider);
-                    cx.notify();
-                });
-            }
-            // Without a list the model in use is the only choice. Settings say what is wrong.
-            let models = match models.await {
-                Ok(Answer::Models { models }) => models,
-                _ => Vec::new(),
-            };
+            // What they listed last is there at once.
+            let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.models = models;
-                cx.notify();
+                this.models_problem = this.take_models(read, cx).err();
+            });
+            let listed = listed.await;
+            let _ = this.update(cx, |this, cx| {
+                this.listing -= 1;
+                let _ = this.take_models(listed, cx);
             });
         })
         .detach();
     }
 
+    /// Whether the providers are being asked for their models.
+    pub fn is_listing(&self) -> bool {
+        self.listing > 0
+    }
+
+    /// Every command about models answers with all their settings.
+    fn take_models(&mut self, answer: Reply, cx: &mut Context<Self>) -> Result<(), String> {
+        cx.notify();
+        let Answer::Models { mut settings } = answer? else {
+            return Err("ferrus did not answer with the models".into());
+        };
+        // The first change makes a file, which has no lists yet. They are being asked for.
+        for provider in &mut settings.providers {
+            let last = self.models.as_ref();
+            let last = last.and_then(|last| last.provider(&provider.id));
+            let same = last.filter(|last| last.base_url == provider.base_url);
+            if let Some(last) = same.filter(|_| provider.models.is_empty()) {
+                provider.models.clone_from(&last.models);
+            }
+        }
+        self.models = Some(*settings);
+        Ok(())
+    }
+
     /// The model of the conversation on screen: chosen, in use, or the one it will start with.
     pub fn model(&self) -> Option<&ModelChoice> {
-        let settings = self.provider.as_ref().filter(|saved| saved.configured);
+        let settings = self.models.as_ref().filter(|settings| settings.is_ready());
         self.chat
             .choice
             .as_ref()
             .or(self.chat.model.as_ref())
-            .or(settings.map(|saved| saved.choice(self.chat.kind)))
+            .or(settings.map(|settings| settings.roles.choice(self.chat.kind)))
     }
 
     /// Use another model in this conversation only. One that has not started keeps it until then.
@@ -513,7 +535,7 @@ impl Project {
     }
 }
 
-/// All open projects. They share the model server of Nano.
+/// All open projects. They can have the same model server.
 #[derive(Default)]
 struct Opened(Vec<WeakEntity<Project>>);
 
@@ -550,6 +572,33 @@ pub fn ask<V: 'static>(
         });
     })
     .detach();
+}
+
+/// Change something about the models on behalf of a view, which learns whether that was possible.
+pub fn change_models<V: 'static>(
+    project: &Entity<Project>,
+    command: Command,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Result<(), String>, &mut Window, &mut Context<V>) + 'static,
+) {
+    let changed = project.clone();
+    ask(
+        project,
+        command,
+        window,
+        cx,
+        move |this, answer, window, cx| {
+            let done = changed.update(cx, |project, cx| {
+                let done = project.take_models(answer, cx);
+                if done.is_ok() {
+                    project.refresh_models(cx);
+                }
+                done
+            });
+            then(this, done, window, cx);
+        },
+    );
 }
 
 /// Unique among the messages of one conversation, across restarts of the application.

@@ -41,7 +41,7 @@ fn a_session_has_no_time_limit_until_one_is_configured() {
 async fn context_overflow_ends_the_session_without_retrying_or_executing_tools() {
     let (url, server) = server(vec![Reply::failure(400, "context_length_exceeded")]).await;
     let directory = TempDir::new().unwrap();
-    let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
     let end = engine
         .run(
             SessionCommand::Start {
@@ -72,7 +72,7 @@ async fn oversized_http_error_preserves_response_limit_and_status() {
     let (url, server) = server(vec![reply]).await;
     let mut cfg = config(&url);
     cfg.event_bytes = 256;
-    let mut provider = OpenAi::new(cfg).unwrap();
+    let mut provider = ModelClient::new(cfg).unwrap();
     let error = provider.start(request()).await.unwrap_err();
     assert_eq!(error.kind, ProviderErrorKind::ResponseLimit);
     assert_eq!(
@@ -97,7 +97,7 @@ async fn retries_and_truncated_streams_share_budget_without_duplicate_effects() 
         ])
         .await;
         let directory = TempDir::new().unwrap();
-        let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+        let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
         let end = engine
             .run(
                 SessionCommand::Start {
@@ -132,7 +132,7 @@ async fn active_stream_still_consumes_the_engine_elapsed_budget() {
     cfg.request_timeout_ms = 10_000;
     let directory = TempDir::new().unwrap();
     let mut engine = engine_with_limits(
-        OpenAi::new(cfg).unwrap(),
+        ModelClient::new(cfg).unwrap(),
         &directory,
         Limits {
             elapsed_ms: Some(1000),

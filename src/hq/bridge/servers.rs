@@ -1,13 +1,13 @@
 //! The MCP servers of a project: listed with the user's own, edited in the project's file.
 
-use super::provider::replace_private;
 use crate::nano::{
-    agent::config_path,
+    agent::host_config_path,
     config::Config,
     mcp::{
         config::{self as mcp, MAX_SERVERS, ServerConfig, project_config},
         probe::probe as list_tools,
     },
+    private::replace as replace_private,
 };
 use anyhow::{Context, Result, ensure};
 use ferrus::bridge::{Endpoint, McpServer, McpTool};
@@ -118,7 +118,7 @@ fn own(data_dir: &Path) -> Result<Vec<ServerConfig>> {
 
 /// The servers of `mcp_config_file`, the user's own file for every project.
 fn global() -> Result<Vec<ServerConfig>> {
-    let path = config_path(None)?;
+    let path = host_config_path()?;
     if !path.try_exists()? {
         return Ok(Vec::new());
     }

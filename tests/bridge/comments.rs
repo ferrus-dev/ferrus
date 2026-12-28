@@ -60,7 +60,7 @@ fn now(bridge: &mut Bridge) -> String {
 
 #[test]
 fn comments_become_a_task_that_the_executor_does() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     let first = comment("one", "Say whole.\n\n# Not a heading");
     save(&mut bridge, std::slice::from_ref(&first));
     assert_eq!(details(&mut bridge).comments, [first.clone()]);
@@ -149,7 +149,7 @@ fn comments_become_a_task_that_the_executor_does() {
 
 #[test]
 fn the_user_edits_a_file_and_sees_it_among_the_changes() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     bridge.call(Action::SetQueue { running: true }).unwrap();
     ends(&mut bridge, "complete");
     let path = || "made.txt".to_owned();
@@ -189,7 +189,7 @@ fn the_user_edits_a_file_and_sees_it_among_the_changes() {
 
 #[test]
 fn comments_on_files_follow_their_lines_into_a_task() {
-    let (project, mut bridge) = with_task(provider(serve_model()));
+    let (project, mut bridge) = with_task(&setup(serve_model()));
     fs::create_dir(project.root.join("src")).unwrap();
     fs::write(project.root.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
     let files = bridge.call(Action::ListFiles);

@@ -33,10 +33,36 @@ fn default_config_path() -> Result<PathBuf> {
     Ok(crate::project::global_dir()?.join("nano.toml"))
 }
 
+/// The providers of the project that this process is for.
+#[cfg(feature = "bridge")]
+static PROJECT_PROVIDERS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Take the settings of all sessions from this file once it exists. For a process that serves one
+/// project.
+#[cfg(feature = "bridge")]
+pub(crate) fn use_providers_of(data_dir: &Path) {
+    let _ = PROJECT_PROVIDERS.set(super::accounts::file(data_dir));
+}
+
+/// What a session gets as its settings: the file given, the one of the project, or the user's.
 pub(crate) fn config_path(path: Option<&Path>) -> Result<PathBuf> {
-    let path = path
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from))
+    if let Some(path) = path {
+        ensure!(path.is_absolute(), "Nano config path must be absolute");
+        return Ok(path.to_path_buf());
+    }
+
+    #[cfg(feature = "bridge")]
+    if let Some(path) = PROJECT_PROVIDERS.get().filter(|path| path.exists()) {
+        return Ok(path.clone());
+    }
+
+    host_config_path()
+}
+
+/// The settings that the user keeps for every project.
+pub(crate) fn host_config_path() -> Result<PathBuf> {
+    let path = std::env::var_os(CONFIG_ENV)
+        .map(PathBuf::from)
         .map(Ok)
         .unwrap_or_else(default_config_path)?;
     ensure!(path.is_absolute(), "Nano config path must be absolute");
@@ -143,13 +169,7 @@ pub(crate) fn load_config(
     role: Role,
     model: Option<&str>,
 ) -> Result<super::config::Config> {
-    let mut config = super::config::Config::load(path)?;
-    if role == Role::Supervisor
-        && let Some(own) = &config.supervisor
-    {
-        config.model.clone_from(&own.model);
-        config.reasoning_effort = own.reasoning_effort;
-    }
+    let mut config = read_config(path, role)?;
 
     if let Some(model) = normalized_model(model) {
         config.model = model;
@@ -162,6 +182,24 @@ pub(crate) fn load_config(
     #[cfg(feature = "nano-mcp")]
     if let Some(path) = &config.mcp_config_file {
         super::mcp::config::validate_config(path)?;
+    }
+
+    Ok(config)
+}
+
+#[cfg(feature = "nano-openai")]
+fn read_config(path: &Path, role: Role) -> Result<super::config::Config> {
+    #[cfg(feature = "bridge")]
+    if super::accounts::is_file(path) {
+        return super::accounts::config_of(path, role);
+    }
+
+    let mut config = super::config::Config::load(path)?;
+    if role == Role::Supervisor
+        && let Some(own) = &config.supervisor
+    {
+        config.model.clone_from(&own.model);
+        config.reasoning_effort = own.reasoning_effort;
     }
 
     Ok(config)

@@ -119,7 +119,7 @@ async fn rejected_requests_keep_http_status_without_echoing_server_details() {
     ] {
         let (url, server) = server(vec![Reply::failure(status, "secret-code")]).await;
         let directory = TempDir::new().unwrap();
-        let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+        let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
         let end = engine
             .run(
                 SessionCommand::Start {
@@ -156,7 +156,7 @@ async fn explicit_reasoning_rejection_never_falls_back_or_retries() {
         let mut cfg = config(&url);
         cfg.reasoning_effort = Some(ReasoningEffort::Max);
         let directory = TempDir::new().unwrap();
-        let mut engine = engine(OpenAi::new(cfg).unwrap(), &directory);
+        let mut engine = engine(ModelClient::new(cfg).unwrap(), &directory);
         let end = engine
             .run(
                 SessionCommand::Start {

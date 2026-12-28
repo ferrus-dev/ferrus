@@ -6,8 +6,9 @@
 
 mod watch;
 
-use super::{io::Output, provider::replace_private};
+use super::io::Output;
 use crate::lsp::{Places, Question, Server, Session, Texts};
+use crate::nano::private::replace as replace_private;
 use anyhow::{Context, Result, ensure};
 use ferrus::bridge::{
     AddedServer, Answer, Event, FoundServer, LanguageServer, Level, ProjectState, ServerChoice,

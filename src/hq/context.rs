@@ -319,8 +319,7 @@ impl HqContext {
         } else {
             self.accept_submissions(&tasks).await?;
         }
-        self.schedule_queued_tasks_from(tasks, max_parallel, false)
-            .await?;
+        self.schedule_ready_tasks(max_parallel, false).await?;
         Ok(())
     }
 
@@ -465,9 +464,7 @@ impl HqContext {
                 .schedule_answered_consultation_tasks(&tasks, max_parallel)
                 .await?;
             let reviewing = self.schedule_reviewing_tasks(&tasks, max_parallel).await?;
-            let executor = self
-                .schedule_queued_tasks_from(tasks, max_parallel, true)
-                .await?;
+            let executor = self.schedule_ready_tasks(max_parallel, true).await?;
             if human_answer + consultation + consultation_executor + reviewing + executor == 0 {
                 self.display.info(
                     "No additional runtime task session started. Use /tasks to inspect work.",

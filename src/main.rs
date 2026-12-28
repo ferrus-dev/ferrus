@@ -37,6 +37,8 @@ mod update_check;
 mod user_paths;
 
 use clap::Parser;
+#[cfg(feature = "nano-openai")]
+use ferrus::bridge;
 use ferrus::{project_memory, repository_graph};
 
 #[cfg(test)]

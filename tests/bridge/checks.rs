@@ -133,13 +133,15 @@ fn the_model_proposes_checks_without_thinking_and_saves_nothing() {
     let refusal = bridge.call(ask("")).unwrap_err();
     assert!(refusal.contains("Settings"), "{refusal}");
 
-    let provider = Provider {
+    let roles = Roles {
         executor: choice("small", Some("high")),
         supervisor: Some(choice("large", Some("low"))),
-        ..provider(url)
+        ..Roles::default()
     };
-    let key = KeyChange::Keep;
-    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    bridge.set_up(&Setup {
+        base_url: url,
+        roles,
+    });
     let proposed = toml(bridge.call(ask("[checks]\ncommands = []\n")));
     assert_eq!(proposed, "# Go\n[checks]\ncommands = [\"go vet ./...\"]\n");
     let asked = requests.recv().unwrap();
@@ -167,9 +169,7 @@ fn failed_checks_are_corrected_before_other_work_and_run_again() {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
     save(&mut bridge, "grep -q ready state.txt");
-    let key = KeyChange::Keep;
-    let provider = provider(serve_model());
-    bridge.call(Action::SaveProvider { provider, key }).unwrap();
+    bridge.set_up(&setup(serve_model()));
     let refusal = bridge.call(Action::FixChecks { spec: None }).unwrap_err();
     assert!(refusal.contains("did not fail"), "{refusal}");
 
