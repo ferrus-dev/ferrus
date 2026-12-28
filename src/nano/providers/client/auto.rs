@@ -9,7 +9,7 @@ use crate::{
         provider::{Message, ProviderDiagnostic, ProviderError, ProviderErrorKind},
     },
 };
-use reqwest::header::AUTHORIZATION;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 use std::time::{Duration, SystemTime};
 
@@ -104,7 +104,8 @@ impl Auto {
         let mut request = client
             .post(url)
             .header(AUTHORIZATION, key)
-            .json(&serde_json::json!({ "prompt": prompt }));
+            .header(CONTENT_TYPE, "application/json")
+            .body(serde_json::json!({ "prompt": prompt }).to_string());
         for (name, value) in transport::copilot_headers() {
             request = request.header(name, value);
         }

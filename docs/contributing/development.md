@@ -36,7 +36,10 @@ MCP peers:
 ```sh
 cargo clippy --features nano-openai,nano-mcp -- -D warnings
 cargo test --features nano-openai,nano-mcp
+cargo clippy --no-default-features --features nano-openai -- -D warnings
 ```
+
+The last one finds code that only compiles because `nano-mcp` turns on features of a shared dependency.
 
 `bridge` turns both on and adds `ferrus bridge`. Use it for work on `src/bridge.rs`, `src/hq/bridge/`,
 `src/lsp/`, and `src/skills/`.

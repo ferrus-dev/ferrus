@@ -362,7 +362,7 @@ impl Changes {
 
         let start = self.diff.floor_char_boundary(offset);
         let rest = &self.diff[start..];
-        let (_, fits) = commands::fit(rest.as_bytes(), PAGE_BYTES, false);
+        let (_, fits) = commands::output::fit(rest.as_bytes(), PAGE_BYTES, false);
         // A page ends with a line, unless one line fills it.
         let end = match rest[..fits].rfind('\n') {
             Some(line) if fits < rest.len() => line + 1,
@@ -428,13 +428,14 @@ fn patch<'a>(
 
 /// The paths in a patch, those that it renamed away included.
 pub(crate) fn touched_by(root: &Path, patch: &Path) -> Result<Vec<String>> {
-    let name = patch.to_str().context("The path is not UTF-8")?;
-    let listed = git::output(root, &["apply", "--numstat", "-z", name])?;
+    let text = std::fs::read(patch)?;
+    // Git for Windows does not open the paths that canonicalizing gives, so it does not get one.
+    let (succeeded, listed) = git::run(root, &["apply", "--numstat", "-z", "-"], &text)?;
+    anyhow::ensure!(succeeded, "Git cannot read {}", patch.display());
     let mut paths: Vec<_> = counted(&listed)?
         .into_iter()
         .map(|file| file.path)
         .collect();
-    let text = std::fs::read(patch)?;
     paths.extend(
         String::from_utf8_lossy(&text)
             .lines()

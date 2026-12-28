@@ -701,7 +701,7 @@ fn bounded(result: Value) -> Value {
     } else {
         texts.join("\n")
     };
-    let (start, used) = super::commands::fit(text.as_bytes(), CUT_RESULT_BYTES, false);
+    let (start, used) = super::commands::output::fit(text.as_bytes(), CUT_RESULT_BYTES, false);
     json!({
         "note":"The result was too long, and this is its start. Ask the tool for less.",
         "omitted_bytes":text.len() - used,

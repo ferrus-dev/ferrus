@@ -1,7 +1,7 @@
 //! Session-owned noninteractive commands with bounded disk output and explicit outcomes.
 
 pub(super) mod backend;
-mod output;
+pub(super) mod output;
 mod report;
 
 use super::{
@@ -12,8 +12,6 @@ use super::{
 use anyhow::{Result, ensure};
 pub(crate) use backend::{ChildEnvironment, ExecutionBackend, TrustedLocal};
 use backend::{ProcessTree, Spawned};
-#[cfg(any(feature = "nano-openai", feature = "nano-mcp"))]
-pub(crate) use output::fit;
 pub(crate) use report::is_waiting;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

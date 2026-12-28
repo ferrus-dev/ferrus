@@ -6,7 +6,9 @@ use std::fs;
 fn repository() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    assert!(crate::git::run(&root, &["init", "-q"], &[]).unwrap().0);
+    crate::git::output(&root, &["init", "-q"]).unwrap();
+    // Otherwise Git for Windows may write other line ends than the tests did.
+    crate::git::output(&root, &["config", "core.autocrlf", "false"]).unwrap();
     (dir, root)
 }
 
