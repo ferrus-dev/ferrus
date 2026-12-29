@@ -269,6 +269,7 @@ mod tests {
             quote: None,
             by: Default::default(),
             note: false,
+            written_at: None,
             sent,
         }
     }

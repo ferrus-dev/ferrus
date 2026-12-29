@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// When the work of each task was submitted last, by the ID of the task.
+#[cfg(feature = "bridge")]
+pub(crate) async fn submission_times() -> Result<std::collections::HashMap<String, String>> {
+    let database_path = current_database_path().await?;
+    tokio::task::spawn_blocking(move || {
+        let connection = open_runtime_database_for_read(&database_path)?;
+        let mut statement = connection.prepare(
+            "SELECT json_extract(payload_json, '$.task_id') AS task, MAX(created_at)
+             FROM events
+             WHERE type = 'submission_committed' AND task IS NOT NULL
+             GROUP BY task",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })
+    .await?
+}
+
 pub async fn list_events(limit: usize, run_id: Option<String>) -> Result<Vec<EventRecord>> {
     let database_path = current_database_path().await?;
     tokio::task::spawn_blocking(move || -> Result<Vec<EventRecord>> {

@@ -101,6 +101,7 @@ fn commented(bridge: &mut Bridge, id: &str) {
             ("made.txt", Author::Supervisor)
         );
         assert_eq!((comment.start, comment.end), (comment.end, comment.start));
+        assert!(comment.time().is_some());
         (comment.start.number, &*comment.text, comment.sent.as_ref())
     });
     assert_eq!(

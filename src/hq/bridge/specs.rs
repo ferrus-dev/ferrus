@@ -131,13 +131,18 @@ pub(super) async fn review(id: &str, data_dir: &Path) -> Result<ReviewDetails> {
     let patch = patch
         .map(|patch| super::project::readable_patch(&String::from_utf8_lossy(&patch), PATCH_BYTES));
     let (patch, patch_cut) = patch.unzip();
+    let mut comments = crate::comments::read(&directory).await;
+    // Older ones do not say it. The Supervisor wrote them all for this review.
+    for comment in comments.iter_mut().filter(|item| item.time().is_none()) {
+        comment.written_at = Some(review.reviewed_at.clone());
+    }
     let spec_path = review.spec_path.clone();
     // The specification may be gone since.
     let title = read(&spec_path).await.map(|details| details.title);
     Ok(ReviewDetails {
         spec_title: title.unwrap_or_else(|_| spec_path.clone()),
         spec_path,
-        comments: crate::comments::read(&directory).await,
+        comments,
         review: summary(review, data_dir).await,
         patch,
         patch_cut: patch_cut.unwrap_or_default(),

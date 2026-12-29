@@ -391,6 +391,7 @@ mod tests {
             quote: Some("let fence = \"```\";\nfive".into()),
             by: Default::default(),
             note: false,
+            written_at: None,
             sent: None,
         };
         let long = Comment {

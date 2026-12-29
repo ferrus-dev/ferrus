@@ -38,6 +38,7 @@ pub(super) async fn read(
     }
 
     let mut replies = Vec::new();
+    let times = runtime::submission_times().await?;
     let is_complete = |status: &str| status == TaskStatus::Complete.as_str();
     for task in runtime::list_tasks().await? {
         let asked = asked.remove(&task.id).filter(|_| task.id != TASKLESS);
@@ -55,6 +56,7 @@ pub(super) async fn read(
                 comment,
                 text,
                 is_shared,
+                written_at: times.get(&task.id).cloned(),
                 changed: changed.clone(),
             }),
         );

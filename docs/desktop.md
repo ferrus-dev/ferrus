@@ -235,7 +235,8 @@ number lead from one to the next. Two buttons below the changes send them, for a
   one session.
 
 Either task belongs to the specification of what you commented on, unless that one is archived. A sent
-comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one.
+comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one. Comments
+and answers have the date and time when they were written.
 
 A comment sent to Nano shows how far its task is, and then the answer of Nano below it:
 
