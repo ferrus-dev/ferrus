@@ -14,6 +14,10 @@ pub enum View {
     Review(String),
     /// The files of the project, and the one that is open.
     Files(Option<Stay>),
+    /// The commits of the project.
+    Git,
+    /// One of them, by its ID.
+    Commit(String),
     Specs,
     Spec(String),
     /// A specification being written by hand.

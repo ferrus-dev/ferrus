@@ -633,6 +633,8 @@ mod checks_tests;
 mod code_tests;
 #[path = "bridge/comments.rs"]
 mod comments_tests;
+#[path = "bridge/git.rs"]
+mod git_tests;
 #[path = "bridge/models.rs"]
 mod models_tests;
 #[path = "bridge/parallel.rs"]

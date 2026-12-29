@@ -149,6 +149,12 @@ in [Desktop application](../desktop.md).
 - The changes "as they are now" are a diff from the tree the last run of the task started from, or from the
   base of the review, to a tree of the workspace. It is limited to the paths in the saved patch, computed on
   request, and stored nowhere.
+- The Git history is read on request (`src/hq/bridge/git.rs`), and is stored nowhere. A list goes on from the
+  commit it began with, so a new commit does not move it. The window names a commit by its whole ID, and the
+  bridge takes nothing else: Git would read other text as an option. The project state has the commit that is
+  checked out, which tells the window when to read again.
+- Git writes every patch with the same options (`PATCH_OPTIONS` in `src/hq/bridge/changes.rs`), since the settings
+  of the user can change its form or start a program. It is stopped when a patch is longer than the window gets.
 - A conversation is archived with an empty file `archived` beside its journal, and deleted with its session
   directory. Its row in `runs` stays, and a run without a journal is not listed. The runs of tasks cannot
   be deleted this way: they are the record of their task.
@@ -206,8 +212,9 @@ in [Desktop application](../desktop.md).
 - `desktop/assets/logo.svg` is the logo. `icon.png` is the same picture at 824 of 1024 pixels, the grid of
   macOS icons. `desktop/bundle-macos.sh` makes the icon of `Ferrus.app` from it, and outside of the bundle
   the program sets it at startup. Change both together.
-- The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
-  highlights in the background. A patch it cannot read is shown as plain text, never hidden.
+- Changes are drawn by `desktop/src/patch.rs`, those of a task as well as those of a commit. It uses the `Diff`
+  of gpui-component, which draws only visible rows and highlights in the background. A patch it cannot read is
+  shown as plain text, never hidden.
 - `desktop/src/comments.rs` has the cards and the buttons of all comments. In changes they are annotations of
   that `Diff`. In a file they stand beside the editor, which can mark lines and has no room between them.
   One comment is written at a time.

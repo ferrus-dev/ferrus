@@ -5,6 +5,7 @@ use crate::{
     chats,
     comments::{Comments, DiscussComments, OpenDiscussion, OpenTaskChanges},
     files::Files,
+    git::{Git, OpenCommit, commit::CommitView},
     held::Held,
     history::View,
     milestones::{OpenChecks, StartMilestones},
@@ -40,6 +41,8 @@ pub enum Page {
     Review,
     WriteSpec,
     Files,
+    Git,
+    Commit,
     Chat,
     Settings,
 }
@@ -55,6 +58,8 @@ pub struct Workspace {
     task: Held<TaskView>,
     review: Held<ReviewView>,
     pub files: Entity<Files>,
+    git: Entity<Git>,
+    commit: Option<Entity<CommitView>>,
     /// Whether the sidebar lists the archived conversations.
     pub archived_open: bool,
     /// The conversation whose menu is open.
@@ -70,6 +75,7 @@ impl Workspace {
         let write = cx.new(|cx| WriteSpec::new(project.clone(), window, cx));
         let chat = cx.new(|cx| Chat::new(project.clone(), window, cx));
         let files = cx.new(|cx| Files::new(project.clone(), window, cx));
+        let git = cx.new(|cx| Git::new(project.clone(), window, cx));
         let comments = files.read(cx).comments.clone();
         let mut _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -136,6 +142,9 @@ impl Workspace {
             cx.subscribe_in(&chat, window, |this, _, OpenReview(id), window, cx| {
                 this.open_review(id.clone(), window, cx);
             }),
+            cx.subscribe_in(&git, window, |this, _, OpenCommit(id), window, cx| {
+                this.open_commit(id.clone(), window, cx);
+            }),
             // The file that is open is a part of the history.
             cx.observe(&files, |_, _, cx| cx.notify()),
         ];
@@ -153,6 +162,8 @@ impl Workspace {
             task: Held::default(),
             review: Held::default(),
             files,
+            git,
+            commit: None,
             archived_open: false,
             chat_menu: None,
             spec: None,
@@ -173,6 +184,13 @@ impl Workspace {
                 review.map_or(View::Specs, View::Review)
             }
             Page::Files => View::Files(self.files.read(cx).stay()),
+            Page::Git => View::Git,
+            Page::Commit => {
+                let commit = self.commit.as_ref();
+                commit.map_or(View::Git, |view| {
+                    View::Commit(view.read(cx).id().to_string())
+                })
+            }
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -208,6 +226,8 @@ impl Workspace {
                         .update(cx, |files, cx| files.return_to(&stay, window, cx));
                 }
             }
+            View::Git => self.open_git(window, cx),
+            View::Commit(id) => self.open_commit(id, window, cx),
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -528,6 +548,26 @@ impl Workspace {
         self.show(Page::Files, cx);
     }
 
+    pub fn open_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |git, cx| git.read(window, cx));
+        self.show(Page::Git, cx);
+    }
+
+    fn open_commit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .commit
+            .as_ref()
+            .filter(|view| *view.read(cx).id() == id)
+        {
+            Some(view) => view.update(cx, |view, cx| view.read(window, cx)),
+            None => {
+                let project = self.project.clone();
+                self.commit = Some(cx.new(|cx| CommitView::new(project, id.into(), window, cx)));
+            }
+        }
+        self.show(Page::Commit, cx);
+    }
+
     /// Where the comments on something lead to.
     fn comment_events(
         comments: &Entity<Comments>,
@@ -601,6 +641,12 @@ impl Workspace {
                 crumbs.push(("changes".into(), None));
             }
             Page::Files => crumbs.push(("files".into(), None)),
+            Page::Git => crumbs.push(("git".into(), None)),
+            Page::Commit => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                let commit = self.commit.as_ref();
+                crumbs.extend(commit.map(|view| (view.read(cx).short_id(), None)));
+            }
             Page::Review => {
                 crumbs.push(("specifications".into(), Some(Page::Specs)));
                 let review = self.review.view().and_then(|view| view.read(cx).spec());
@@ -676,6 +722,7 @@ impl Workspace {
                         .hover(|crumb| crumb.text_color(colors.bright))
                         .on_click(cx.listener(move |this, _, window, cx| match page {
                             Page::Specs => this.open_specs(window, cx),
+                            Page::Git => this.open_git(window, cx),
                             page => this.show(page, cx),
                         })),
                     _ => crumb,
@@ -782,6 +829,11 @@ impl Render for Workspace {
                 None => self.specs.clone().into_any_element(),
             },
             (None, Page::Files) => self.files.clone().into_any_element(),
+            (None, Page::Git) => self.git.clone().into_any_element(),
+            (None, Page::Commit) => match &self.commit {
+                Some(view) => view.clone().into_any_element(),
+                None => self.git.clone().into_any_element(),
+            },
         }
     }
 }

@@ -148,6 +148,11 @@ pub fn short_time(timestamp: &str) -> String {
     local_time(timestamp, "%d %b, %H:%M")
 }
 
+/// For what may be years old.
+pub fn long_time(timestamp: &str) -> String {
+    local_time(timestamp, "%d %b %Y, %H:%M")
+}
+
 pub fn short_date(timestamp: &str) -> String {
     local_time(timestamp, "%d %b %Y")
 }

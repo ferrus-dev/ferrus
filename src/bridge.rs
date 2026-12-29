@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 mod code;
 mod comments;
 mod extensions;
+mod git;
 mod models;
 mod suggestions;
 
 pub use code::*;
 pub use comments::*;
 pub use extensions::*;
+pub use git::*;
 pub use models::*;
 pub use suggestions::*;
 
@@ -120,6 +122,17 @@ pub enum Command {
     /// before the work.
     ReadCurrentChanges {
         of: Subject,
+    },
+    /// Commits of the current branch, the newest first.
+    ReadHistory {
+        /// To go on with a list, the commit it began with and how many it has.
+        #[serde(default)]
+        head: Option<String>,
+        #[serde(default)]
+        skip: usize,
+    },
+    ReadCommit {
+        id: String,
     },
     ReadComments {
         on: Subject,
@@ -410,6 +423,12 @@ pub enum Answer {
     Review {
         review: ReviewDetails,
     },
+    History {
+        history: GitHistory,
+    },
+    Commit {
+        commit: CommitDetails,
+    },
     Comments {
         comments: Vec<Comment>,
     },
@@ -481,6 +500,8 @@ pub struct ProjectState {
     /// Whether the workspace is in a Git repository. Tasks need one for their worktrees.
     pub git: bool,
     pub branch: Option<String>,
+    /// The commit that is checked out.
+    pub head: Option<String>,
     pub queue_running: bool,
     /// The repository graph helps Nano to find code. Nothing depends on it.
     pub graph_enabled: bool,

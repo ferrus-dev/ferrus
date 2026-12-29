@@ -512,6 +512,11 @@ impl Desktop {
             },
         );
         let target = workspace.clone();
+        let is_git = matches!(page, Page::Git | Page::Commit);
+        let git = go("git", IconName::GitBranch, "Git", is_git).on_click(move |_, window, cx| {
+            target.update(cx, |view, cx| view.open_git(window, cx));
+        });
+        let target = workspace.clone();
         let settings = go(
             "settings",
             IconName::Settings,
@@ -545,6 +550,7 @@ impl Desktop {
             .child(specs)
             .child(tasks)
             .child(files)
+            .child(git)
             .child(settings)
             .child(fresh)
             .children(chats)

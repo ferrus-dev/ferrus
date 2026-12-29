@@ -25,6 +25,7 @@ mod chats;
 mod checks;
 mod code;
 mod comments;
+mod git;
 mod io;
 mod models;
 mod project;
@@ -209,6 +210,22 @@ impl Bridge {
                     id,
                     async move { changes::current(&of, root, &data_dir).await },
                 );
+            }
+            Action::ReadHistory { head, skip } => {
+                let root = self.root.clone();
+                return self.spawn(id, async move {
+                    let read = tokio::task::spawn_blocking(move || git::history(&root, head, skip));
+                    let history = read.await??;
+                    Ok(Answer::History { history })
+                });
+            }
+            Action::ReadCommit { id: commit } => {
+                let root = self.root.clone();
+                return self.spawn(id, async move {
+                    let read = tokio::task::spawn_blocking(move || git::commit(&root, commit));
+                    let commit = read.await??;
+                    Ok(Answer::Commit { commit })
+                });
             }
             Action::ReadComments { on } => comments::read(&on, &self.data_dir)
                 .await

@@ -356,6 +356,19 @@ same milestone.
 - Closing the window stops the agents it started, after a question if any is working. Unfinished
   tasks stay in the queue.
 
+## Git
+
+**Git** in the sidebar has the commits of the current branch, the newest first, each with its author, date, and
+the branches and tags that are there. A click on one shows its whole message and what it changed. The history of a
+folder inside of a repository is that of the whole repository.
+
+- Above the list is the branch, and how far it is from the branch of the server that it follows. This is what Git
+  learned when it asked the server last. The page does not ask. "not pushed" marks the commits that are missing
+  there.
+- A merge shows what it brought to its branch: the changes since its first parent.
+- The page only reads. A commit that you make in a terminal appears by itself. After a fetch or a push there,
+  press the button with the two arrows.
+
 ## Usage
 
 The page of a task and the page of a specification show what Nano used: input and output tokens,
