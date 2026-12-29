@@ -307,7 +307,11 @@ fn a_specification_is_reviewed_as_a_whole_corrected_and_archived() {
     assert_eq!((reviews[0].comments, &reviews[1].id), (0, &first));
     assert_eq!(bridge.state.tasks.len(), 2);
 
-    let list = ["for-each-ref", "--format=%(refname)", "refs/ferrus/specs"];
+    let list = [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/ferrus/projects/*/specs/*",
+    ];
     let kept = git(&project, &list);
     assert_eq!(kept.lines().count(), 1);
     // Without the tree that was kept, the one the first task started from does as well.

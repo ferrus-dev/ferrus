@@ -203,7 +203,7 @@ fn prepare(root: &Path, files: Vec<ChangedFile>) -> Result<Prepared> {
 }
 
 /// The project can be a folder of a repository.
-fn top(root: &Path) -> Result<PathBuf> {
+pub(super) fn top(root: &Path) -> Result<PathBuf> {
     let top = line(root, &["rev-parse", "--show-toplevel"])?;
     let top = top.context("The files can be compared once the project has a Git repository")?;
     Ok(top.into())

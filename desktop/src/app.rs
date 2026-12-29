@@ -27,6 +27,7 @@ use gpui_kit_assets::IconName;
 use std::{collections::HashMap, rc::Rc};
 
 mod add;
+mod worktrees;
 
 use add::Addition;
 
@@ -253,6 +254,8 @@ impl Desktop {
             .detach();
             let workspace = cx.new(|cx| Workspace::new(project, window, cx));
             cx.observe(&workspace, |this, _, cx| this.track(cx))
+                .detach();
+            cx.subscribe_in(&workspace, window, Self::on_worktree)
                 .detach();
             self.opened.insert(id.clone(), workspace);
         }
@@ -514,7 +517,7 @@ impl Desktop {
         let target = workspace.clone();
         let is_git = matches!(
             page,
-            Page::Git | Page::Commit | Page::Uncommitted | Page::Branches
+            Page::Git | Page::Commit | Page::Uncommitted | Page::Branches | Page::Worktrees
         );
         let git = go("git", IconName::GitBranch, "Git", is_git).on_click(move |_, window, cx| {
             target.update(cx, |view, cx| view.open_git(window, cx));

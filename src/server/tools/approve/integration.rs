@@ -93,8 +93,12 @@ pub(super) async fn task_baseline_tree(
     task_id: &str,
     require_pinned: bool,
 ) -> Result<String> {
-    let baseline_ref = format!("refs/ferrus/baselines/{task_id}");
-    match resolve_tree(project_root, &baseline_ref).await {
+    let data_dir = crate::project::current_project_data_dir().await?;
+    let reference = crate::project::Reference::baseline(&data_dir, task_id);
+    if let Ok(tree) = resolve_tree(project_root, &reference.name).await {
+        return Ok(tree);
+    }
+    match resolve_tree(project_root, &reference.old).await {
         Ok(tree) => Ok(tree),
         Err(error) if require_pinned => {
             Err(error).context("Pinned task baseline tree is unavailable")

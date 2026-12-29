@@ -5,7 +5,7 @@ use ferrus::bridge::{
     Branches, ChangedFile, CommitDetails, GitAction, GitHistory, GitName, GitNameKind, Uncommitted,
 };
 
-fn git(project: &Project, arguments: &[&str]) {
+pub(super) fn git(project: &Project, arguments: &[&str]) {
     let settings = [
         "core.autocrlf=false",
         "commit.gpgsign=false",
@@ -80,7 +80,7 @@ fn uncommitted(bridge: &mut Bridge) -> Uncommitted {
 }
 
 /// What Git has done, and whether it was stopped.
-fn done(answer: Result<Answer, String>) -> Result<(String, bool), String> {
+pub(super) fn done(answer: Result<Answer, String>) -> Result<(String, bool), String> {
     match answer? {
         Answer::GitDone { text, stopped } => Ok((text, stopped)),
         other => panic!("{other:?}"),

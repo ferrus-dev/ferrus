@@ -262,6 +262,28 @@ impl Bridge {
             Action::CreateBranch { name, from } => {
                 return self.use_git(id, git::Order::Create { name, from });
             }
+            Action::ReadWorktrees => {
+                let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(id, async move {
+                    let read = move || git::worktrees(&root, &data_dir);
+                    let worktrees = tokio::task::spawn_blocking(read).await??;
+                    Ok(Answer::Worktrees { worktrees })
+                });
+            }
+            Action::CheckRemoval { path } => {
+                let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+                return self.spawn(id, async move {
+                    let check = move || git::check_removal(&root, &data_dir, &path);
+                    tokio::task::spawn_blocking(check).await??;
+                    Ok(Answer::Done)
+                });
+            }
+            Action::CreateWorktree { path, start } => {
+                return self.use_git(id, git::Order::CreateWorktree { path, start });
+            }
+            Action::RemoveWorktree { path } => {
+                return self.use_git(id, git::Order::RemoveWorktree { path });
+            }
             Action::StopGit => {
                 self.git.cancel();
                 Ok(Answer::Done)

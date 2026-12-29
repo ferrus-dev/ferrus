@@ -3,7 +3,7 @@
 use super::{
     branches,
     run::{self, Refusal, Stopped},
-    synchronize, uncommitted,
+    synchronize, uncommitted, worktrees,
 };
 use crate::{
     hq::bridge::{SAVE_TIMEOUT, working_files},
@@ -11,7 +11,7 @@ use crate::{
     server::tools::approve::CanonicalApprovalLock,
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use ferrus::bridge::{Answer, ChangedFile, GitAction, GitName, GitWork};
+use ferrus::bridge::{Answer, ChangedFile, GitAction, GitName, GitWork, WorktreeStart};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -38,6 +38,13 @@ pub(in crate::hq::bridge) enum Order {
         name: String,
         from: Option<GitName>,
     },
+    CreateWorktree {
+        path: String,
+        start: WorktreeStart,
+    },
+    RemoveWorktree {
+        path: String,
+    },
 }
 
 impl Order {
@@ -49,6 +56,8 @@ impl Order {
             Self::Push => GitAction::Push,
             Self::Switch { .. } => GitAction::SwitchBranch,
             Self::Create { .. } => GitAction::CreateBranch,
+            Self::CreateWorktree { .. } => GitAction::CreateWorktree,
+            Self::RemoveWorktree { .. } => GitAction::RemoveWorktree,
         }
     }
 }
@@ -109,6 +118,10 @@ impl Work {
                 Order::Push => synchronize::push(&job).await,
                 Order::Switch { to } => branches::switch(&job, to).await,
                 Order::Create { name, from } => branches::create(&job, &name, from).await,
+                Order::CreateWorktree { path, start } => {
+                    worktrees::create(&job, &path, start).await
+                }
+                Order::RemoveWorktree { path } => worktrees::remove(&job, &path).await,
             };
             *job.shown.lock().unwrap_or_else(PoisonError::into_inner) = None;
             done(answer(job.action, result));
@@ -150,6 +163,8 @@ fn answer(action: GitAction, result: Result<String>) -> Result<Answer> {
         GitAction::Push => "push",
         GitAction::SwitchBranch => "switch to the branch",
         GitAction::CreateBranch => "create the branch",
+        GitAction::CreateWorktree => "create the worktree",
+        GitAction::RemoveWorktree => "remove the worktree",
     };
     let advice = advice(said).map(|advice| format!("{advice}\n\n"));
     let advice = advice.unwrap_or_default();
@@ -187,7 +202,7 @@ fn advice(said: &str) -> Option<&'static str> {
 /// One thing that Git does, and the way to say how far it is.
 pub(super) struct Job {
     pub(super) root: PathBuf,
-    data_dir: PathBuf,
+    pub(super) data_dir: PathBuf,
     stop: Cancellation,
     shown: Shown,
     files: Alone,
@@ -217,7 +232,9 @@ impl Job {
         is_whole: impl Fn(&Path) -> Result<bool> + Clone + Send + 'static,
     ) -> Result<()> {
         ensure!(!self.stop.is_cancelled(), Stopped);
-        self.show(Some("Changing your files".into()));
+        // The other one deletes a folder, and touches nothing else.
+        let is_removal = self.action == GitAction::RemoveWorktree;
+        self.show((!is_removal).then(|| "Changing your files".into()));
         let late = Cancellation::default();
         let watch = async {
             self.stop.cancelled().await;
@@ -233,6 +250,9 @@ impl Job {
         };
         match result {
             Err(error) if error.is::<Stopped>() => Ok(()),
+            Err(error) if is_removal && self.ask(is_whole.clone()).await? => Err(anyhow!(
+                "The worktree is gone, but Git could not delete all of its folder. It said:\n{error}"
+            )),
             // The status of Git can be that of a hook, which runs when everything is done.
             Err(error) if self.ask(is_whole.clone()).await? => Err(anyhow!(
                 "Your files are changed, but a hook of the repository failed. It said:\n{error}"

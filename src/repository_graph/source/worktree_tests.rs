@@ -150,7 +150,7 @@ fn submitted_tree_pin_keeps_captured_objects_reachable() {
 
     let captured = capture_worktree_tree(root).unwrap();
     pin_submitted_tree(root, "task/with unsafe ref chars", &captured).unwrap();
-    let reference = submitted_tree_ref("task/with unsafe ref chars");
+    let reference = submitted_tree_ref(root, "task/with unsafe ref chars");
 
     assert_eq!(
         git(root, &["rev-parse", &reference]),
@@ -168,6 +168,43 @@ fn submitted_tree_pin_keeps_captured_objects_reachable() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+}
+
+#[test]
+fn projects_in_worktrees_of_one_repository_keep_their_own_submissions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (first, second) = (directory.path().join("one"), directory.path().join("two"));
+    fs::create_dir(&first).unwrap();
+    initialize(&first);
+    fs::write(first.join("a.rs"), "a\n").unwrap();
+    let before = capture_worktree_tree(&first).unwrap();
+    let add = ["worktree", "add", "--quiet", "--orphan", "-b", "side"];
+    git(&first, &[&add[..], &[second.to_str().unwrap()]].concat());
+    fs::write(second.join("b.rs"), "b\n").unwrap();
+    let other = capture_worktree_tree(&second).unwrap();
+    // One that was kept before the name had the project in it.
+    let old = submitted_tree_ref(&first, "t-001");
+    git(&first, &["update-ref", &old, before.value()]);
+    for (root, id) in [(&first, "one-1"), (&second, "two-2")] {
+        fs::create_dir_all(root.join(".ferrus")).unwrap();
+        let project = format!("project_id = \"{id}\"\n");
+        fs::write(root.join(".ferrus/project.toml"), project).unwrap();
+    }
+
+    pin_submitted_tree(&first, "t-001", &before).unwrap();
+    pin_submitted_tree(&second, "t-001", &other).unwrap();
+    let list = || {
+        git(
+            &first,
+            &["for-each-ref", "--format=%(objectname)", "refs/ferrus"],
+        )
+    };
+    assert_eq!(list().lines().count(), 3);
+    release_submitted_tree_pin(&second, "t-001").unwrap();
+    assert_eq!(list().lines().collect::<Vec<_>>(), [before.value(); 2]);
+    release_submitted_tree_pin(&first, "t-001").unwrap();
+    release_submitted_tree_pin(&first, "t-001").unwrap();
+    assert_eq!(list(), "");
 }
 
 #[test]

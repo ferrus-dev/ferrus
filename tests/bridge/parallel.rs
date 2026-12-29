@@ -18,7 +18,14 @@ pub(super) fn command(task: &str) -> Option<&'static str> {
             command
         }
     };
-    if task.contains("# Go on with the file") {
+    // The same for two projects, whose data is in one folder.
+    const NEAR: &str = "touch ../../../near; until test -e ../../../far; do sleep 0.05; done; echo near > side.txt; echo half";
+    const FAR: &str = "touch ../../../far; until test -e ../../../near; do sleep 0.05; done; echo far > side.txt; echo half";
+    if task.contains("# Write near") {
+        Some(NEAR)
+    } else if task.contains("# Write far") {
+        Some(FAR)
+    } else if task.contains("# Go on with the file") {
         Some("cp made.txt next.txt; cat next.txt")
     } else if task.contains("# Write left") {
         Some(write(LEFT))
@@ -29,7 +36,7 @@ pub(super) fn command(task: &str) -> Option<&'static str> {
     }
 }
 
-fn all_end(bridge: &mut Bridge, count: usize) {
+pub(super) fn all_end(bridge: &mut Bridge, count: usize) {
     bridge.until(|state| {
         state.tasks.len() == count
             && state
@@ -43,7 +50,7 @@ fn all_end(bridge: &mut Bridge, count: usize) {
     }
 }
 
-fn add(bridge: &mut Bridge, title: &str) {
+pub(super) fn add(bridge: &mut Bridge, title: &str) {
     let description = title.into();
     bridge.call(Action::EnqueueTask { description }).unwrap();
 }

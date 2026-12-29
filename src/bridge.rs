@@ -155,6 +155,21 @@ pub enum Command {
         name: String,
         from: Option<GitName>,
     },
+    ReadWorktrees,
+    /// Make a folder with a branch checked out in it. The answer comes when Git is done, as the next
+    /// one does.
+    CreateWorktree {
+        path: String,
+        start: WorktreeStart,
+    },
+    /// Whether the next one would do it. An error says why not.
+    CheckRemoval {
+        path: String,
+    },
+    /// Delete the folder. The branch stays.
+    RemoveWorktree {
+        path: String,
+    },
     /// Have Git stop what it is doing.
     StopGit,
     ReadComments {
@@ -457,6 +472,9 @@ pub enum Answer {
     },
     Branches {
         branches: Branches,
+    },
+    Worktrees {
+        worktrees: Worktrees,
     },
     /// What Git has done, in a sentence.
     GitDone {

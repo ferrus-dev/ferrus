@@ -4,6 +4,7 @@ pub mod branches;
 pub mod commit;
 pub mod uncommitted;
 mod work;
+pub mod worktrees;
 
 use crate::{
     project::{Project, ask},
@@ -40,12 +41,16 @@ pub struct OpenUncommitted;
 /// The branches are to be shown.
 pub struct OpenBranches;
 
+/// The worktrees are to be shown.
+pub struct OpenWorktrees;
+
 /// The user wants to pull. That changes files, and text of them may not be saved yet.
 pub struct AskToPull;
 
 impl EventEmitter<OpenCommit> for Git {}
 impl EventEmitter<OpenUncommitted> for Git {}
 impl EventEmitter<OpenBranches> for Git {}
+impl EventEmitter<OpenWorktrees> for Git {}
 impl EventEmitter<AskToPull> for Git {}
 
 pub struct Git {
@@ -193,11 +198,15 @@ impl Git {
         let branches = ui::small_button("branches", "Branches")
             .tooltip("Go to another branch, or create one")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenBranches)));
+        let worktrees = ui::small_button("worktrees", "Worktrees")
+            .tooltip("Have another branch in a folder of its own")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenWorktrees)));
         div()
             .flex()
             .flex_none()
             .gap_2()
             .child(branches)
+            .child(worktrees)
             .child(fetch)
             .child(pull)
             .child(push)

@@ -41,6 +41,18 @@ failed -> pending or addressing              the user starts it again, in the de
   transactionally in SQLite before spawning. Non-Git managed Executors share that slot; Git task
   worktrees retain independent capacity.
 
+## References in the Git repository
+
+Ferrus keeps trees from being pruned with references under `refs/ferrus/`: the baseline of a task and the
+project before a specification (`src/project/references.rs`), and a submission in review
+(`src/repository_graph/source/worktree/git.rs`).
+
+- All worktrees of a repository share its references, and each worktree can be a project with a `t-001` of
+  its own. So the name of a reference has the project in it, or a digest of the project and the task. A name with
+  the task alone let one project approve against the baseline of another.
+- Older versions left the project out. Such a name is still read, but only where the present one does not exist, so
+  that a task from before an update can end.
+
 ## Executor dispatch guard
 
 HQ respawns a headless Executor that exits without submitting. `limits.max_executor_dispatches`
@@ -94,8 +106,9 @@ A review compares the project before the first task of a specification with the 
 in `src/project/spec_review.rs`, and the session in `src/nano/supervisor/review.rs`.
 
 - The first integration for a specification keeps the canonical tree from just before it, as
-  `refs/ferrus/specs/<sha256 of the path>`. The references to the baselines of tasks do not serve: they are
-  removed after an approval. This happens in the common approval path, so it holds for work done in HQ too.
+  `refs/ferrus/projects/<project>/specs/<sha256 of the path>`. The references to the baselines of tasks do not
+  serve: they are removed after an approval. This happens in the common approval path, so it holds for work
+  done in HQ too.
 - It is kept only if no other task has changed the project for the specification. A later tree would hide
   earlier work, and a review of a part must not look like one of the whole.
 - Work from before trees were kept falls back to the `baseline_tree` in the `run_started` event of the task

@@ -5,7 +5,10 @@ use crate::{
     chats,
     comments::{Comments, DiscussComments, OpenDiscussion, OpenTaskChanges},
     files::Files,
-    git::{Git, branches::BranchesView, commit::CommitView, uncommitted::UncommittedView},
+    git::{
+        Git, branches::BranchesView, commit::CommitView, uncommitted::UncommittedView,
+        worktrees::WorktreesView,
+    },
     held::Held,
     history::View,
     milestones::{OpenChecks, StartMilestones},
@@ -47,6 +50,7 @@ pub enum Page {
     Commit,
     Uncommitted,
     Branches,
+    Worktrees,
     Chat,
     Settings,
 }
@@ -66,6 +70,7 @@ pub struct Workspace {
     commit: Option<Entity<CommitView>>,
     uncommitted: Entity<UncommittedView>,
     branches: Entity<BranchesView>,
+    worktrees: Entity<WorktreesView>,
     /// Whether the sidebar lists the archived conversations.
     pub archived_open: bool,
     /// The conversation whose menu is open.
@@ -84,6 +89,7 @@ impl Workspace {
         let git = cx.new(|cx| Git::new(project.clone(), window, cx));
         let uncommitted = cx.new(|cx| UncommittedView::new(project.clone(), window, cx));
         let branches = cx.new(|cx| BranchesView::new(project.clone(), window, cx));
+        let worktrees = cx.new(|cx| WorktreesView::new(project.clone(), window, cx));
         let comments = files.read(cx).comments.clone();
         let mut _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -154,7 +160,14 @@ impl Workspace {
             cx.observe(&files, |_, _, cx| cx.notify()),
         ];
         _subscriptions.extend(Self::comment_events(&comments, window, cx));
-        _subscriptions.extend(Self::git_events(&git, &uncommitted, &branches, window, cx));
+        _subscriptions.extend(Self::git_events(
+            &git,
+            &uncommitted,
+            &branches,
+            &worktrees,
+            window,
+            cx,
+        ));
         // The page a project opens with.
         specs.update(cx, |specs, cx| specs.read(window, cx));
         Self {
@@ -172,6 +185,7 @@ impl Workspace {
             commit: None,
             uncommitted,
             branches,
+            worktrees,
             archived_open: false,
             chat_menu: None,
             spec: None,
@@ -201,6 +215,7 @@ impl Workspace {
             }
             Page::Uncommitted => View::Uncommitted,
             Page::Branches => View::Branches,
+            Page::Worktrees => View::Worktrees,
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -240,6 +255,7 @@ impl Workspace {
             View::Commit(id) => self.open_commit(id, window, cx),
             View::Uncommitted => self.open_uncommitted(window, cx),
             View::Branches => self.open_branches(window, cx),
+            View::Worktrees => self.open_worktrees(window, cx),
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -643,6 +659,10 @@ impl Workspace {
                 crumbs.push(("git".into(), Some(Page::Git)));
                 crumbs.push(("branches".into(), None));
             }
+            Page::Worktrees => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                crumbs.push(("worktrees".into(), None));
+            }
             Page::Commit => {
                 crumbs.push(("git".into(), Some(Page::Git)));
                 let commit = self.commit.as_ref();
@@ -833,6 +853,7 @@ impl Render for Workspace {
             (None, Page::Git) => self.git.clone().into_any_element(),
             (None, Page::Uncommitted) => self.uncommitted.clone().into_any_element(),
             (None, Page::Branches) => self.branches.clone().into_any_element(),
+            (None, Page::Worktrees) => self.worktrees.clone().into_any_element(),
             (None, Page::Commit) => match &self.commit {
                 Some(view) => view.clone().into_any_element(),
                 None => self.git.clone().into_any_element(),

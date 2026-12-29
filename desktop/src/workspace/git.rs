@@ -3,24 +3,31 @@
 use super::{Page, Workspace};
 use crate::{
     git::{
-        AskToPull, Git, OpenBranches, OpenCommit, OpenUncommitted,
+        AskToPull, Git, OpenBranches, OpenCommit, OpenUncommitted, OpenWorktrees,
         branches::{AskToSwitch, BranchesView, Switched},
         commit::CommitView,
         uncommitted::{AskToCommit, Committed, UncommittedView},
+        worktrees::{WorktreeEvent, WorktreesView},
     },
     ui,
 };
 use ferrus::bridge::{Command, ProjectState};
-use gpui::{App, Context, Entity, PromptLevel, SharedString, Subscription, Window, prelude::*};
+use gpui::{
+    App, Context, Entity, EventEmitter, PromptLevel, SharedString, Subscription, Window, prelude::*,
+};
+
+/// What the application has to do about a worktree, since it can be a project of its own.
+impl EventEmitter<WorktreeEvent> for Workspace {}
 
 impl Workspace {
     pub(super) fn git_events(
         git: &Entity<Git>,
         uncommitted: &Entity<UncommittedView>,
         branches: &Entity<BranchesView>,
+        worktrees: &Entity<WorktreesView>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 9] {
+    ) -> [Subscription; 11] {
         [
             cx.subscribe_in(git, window, |this, _, OpenCommit(id), window, cx| {
                 this.open_commit(id.clone(), window, cx);
@@ -30,6 +37,12 @@ impl Workspace {
             }),
             cx.subscribe_in(git, window, |this, _, OpenBranches, window, cx| {
                 this.open_branches(window, cx);
+            }),
+            cx.subscribe_in(git, window, |this, _, OpenWorktrees, window, cx| {
+                this.open_worktrees(window, cx);
+            }),
+            cx.subscribe(worktrees, |_, _, event: &WorktreeEvent, cx| {
+                cx.emit(event.clone());
             }),
             cx.subscribe_in(git, window, |this, _, AskToPull, window, cx| {
                 this.pull(window, cx);
@@ -82,6 +95,16 @@ impl Workspace {
         self.show(Page::Branches, cx);
     }
 
+    pub(super) fn open_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.worktrees.update(cx, |view, cx| view.open(window, cx));
+        self.show(Page::Worktrees, cx);
+    }
+
+    pub fn remove_worktree(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.worktrees
+            .update(cx, |view, cx| view.remove(path, window, cx));
+    }
+
     /// Read again what is on the screen of the repository.
     fn look_at_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
@@ -90,6 +113,7 @@ impl Workspace {
                 .uncommitted
                 .update(cx, |view, cx| view.read(window, cx)),
             Page::Branches => self.branches.update(cx, |view, cx| view.read(window, cx)),
+            Page::Worktrees => self.worktrees.update(cx, |view, cx| view.read(window, cx)),
             _ => {}
         }
     }

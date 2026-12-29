@@ -26,6 +26,8 @@ pub fn progress(project: &Entity<Project>, cx: &App) -> Option<Div> {
         GitAction::Push => "Pushing",
         GitAction::SwitchBranch => "Switching the branch",
         GitAction::CreateBranch => "Creating the branch",
+        GitAction::CreateWorktree => "Creating the worktree",
+        GitAction::RemoveWorktree => "Removing the worktree",
     };
     let project = project.clone();
     let stop = ui::small_button("stop-git", "Stop").on_click(move |_, _, cx| {

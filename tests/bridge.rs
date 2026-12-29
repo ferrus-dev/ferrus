@@ -13,7 +13,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -31,22 +31,9 @@ impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let data = root.join(".ferrus/data");
-        fs::create_dir_all(&data).unwrap();
-        fs::create_dir_all(root.join(".ferrus/tasks")).unwrap();
-        let write = |path: PathBuf, value: Value| {
-            fs::write(path, toml::to_string(&value).unwrap()).unwrap();
-        };
         // What `ferrus init` writes.
         fs::write(root.join(".gitignore"), ".ferrus/\n").unwrap();
-        write(
-            root.join(".ferrus/project.toml"),
-            json!({"project_id":"bridge", "name":"test", "data_dir":data}),
-        );
-        write(
-            data.join("project.toml"),
-            json!({"id":"bridge", "name":"test", "workspace_dir":root, "ferrus_dir":root.join(".ferrus"), "created_at":"2026-09-19T00:00:00Z", "last_opened_at":"2026-09-19T00:00:00Z", "version":1}),
-        );
+        register(&root, &root.join(".ferrus/data"), "bridge");
         fs::write(
             root.join("ferrus.toml"),
             "[checks]\ncommands = ['echo ok']\n[limits]\nmax_check_retries = 3\nmax_review_cycles = 3\nmax_feedback_lines = 30\nwait_timeout_secs = 1\n",
@@ -58,6 +45,23 @@ impl Project {
             root,
         }
     }
+}
+
+/// Have a folder as a project, with its data there.
+fn register(root: &Path, data: &Path, id: &str) {
+    fs::create_dir_all(data).unwrap();
+    fs::create_dir_all(root.join(".ferrus/tasks")).unwrap();
+    let write = |path: PathBuf, value: Value| {
+        fs::write(path, toml::to_string(&value).unwrap()).unwrap();
+    };
+    write(
+        root.join(".ferrus/project.toml"),
+        json!({"project_id":id, "name":"test", "data_dir":data}),
+    );
+    write(
+        data.join("project.toml"),
+        json!({"id":id, "name":"test", "workspace_dir":root, "ferrus_dir":root.join(".ferrus"), "created_at":"2026-09-19T00:00:00Z", "last_opened_at":"2026-09-19T00:00:00Z", "version":1}),
+    );
 }
 
 struct Bridge {
@@ -656,3 +660,5 @@ mod specs_tests;
 mod suggestions_tests;
 #[path = "bridge/tasks.rs"]
 mod tasks_tests;
+#[path = "bridge/worktrees.rs"]
+mod worktrees_tests;

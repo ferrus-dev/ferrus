@@ -122,27 +122,15 @@ pub(super) async fn switch(job: &Job, to: GitName) -> Result<String> {
 /// Make a branch where another one is, or at the commit that is checked out, and check it out.
 pub(super) async fn create(job: &Job, name: &str, from: Option<GitName>) -> Result<String> {
     let name = name.trim().to_owned();
-    ensure!(!name.is_empty(), "A branch needs a name");
     let start = from.as_ref().map(full_name);
     let _files = job.files().await?;
     let (own, begin) = (name.clone(), start.clone());
     job.ask(move |root| {
-        // Git would also take the name of a place, such as `@{-1}`, and answer with another one. A
-        // single `@` it takes, and reads as the commit that is checked out ever after.
-        let known = line(root, &["check-ref-format", "--branch", &own])?;
-        ensure!(
-            known.as_ref() == Some(&own) && own != "@",
-            "\"{own}\" cannot be the name of a branch. Spaces, two dots in a row, and the signs ~ ^ : ? * [ \\ are not allowed in it."
-        );
-        ensure!(
-            !exists(root, &format!("{LOCAL}{own}"))?,
-            "There is a branch {own} already"
-        );
-        if let Some(begin) = begin {
-            ensure!(exists(root, &begin)?, "The branch to begin from does not exist any more");
-            keep_commit(root)?;
+        check_new(root, &own, begin.as_deref())?;
+        match begin {
+            Some(_) => keep_commit(root),
+            None => Ok(()),
         }
-        Ok(())
     })
     .await?;
 
@@ -155,6 +143,29 @@ pub(super) async fn create(job: &Job, name: &str, from: Option<GitName>) -> Resu
         None => format!("Created {name}, and switched to it."),
     };
     go(job, &arguments, &name, said).await
+}
+
+/// Whether a branch with this name can be made, at this place if there is one.
+pub(super) fn check_new(root: &Path, name: &str, from: Option<&str>) -> Result<()> {
+    ensure!(!name.is_empty(), "A branch needs a name");
+    // Git would also take the name of a place, such as `@{-1}`, and answer with another one. A
+    // single `@` it takes, and reads as the commit that is checked out ever after.
+    let known = line(root, &["check-ref-format", "--branch", name])?;
+    ensure!(
+        known.as_deref() == Some(name) && name != "@",
+        "\"{name}\" cannot be the name of a branch. Spaces, two dots in a row, and the signs ~ ^ : ? * [ \\ are not allowed in it."
+    );
+    ensure!(
+        !exists(root, &format!("{LOCAL}{name}"))?,
+        "There is a branch {name} already"
+    );
+    if let Some(from) = from {
+        ensure!(
+            exists(root, from)?,
+            "The branch to begin from does not exist any more"
+        );
+    }
+    Ok(())
 }
 
 /// Ignored files, such as `.env`, are of the user as well. Git would write over them.
@@ -182,7 +193,7 @@ fn is_at(root: &Path, branch: &str) -> Result<bool> {
 }
 
 /// A name that nothing else can have.
-fn full_name(name: &GitName) -> String {
+pub(super) fn full_name(name: &GitName) -> String {
     let place = match name.kind {
         GitNameKind::Branch => LOCAL,
         GitNameKind::Remote => REMOTE,
@@ -191,13 +202,13 @@ fn full_name(name: &GitName) -> String {
     format!("{place}{}", name.name)
 }
 
-fn exists(root: &Path, full_name: &str) -> Result<bool> {
+pub(super) fn exists(root: &Path, full_name: &str) -> Result<bool> {
     let show = ["show-ref", "--verify", "--quiet", full_name];
     Ok(git::run(root, &show, &[])?.0)
 }
 
 /// The name that a branch of a server gets here.
-fn own_name(root: &Path, name: &str) -> Result<String> {
+pub(super) fn own_name(root: &Path, name: &str) -> Result<String> {
     let remotes = git::output(root, &["remote"])?;
     let remotes = String::from_utf8_lossy(&remotes);
     let own = remotes
@@ -218,9 +229,14 @@ fn keep_commit(root: &Path) -> Result<()> {
     if place(root)?.branch.is_some() {
         return Ok(());
     }
-    let Some(id) = head(root)? else {
-        return Ok(());
-    };
+    match head(root)? {
+        Some(id) => keep(root, &id),
+        None => Ok(()),
+    }
+}
+
+/// The same for any commit.
+pub(super) fn keep(root: &Path, id: &str) -> Result<()> {
     let contains = format!("--contains={id}");
     let arguments = [
         "for-each-ref",

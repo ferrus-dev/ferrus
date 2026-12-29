@@ -4,6 +4,8 @@ use ferrus::bridge::ChangeKind;
 
 #[path = "branches_tests.rs"]
 mod branches_tests;
+#[path = "worktrees_tests.rs"]
+mod worktrees_tests;
 
 /// A job in a repository, and the folder for the data of its project.
 fn job(repository: &Repository, data: &tempfile::TempDir) -> Job {

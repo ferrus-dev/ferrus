@@ -62,7 +62,7 @@ pub fn pin_submitted_tree(
     validate_git_tree_digest(tree)?;
     let root = canonical_root(root.as_ref())?;
     ensure_worktree_root(&root)?;
-    let reference = submitted_tree_ref(task_id);
+    let reference = submitted_tree_ref(&root, task_id);
     run_git(
         &root,
         &["update-ref", &reference, tree.value()],
@@ -77,7 +77,12 @@ pub fn release_submitted_tree_pin(
 ) -> Result<(), SourceError> {
     let root = canonical_root(root.as_ref())?;
     ensure_worktree_root(&root)?;
-    let reference = submitted_tree_ref(task_id);
+    let mut reference = submitted_tree_ref(&root, task_id);
+    let exists = ["show-ref", "--verify", "--quiet", &reference];
+    if !run_git_allow_failure(&root, &exists)?.status.success() {
+        // From before the name had the project in it.
+        reference = reference_name(task_id);
+    }
     run_git(
         &root,
         &["update-ref", "-d", &reference],
@@ -86,8 +91,23 @@ pub fn release_submitted_tree_pin(
     Ok(())
 }
 
-pub(super) fn submitted_tree_ref(task_id: &str) -> String {
-    let digest = sha256_digest(task_id.as_bytes());
+/// All worktrees of a repository share its references, and each can be a project of its own, with
+/// tasks of the same IDs. So the name has the project in it. The worktree of a task has the same
+/// project as the one that the task is from.
+pub(super) fn submitted_tree_ref(root: &Path, task_id: &str) -> String {
+    let project = fs::read_to_string(root.join(".ferrus/project.toml")).ok();
+    let project = project.and_then(|text| text.parse::<toml::Table>().ok());
+    match project
+        .as_ref()
+        .and_then(|project| project.get("project_id")?.as_str())
+    {
+        Some(project) => reference_name(&format!("{project}/{task_id}")),
+        None => reference_name(task_id),
+    }
+}
+
+fn reference_name(name: &str) -> String {
+    let digest = sha256_digest(name.as_bytes());
     format!("refs/ferrus/reviews/{}", digest.value())
 }
 

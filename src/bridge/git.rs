@@ -125,6 +125,58 @@ pub enum GitAction {
     Push,
     SwitchBranch,
     CreateBranch,
+    CreateWorktree,
+    RemoveWorktree,
+}
+
+/// The folders that have a branch of the repository checked out, the main one first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Worktrees {
+    pub list: Vec<Worktree>,
+    /// Where the main one is, and its name. A new one is made there, unless the user says otherwise.
+    pub beside: String,
+    pub name: String,
+    /// The branch of the server that others begin at, if Git knows it.
+    pub base: Option<GitName>,
+    /// The folder of the project in its worktree, such as `project/`.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: String,
+    /// `None` when a commit is checked out and not a branch.
+    pub branch: Option<String>,
+    pub kind: WorktreeKind,
+    /// The one that this project is in.
+    pub is_here: bool,
+    /// The ID of the Ferrus project in it.
+    pub project: Option<String>,
+    /// Why Git keeps it, which may be empty.
+    pub locked: Option<String>,
+    /// Somebody has deleted or moved the folder.
+    pub gone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorktreeKind {
+    /// It has the repository in it.
+    Main,
+    /// Somebody has made it, here or in a terminal.
+    Linked,
+    /// Ferrus has made it for a task, and removes it as well.
+    Task { project: String, id: String },
+}
+
+/// What a new worktree has checked out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorktreeStart {
+    /// One of a server gets a branch here that follows it.
+    Branch { of: GitName },
+    /// Without `from` the branch begins at the commit that is checked out here.
+    New { name: String, from: Option<GitName> },
 }
 
 /// The last changed first.

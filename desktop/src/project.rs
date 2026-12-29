@@ -10,7 +10,7 @@ use ferrus::bridge::{
     Activity, Answer, Command, ConversationKind, Diagnostic, Event, Level, Milestone, ModelChoice,
     ModelSettings, ProjectState, Run, Subject,
 };
-use futures::StreamExt;
+use futures::{StreamExt, channel::oneshot};
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity, Window};
 use std::{path::Path, rc::Rc, sync::atomic::AtomicU64};
 
@@ -33,6 +33,8 @@ pub struct Project {
     pub texts: Texts,
     ferrus: Ferrus,
     link: Option<Link>,
+    /// Somebody waits until the bridge is gone.
+    closing: Option<oneshot::Sender<()>>,
     _events: Task<()>,
 }
 
@@ -81,6 +83,7 @@ impl Project {
             texts: Texts::default(),
             ferrus,
             link: None,
+            closing: None,
             _events: Task::ready(()),
         };
         project.connect(cx);
@@ -117,10 +120,22 @@ impl Project {
         cx.notify();
     }
 
+    /// End the bridge. The result comes when it is gone, and with it what it had open. `None` when
+    /// there is no bridge.
+    pub fn close(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.link.take()?;
+        let (closing, closed) = oneshot::channel();
+        self.closing = Some(closing);
+        Some(closed)
+    }
+
     fn receive(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         match incoming {
             Incoming::Event(event) => self.handle(*event, cx),
             Incoming::Closed(reason) => {
+                if let Some(closed) = self.closing.take() {
+                    let _ = closed.send(());
+                }
                 // Dropping the link also fails the requests that still wait.
                 self.link = None;
                 self.failure = Some(reason.into());

@@ -319,7 +319,11 @@ async fn approve_removes_managed_worktree_after_completion() {
     let baseline_ref = std::process::Command::new("git")
         .arg("-C")
         .arg(dir.path())
-        .args(["rev-parse", "--verify", "refs/ferrus/baselines/t-007"])
+        .args([
+            "rev-parse",
+            "--verify",
+            "refs/ferrus/projects/runtime/baselines/t-007",
+        ])
         .output()
         .unwrap();
     assert!(!baseline_ref.status.success());

@@ -409,6 +409,26 @@ not have yet. The list of the server is as old as the last fetch.
   to the branch that is checked out when it is done.
 - A branch without `ferrus.toml` can be looked at and changed, but Nano cannot work on tasks there.
 
+### Worktrees
+
+A worktree is another folder of the same repository, with another branch checked out. "Worktrees" lists them, and
+makes a new one, so that you can work on two branches at once.
+
+- **Create** takes the name of a branch. One that exists is checked out in the new folder, and one of the server
+  gets a branch here that follows it. Any other name makes a new branch, which begins where you are now or, when
+  Git knows it, at the main branch of the server. A branch can only be in one worktree.
+- The folder is beside the main one, as `<repository>-<branch>`, unless you choose another place. Files that Git
+  ignores, such as `.env`, are not in it.
+- **Open** has the folder as a project of its own in the sidebar, after the same question as
+  "Add a project". Its tasks, chats, and model servers are its own as well: add a server in its settings first.
+- **Remove** deletes the folder, also what Git ignores in it, and leaves the branch. The window asks first. A folder
+  with something that is not committed stays, and so does one whose project is at work or has text of yours
+  that is not saved. The window only knows the projects that are open in it: end a `ferrus` that runs there in a
+  terminal yourself.
+- **Forget** is for a folder that was deleted or moved in another way. Git takes it out of its list.
+- The folders in which Nano works on tasks are listed too, without buttons. Ferrus removes them itself.
+- A worktree that was locked in a terminal can be opened, and has to be unlocked there before it can go.
+
 ### One thing at a time
 
 "Stop" ends what Git is doing, except while it is changing your files, which takes a moment. A commit, a pull, or

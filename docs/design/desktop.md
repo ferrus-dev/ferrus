@@ -168,6 +168,15 @@ in [Desktop application](../desktop.md).
   that one, and could not be pushed under its own name. A branch made for one of a server follows it.
 - A commit that is checked out without a branch is left only when a branch, a tag, or a server has it
   (`src/hq/bridge/git/branches.rs`). Git would only print a warning that nobody sees.
+- A new worktree (`src/hq/bridge/git/worktrees.rs`) is not made inside of another one, where Git would list it among
+  the new files, nor where Ferrus keeps its data. When Git fails, the branch that was made for it is deleted.
+- A worktree is removed without `--force`. The bridge refuses the main one, the one the project is in, one with a
+  commit that nothing else has, and those of tasks: all that are in `worktrees/` of any project of the user,
+  since each worktree can be a project. One whose project has such folders stays too, or nothing would remove them,
+  and so does one with another worktree in it: when that is ignored, Git deletes it without a look.
+- The window has the bridge check a removal before it asks the user, and then ends the bridge of a project in that
+  folder and waits until it is gone (`desktop/src/app/worktrees.rs`). It looks for that project among the open ones,
+  not in the list of worktrees, which can be older.
 - The project state can be read without `ferrus.toml`, since the branch that is checked out may not have it.
 - The uncommitted files are compared through a copy of the index that also knows the new files
   (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git

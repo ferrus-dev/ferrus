@@ -5,10 +5,12 @@ mod run;
 mod synchronize;
 mod uncommitted;
 mod work;
+mod worktrees;
 
 pub(super) use branches::read as branches;
 pub(super) use uncommitted::read as uncommitted;
 pub(super) use work::{Order, Work};
+pub(super) use worktrees::{check_removal, read as worktrees};
 
 use super::{changes::PATCH_OPTIONS, project::readable_patch};
 use crate::git;

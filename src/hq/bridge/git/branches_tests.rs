@@ -2,7 +2,7 @@ use super::*;
 use branches::{create, read, switch};
 use ferrus::bridge::{GitNameKind, Upstream};
 
-fn local(name: &str) -> GitName {
+pub(super) fn local(name: &str) -> GitName {
     let (kind, name) = (GitNameKind::Branch, name.to_owned());
     GitName { kind, name }
 }
