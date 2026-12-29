@@ -25,7 +25,14 @@ open desktop/target/Ferrus.app
 ```
 
 It contains the window and the `ferrus` it starts for each project, and does not touch an installed one.
-It is neither signed with a developer certificate nor notarized.
+It is not notarized. The script signs it with your Apple Development certificate if you have one, which spares you
+[a question of the Keychain](#settings) after each build:
+
+1. Add your Apple ID to the accounts in the settings of Xcode. A free one will do.
+2. Choose "Manage Certificates..." there, and add an "Apple Development" certificate.
+3. `security find-identity -v -p codesigning` lists it. If it does not, the certificate of Apple between yours and
+   the root is missing: install "Worldwide Developer Relations - G3" from
+   [Apple](https://www.apple.com/certificateauthority/).
 
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
@@ -473,8 +480,10 @@ Some numbers depend on the server and the settings:
 
 - Providers belong to one project. Another project has its own.
 - Everything about them is stored encrypted: addresses, keys, and the lists of models. On macOS the key for that
-  is in your Keychain, under "Ferrus". macOS asks before a new build of the application may read it; choose
-  "Always Allow". On other systems it is in `~/.ferrus/vault.key`, readable only by you.
+  is in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
+  "Allow" is for one time only. It asks again after an update, unless you
+  [build the application with a certificate](#build-from-source). On other systems it is in
+  `~/.ferrus/vault.key`, readable only by you.
 - The window shows that there is a key, never the key itself. A key is for one address: saving another address
   without a new key removes it.
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider

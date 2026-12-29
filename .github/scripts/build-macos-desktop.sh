@@ -6,7 +6,8 @@ target=aarch64-apple-darwin
 archive="ferrus-desktop-${target}.tar.gz"
 test "$(uname -m)" = arm64
 
-bash desktop/bundle-macos.sh
+# An archive for everybody has no certificate of a developer in it: that would show a name and an email address.
+FERRUS_SIGN_IDENTITY=- bash desktop/bundle-macos.sh
 mkdir -p dist
 # Without the extended attributes of this computer, which would unpack as files of their own.
 COPYFILE_DISABLE=1 tar --no-xattrs -C desktop/target -czf "dist/${archive}" Ferrus.app
