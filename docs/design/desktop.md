@@ -179,9 +179,10 @@ in [Desktop application](../desktop.md).
   not in the list of worktrees, which can be older.
 - The project state can be read without `ferrus.toml`, since the branch that is checked out may not have it.
 - The uncommitted files are compared through a copy of the index that also knows the new files
-  (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git
-  would read. The window sends each file back with the size and time it was listed with, and the bridge refuses the
-  commit when one is different: nobody commits what they have not seen.
+  (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git would
+  read. The copy keeps the time of the index: with a later one Git misses a file that changed in the second of the
+  last commit and has the same size. The window sends each file back with the size and time it was listed with, and
+  the bridge refuses the commit when one is different: nobody commits what they have not seen.
 - A commit is `git commit --only` with the paths in its input, so the rest of the index stays. New files are added
   to the index before it, and taken out again when it fails.
 - A pull is a fetch and `git merge --ff-only`. Whatever `pull.rebase` or `merge.autostash` say, it neither merges,

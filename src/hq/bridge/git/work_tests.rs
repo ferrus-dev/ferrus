@@ -159,6 +159,18 @@ async fn the_first_commit_can_come_from_a_folder_of_the_repository() {
     assert_eq!(status(&repository), "?? beside.rs");
 }
 
+/// Git compares seconds, so such a change has the time and the size of what was committed.
+#[test]
+fn a_change_in_the_second_of_a_commit_is_seen_later_too() {
+    let repository = Repository::new();
+    repository.commit("a.rs", "a\n", "First");
+    write(&repository, "a.rs", "b\n");
+    write(&repository, "new.rs", "new\n");
+    std::thread::sleep(Duration::from_millis(1_100));
+    let paths = listed(&repository).into_iter().map(|file| file.path);
+    assert_eq!(paths.collect::<Vec<_>>(), ["a.rs", "new.rs"]);
+}
+
 #[tokio::test]
 async fn files_that_ferrus_is_changing_are_left_alone() {
     let (data, repository) = (tempfile::tempdir().unwrap(), Repository::new());

@@ -41,7 +41,7 @@ impl Listing {
         // Without one nothing was ever added. A copy also keeps what Git knows about the present
         // files, so that it does not read all of them.
         if path.is_file() {
-            std::fs::copy(&path, index.path()).context("Cannot read the index of Git")?;
+            copy(&path, index.path()).context("Cannot read the index of Git")?;
         }
         let head = ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"];
         let empty = ["hash-object", "-t", "tree", "--stdin"];
@@ -200,6 +200,15 @@ fn prepare(root: &Path, files: Vec<ChangedFile>) -> Result<Prepared> {
     let new = paths.iter().filter(|path| unknown.contains(*path));
     let new = new.cloned().collect();
     Ok((top, paths, new))
+}
+
+/// The copy is as old as the index. Git reads a file again when it is not older than the index, since a change
+/// within the same second may leave its time and size as they were. A copy with a later time would hide the change.
+fn copy(index: &Path, copy: &Path) -> std::io::Result<()> {
+    let written = index.metadata()?.modified()?;
+    std::fs::copy(index, copy)?;
+    let copy = std::fs::File::options().write(true).open(copy)?;
+    copy.set_modified(written)
 }
 
 /// The project can be a folder of a repository.
