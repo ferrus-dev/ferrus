@@ -1,5 +1,7 @@
 //! Private journal storage. Reject symlinks and inherited/broad permissions on reopen.
 
+#[cfg(feature = "bridge")]
+use anyhow::Context;
 use anyhow::{Result, ensure};
 use std::{
     fs::{self, File},
@@ -55,6 +57,39 @@ pub(crate) fn read_only_file(path: &Path) -> Result<File> {
 }
 
 pub(crate) use imp::{rename, sync_directory};
+
+/// Write an owner-only file whole, so a failure leaves the previous one in place.
+#[cfg(feature = "bridge")]
+pub(crate) fn replace(path: &Path, contents: &[u8]) -> Result<()> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let directory = path.parent().context("The file has no directory")?;
+    fs::create_dir_all(directory)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("The file has no name")?;
+    // Another process has another ID, and the time tells it from one that ended here before.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let temporary = directory.join(format!(
+        ".{name}.{}-{}-{}",
+        std::process::id(),
+        now.map_or(0, |now| now.as_nanos()),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    let written = (|| -> Result<()> {
+        let mut new = file(&temporary, true)?;
+        std::io::Write::write_all(&mut new, contents)?;
+        new.sync_all()?;
+        drop(new);
+        rename(&temporary, path)?;
+        Ok(sync_directory(directory)?)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+
+    written.with_context(|| format!("Cannot write {}", path.display()))
+}
 
 #[cfg(all(test, windows))]
 pub(crate) fn check_input_handle(file: &File) -> Result<()> {

@@ -12,7 +12,7 @@ fn reasoning_effort_is_explicit_and_bound_to_effective_settings() {
         serde_json::from_value::<ProviderSettings>(encoded).unwrap(),
         original
     );
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     let body: Value = serde_json::from_slice(&provider.body(request()).unwrap()).unwrap();
     assert!(body.get("reasoning_effort").is_none());
     let evidence = LaunchEvidence {
@@ -32,7 +32,7 @@ fn reasoning_effort_is_explicit_and_bound_to_effective_settings() {
             "base_url = 'http://127.0.0.1:1234/v1'\nmodel = 'fixture-model'\nreasoning_effort = '{level}'\n"
         ))
         .unwrap();
-        let provider = OpenAi::new(cfg).unwrap();
+        let provider = ModelClient::new(cfg).unwrap();
         let settings = provider.settings().unwrap();
         let body: Value = serde_json::from_slice(&provider.body(request()).unwrap()).unwrap();
         assert_eq!(body["reasoning_effort"], level);
@@ -87,7 +87,7 @@ fn split_frames_calls_usage_and_reasoning_are_preserved() {
                 response.continuation,
                 Some(json!({"reasoning_content":"opaque reasoning"}))
             );
-            let provider = OpenAi::new(config("http://127.0.0.1:1234/v1")).unwrap();
+            let provider = ModelClient::new(config("http://127.0.0.1:1234/v1")).unwrap();
             let body: Value = serde_json::from_slice(
                 &provider
                     .body(ModelRequest {
@@ -119,7 +119,7 @@ fn split_frames_calls_usage_and_reasoning_are_preserved() {
 
 #[test]
 fn tool_outcome_envelopes_and_inline_reasoning_remain_unchanged() {
-    let provider = OpenAi::new(config("http://127.0.0.1:1234/v1")).unwrap();
+    let provider = ModelClient::new(config("http://127.0.0.1:1234/v1")).unwrap();
     for outcome in [
         ToolOutcome::Success(json!(42)),
         ToolOutcome::Failed(ToolError::Denied),
@@ -177,7 +177,7 @@ async fn authenticated_and_anonymous_sessions_record_settings_and_usage_without_
             cfg.api_key_file = Some(path);
         }
 
-        let mut engine = engine(OpenAi::new(cfg).unwrap(), &directory);
+        let mut engine = engine(ModelClient::new(cfg).unwrap(), &directory);
         engine.set_system_prompt("Host policy").unwrap();
         let end = engine
             .run(
@@ -206,7 +206,7 @@ async fn authenticated_and_anonymous_sessions_record_settings_and_usage_without_
             );
             assert!(headers.starts_with("POST /v1/chat/completions "));
             assert_eq!(body["stream"], true);
-            assert_eq!(body["max_tokens"], Limits::default().response_bytes);
+            assert_eq!(body["max_tokens"], crate::nano::session::OUTPUT_TOKENS);
             assert!(body.get("temperature").is_none());
             assert_eq!(body["messages"][0]["role"], "system");
         }
@@ -221,7 +221,7 @@ async fn live_lm_studio_tool_session() {
     let cfg = Config::load(std::path::Path::new(&path)).unwrap();
     let model = cfg.model.clone();
     let directory = TempDir::new().unwrap();
-    let mut engine = engine(OpenAi::new(cfg).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(cfg).unwrap(), &directory);
     let end = engine.run(SessionCommand::Start { input:"Call the lookup tool with value 1. Then report the answer field from its result. Do not answer before calling the tool.".into() }, &Cancellation::default()).await.unwrap();
     assert_eq!(end.reason, EndReason::ModelFinished);
     assert!(engine.tools.calls > 0);

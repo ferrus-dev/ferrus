@@ -42,6 +42,10 @@ impl<B: ExecutionBackend> Tools for CodingTools<B> {
         }
     }
 
+    async fn interrupted(&mut self) -> Option<ToolOutcome> {
+        self.commands.interrupted()
+    }
+
     async fn shutdown(&mut self) -> bool {
         self.commands.shutdown().await
     }

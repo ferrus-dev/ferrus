@@ -2,7 +2,7 @@
 
 use super::{
     journal::Journal,
-    provider::ProviderErrorKind,
+    provider::{ModelChoice, ProviderErrorKind},
     session::{Budget, EndReason, Record, SessionEvent},
 };
 use anyhow::{Result, ensure};
@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const FRAME_BYTES: usize = 4096;
+pub(crate) const FRAME_BYTES: usize = 32 * 1024;
 pub(crate) const PREVIEW_BYTES: usize = 256 * 1024;
 // Cumulative text previews must fit even after worst-case JSON escaping.
 const EVENT_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -96,6 +96,18 @@ pub(crate) enum CommandKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
     },
+    Decide(Decision),
+    /// Continue with another model, from the next request on.
+    Choose(ModelChoice),
+}
+
+/// The user's answer to a proposed definition. It names the call whose content was on screen, so
+/// a late answer cannot confirm another draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    pub call_id: String,
+    pub approved: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -469,6 +481,10 @@ impl<J: Journal> Journal for ObservedJournal<J> {
             self.output.publish(event);
         }
     }
+
+    fn notice(&mut self, code: &str) {
+        self.output.publish(Event::Error { code: code.into() });
+    }
 }
 
 fn progress(record: &Record) -> Option<Event> {
@@ -517,7 +533,7 @@ mod tests {
         preview.update(1, &beginning).unwrap();
         // Whether a frame is published here depends on scheduling. Either way,
         // the next cumulative frame must retain all earlier text.
-        let _ = preview.update(1, &"b".repeat(4096));
+        let _ = preview.update(1, &"b".repeat(FRAME_BYTES));
         preview.published = None;
         let event = preview.update(1, "\nEnd").unwrap();
         let Event::Text { text, .. } = &event else {
@@ -566,6 +582,24 @@ mod tests {
         assert_eq!(
             read_command(&mut Cursor::new(bytes)).unwrap(),
             Some(CommandKind::Start)
+        );
+        let decide =
+            b"{\"version\":1,\"command\":{\"decide\":{\"call_id\":\"call-3\",\"approved\":true}}}\n";
+        assert_eq!(
+            read_command(&mut Cursor::new(decide)).unwrap(),
+            Some(CommandKind::Decide(Decision {
+                call_id: "call-3".into(),
+                approved: true
+            }))
+        );
+        let choose = b"{\"version\":1,\"command\":{\"choose\":{\"model\":\"local/model\",\"reasoning_effort\":\"high\"}}}\n";
+        assert_eq!(
+            read_command(&mut Cursor::new(choose)).unwrap(),
+            Some(CommandKind::Choose(ModelChoice {
+                provider: None,
+                model: "local/model".into(),
+                reasoning_effort: Some(crate::nano::provider::ReasoningEffort::High),
+            }))
         );
         for invalid in [
             b"{\"version\":2,\"command\":\"start\"}\n".to_vec(),
@@ -636,6 +670,7 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 reported: false,
+                ..Default::default()
             },
             error: Some(ProviderErrorKind::Timeout),
             diagnostic: None,
@@ -654,6 +689,7 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 reported: true,
+                ..Default::default()
             },
         };
         let event = progress(&record).unwrap();

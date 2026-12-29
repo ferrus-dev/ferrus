@@ -161,6 +161,25 @@ pub(super) async fn merge_trees(
     ours: &str,
     theirs: &str,
 ) -> Result<String> {
+    let output = run_merge(project_root, baseline, ours, theirs, &["--messages"]).await?;
+    // Git reserves this code for conflicts.
+    let conflicts = output.status.code() == Some(1);
+    git_stdout(output, "three-way merge approved task").map_err(|error| {
+        if conflicts {
+            SubmissionMisfit(error.to_string()).into()
+        } else {
+            error
+        }
+    })
+}
+
+pub(super) async fn run_merge(
+    project_root: &Path,
+    baseline: &str,
+    ours: &str,
+    theirs: &str,
+    options: &[&str],
+) -> Result<Output> {
     // Older Git versions require commit operands for merge-tree --write-tree.
     // Give both sides the explicit baseline as their common parent.
     let baseline_commit = commit_tree(project_root, baseline, None, "baseline").await?;
@@ -170,12 +189,13 @@ pub(super) async fn merge_trees(
     let output = approval_git_command()
         .arg("-C")
         .arg(project_root)
-        .args(["merge-tree", "--write-tree", "--messages"])
+        .args(["merge-tree", "--write-tree"])
+        .args(options)
         .arg(ours_commit)
         .arg(theirs_commit)
         .output()
         .await?;
-    git_stdout(output, "three-way merge approved task")
+    Ok(output)
 }
 
 #[derive(Debug)]
@@ -425,6 +445,15 @@ pub(super) async fn materialize_tree(
 ) -> Result<()> {
     let index = TemporaryIntegrationIndex::new();
     read_tree(project_root, index.path(), current_tree, false).await?;
+    // Without the state of the present files Git writes all of them again, which loses their times and
+    // the permissions of private ones. It exits with 1 when a file differs, and that is no failure.
+    approval_git_command()
+        .arg("-C")
+        .arg(project_root)
+        .env("GIT_INDEX_FILE", index.path())
+        .args(["update-index", "-q", "--refresh"])
+        .output()
+        .await?;
     read_tree(project_root, index.path(), target_tree, true).await
 }
 

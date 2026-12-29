@@ -96,6 +96,8 @@ pub enum DefinitionMode {
     Task,
     Spec,
     Archive,
+    /// Review everything the tasks of one specification changed. Only Nano has it.
+    SpecReview,
 }
 
 impl DefinitionMode {
@@ -105,6 +107,7 @@ impl DefinitionMode {
             Self::Task => "task",
             Self::Spec => "spec",
             Self::Archive => "archive",
+            Self::SpecReview => "spec-review",
         }
     }
 }

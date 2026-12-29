@@ -431,6 +431,8 @@ pub(crate) async fn run<P: Provider, B: ExecutionBackend, J: Journal>(
 
     #[cfg(feature = "nano-mcp")]
     let mut native = native;
+    // A worktree that is used again may have output of an earlier build.
+    lifecycle::ignore_build_output(&session).await;
     let recovery = super::resume::recover_previous(&session, &native.coding.workspace).await?;
     let recovery_note = recovery.as_ref().map_or("", |value| value.note.as_str());
     let mut instructions = native.instructions.load(&[], &[]).await?;
@@ -445,11 +447,11 @@ pub(crate) async fn run<P: Provider, B: ExecutionBackend, J: Journal>(
     )?;
     input.push_str(recovery_note);
     #[cfg(feature = "nano-mcp")]
-    if let Some(path) = native.mcp_config.take()
-        && !stop.is_cancelled()
-    {
+    let mcp_config = std::mem::take(&mut native.mcp_config);
+    #[cfg(feature = "nano-mcp")]
+    if !mcp_config.is_empty() && !stop.is_cancelled() {
         use super::tools::Tools;
-        match super::mcp::McpTools::connect(&path, &native.descriptors(), &stop).await {
+        match super::mcp::McpTools::connect(&mcp_config, &native.descriptors(), &stop).await {
             Ok(mcp) => native.mcp = Some(mcp),
             Err(_) if stop.is_cancelled() => {}
             Err(error) => return Err(error),

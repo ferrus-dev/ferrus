@@ -461,7 +461,7 @@ pub(super) async fn add_runtime_doctor_checks(checks: &mut Vec<DoctorCheck>, dat
             ok: tokio::fs::metadata(&task.path).await.is_ok(),
             message: format!("task artifact exists for {} at {}", task.id, task.path),
         });
-        let run_dir = doctor_run_artifact_dir(task, data_dir);
+        let run_dir = artifact_run_dir(task, data_dir);
         let run_dir_exists = tokio::fs::metadata(&run_dir)
             .await
             .map(|metadata| metadata.is_dir())
@@ -484,7 +484,8 @@ fn runtime_artifacts_expected_for_status(status: &str) -> bool {
     )
 }
 
-fn doctor_run_artifact_dir(task: &TaskRecord, data_dir: &Path) -> PathBuf {
+/// Where a task keeps its run artifacts: the checkout, or the archive of its specification.
+pub(crate) fn artifact_run_dir(task: &TaskRecord, data_dir: &Path) -> PathBuf {
     archived_run_dir_for_task_path(&task.path, &task.id, data_dir)
         .unwrap_or_else(|| PathBuf::from(run_dir_for_task(&task.id)))
 }

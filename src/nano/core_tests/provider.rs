@@ -58,9 +58,9 @@ async fn turn_tool_token_retry_and_context_limits_are_enforced() {
             response("Done", vec![]),
         ]);
         match kind {
-            LimitKind::ModelTurns => budget.model_turns = 1,
-            LimitKind::ToolCalls => budget.tool_calls = 1,
-            LimitKind::Tokens => budget.tokens = 1,
+            LimitKind::ModelTurns => budget.model_turns = Some(1),
+            LimitKind::ToolCalls => budget.tool_calls = Some(1),
+            LimitKind::Tokens => budget.tokens = Some(1),
             LimitKind::Retries => {
                 budget.retries = 0;
                 provider.turns =
@@ -85,7 +85,7 @@ async fn turn_tool_token_retry_and_context_limits_are_enforced() {
 #[tokio::test(start_paused = true)]
 async fn stalled_provider_cannot_hide_elapsed_budget() {
     let mut budget = limits();
-    budget.elapsed_ms = 20;
+    budget.elapsed_ms = Some(20);
     let provider = ScriptedProvider {
         turns: VecDeque::from([Ok(VecDeque::new())]),
         stall: true,

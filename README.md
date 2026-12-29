@@ -2,7 +2,7 @@
 
 **Deterministic orchestration of AI coding agents.**
 
-[![Ferrus version](https://img.shields.io/badge/ferrus-0.6.0--alpha.1-orange)](https://crates.io/crates/ferrus)
+[![Ferrus version](https://img.shields.io/badge/ferrus-0.7.0--alpha.1-orange)](https://crates.io/crates/ferrus)
 [![Rust version](https://img.shields.io/badge/rustc-1.95+-964B00)](https://releases.rs/docs/1.95.0/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/ferrus-dev/ferrus/blob/main/LICENSE)
 [![Rust](https://github.com/ferrus-dev/ferrus/actions/workflows/rust.yml/badge.svg)](https://github.com/ferrus-dev/ferrus/actions/workflows/rust.yml)
@@ -51,6 +51,19 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 
 `/status` shows where every task is, and `/help` lists the other commands.
 
+## Desktop application
+
+On a Mac with Apple Silicon, Ferrus also comes as a window:
+
+```sh
+curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
+```
+
+Open a project, talk to Nano about it, write specifications, queue their milestones as tasks, and comment on
+the changes. The models are yours to choose, from a server such as LM Studio, or from GitHub Copilot, Anthropic,
+or OpenAI. The application is experimental, brings its own `ferrus`, and works with Nano only. The
+[guide](docs/desktop.md) has the rest.
+
 ## Supported agents
 
 | Agent | Supervisor and Reviewer | Executor |
@@ -65,7 +78,8 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 Roles are independent: plan with one agent and implement with another. The
 [adapter notes](docs/cli-and-runtime.md#agent-adapters) list the limits of each. Nano needs a model
 server and a short [setup](docs/ferrus-nano/ferrus-nano-launch.md); it also runs without Ferrus HQ, as
-[`ferrus-nano`](docs/ferrus-nano/ferrus-nano-standalone.md).
+[`ferrus-nano`](docs/ferrus-nano/ferrus-nano-standalone.md), or in the
+[desktop application](docs/desktop.md).
 
 ## What you get
 

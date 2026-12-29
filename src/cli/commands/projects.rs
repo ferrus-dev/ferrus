@@ -8,12 +8,17 @@ use crate::{project, runtime_table};
 #[derive(Debug, Subcommand)]
 pub enum ProjectsCommand {
     /// List projects registered under ~/.ferrus/projects.
-    List,
+    List {
+        /// Print one JSON array instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub async fn run(command: ProjectsCommand) -> Result<()> {
     match command {
-        ProjectsCommand::List => list().await,
+        ProjectsCommand::List { json: false } => list().await,
+        ProjectsCommand::List { json: true } => list_json().await,
     }
 }
 
@@ -23,5 +28,27 @@ async fn list() -> Result<()> {
         println!("{line}");
     }
 
+    Ok(())
+}
+
+/// Entries whose metadata cannot be read are left out: there is no workspace to open.
+async fn list_json() -> Result<()> {
+    let mut projects = Vec::new();
+    for project in project::list_registered_projects().await? {
+        let (Some(name), Some(workspace)) = (project.name, project.workspace_dir) else {
+            continue;
+        };
+        projects.push(ferrus::bridge::Project {
+            id: project.id,
+            name,
+            available: tokio::fs::metadata(&workspace)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir()),
+            workspace,
+            last_opened_at: project.last_opened_at,
+        });
+    }
+
+    println!("{}", serde_json::to_string(&projects)?);
     Ok(())
 }

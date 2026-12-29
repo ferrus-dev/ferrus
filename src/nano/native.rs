@@ -20,6 +20,8 @@ pub(crate) struct NativeTools<B: ExecutionBackend> {
     session: Binding,
     pub(super) working_set_enabled: bool,
     pub(super) native_context_enabled: bool,
+    has_graph: bool,
+    has_memory: bool,
     pub(super) prefetch: Vec<Value>,
     prefetch_invalidated: bool,
     refresh: super::refresh::Refresh,
@@ -27,10 +29,14 @@ pub(crate) struct NativeTools<B: ExecutionBackend> {
     #[cfg(feature = "nano-mcp")]
     pub(crate) mcp: Option<super::mcp::McpTools>,
     #[cfg(feature = "nano-mcp")]
-    pub(crate) mcp_config: Option<std::path::PathBuf>,
+    pub(crate) mcp_config: Vec<std::path::PathBuf>,
 }
 
 impl<B: ExecutionBackend> NativeTools<B> {
+    pub(super) fn binding(&self) -> &Binding {
+        &self.session
+    }
+
     pub(super) fn belongs_to_supervisor(&self, session: &super::review::Session) -> bool {
         matches!(&self.session, Binding::Supervisor(bound) if bound.project_id==session.project_id && bound.root==session.root && bound.data==session.data && bound.scope.database_path==session.scope.database_path && bound.scope.run_id==session.scope.run_id && bound.scope.agent_id==session.scope.agent_id && bound.scope.task_id==session.scope.task_id && bound.scope.workspace_path==session.scope.workspace_path && bound.source.path==session.source.path && bound.mode==session.mode)
     }
@@ -58,6 +64,8 @@ impl<B: ExecutionBackend> NativeTools<B> {
             session,
             working_set_enabled: true,
             native_context_enabled: true,
+            has_graph: true,
+            has_memory: true,
             prefetch: Vec::new(),
             prefetch_invalidated: false,
             refresh: Default::default(),
@@ -65,8 +73,26 @@ impl<B: ExecutionBackend> NativeTools<B> {
             #[cfg(feature = "nano-mcp")]
             mcp: None,
             #[cfg(feature = "nano-mcp")]
-            mcp_config: None,
+            mcp_config: Vec::new(),
         })
+    }
+
+    /// Leave out the context tools that could only answer that there is nothing: each request
+    /// carries the description of every tool. This is settled once, before the first request, since
+    /// a list that changes later costs the server what it has cached. What cannot be told stays.
+    pub(super) async fn settle_context_tools(&mut self) {
+        let (graph, memory) = self.context.sources().await;
+        self.has_graph = graph.unwrap_or(true);
+        self.has_memory = memory.unwrap_or(true);
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        match name {
+            // It reads files, so it works without either.
+            "repository_fallback" => true,
+            _ if name.starts_with("project_") => self.has_memory,
+            _ => self.has_graph,
+        }
     }
 
     pub(super) async fn invalidate_unknown(&mut self) {
@@ -225,7 +251,12 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
     fn descriptors(&self) -> Vec<ToolDescriptor> {
         let mut tools = self.coding.descriptors();
         if self.native_context_enabled {
-            tools.extend(context::NAMES.iter().map(|name| descriptor(name)));
+            tools.extend(
+                context::NAMES
+                    .iter()
+                    .filter(|name| self.offers(name))
+                    .map(|name| descriptor(name)),
+            );
         }
 
         tools.push(descriptor("load_instructions"));
@@ -336,6 +367,12 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
             if matches!(call.name.as_str(), "exec" | "apply_patch") {
                 self.invalidate_unknown().await;
                 let outcome = self.coding.execute(call, cancellation).await;
+                if call.name == "exec"
+                    && let Some(session) = self.session.managed()
+                {
+                    super::lifecycle::ignore_build_output(session).await;
+                }
+
                 if self.working_set_enabled {
                     let writers = self.coding.commands.potentially_active_writers() > 0;
                     self.observations
@@ -435,6 +472,10 @@ impl<B: ExecutionBackend> Tools for NativeTools<B> {
     }
 
     async fn interrupted(&mut self) -> Option<ToolOutcome> {
+        if let Some(outcome) = self.coding.interrupted().await {
+            return Some(outcome);
+        }
+
         #[cfg(feature = "nano-mcp")]
         if let Some(mcp) = &mut self.mcp {
             return mcp.interrupted().await;

@@ -164,44 +164,107 @@ fn external_add_edit_delete_rename_never_uses_generation_as_freshness() {
         );
         let result = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
         assert_eq!(result.replacements.len(), 1, "{operation}");
-        assert_eq!(
-            result.replacements[0].value["reason"],
-            "source_changed_or_unverified"
-        );
+        assert_eq!(reasons(&result), ["source_changed_or_unverified"]);
         assert_eq!(result.observations[0]["freshness"], "unknown");
     }
 }
 
+/// Why results were taken out. This is for the journal, and the model does not get it.
+fn reasons(preparation: &Preparation) -> Vec<&str> {
+    let unavailable = preparation.observations[0]["unavailable"]
+        .as_array()
+        .unwrap();
+    unavailable
+        .iter()
+        .map(|item| item["reason"].as_str().unwrap())
+        .collect()
+}
+
+const CHANGES: [(&str, &str); 4] = [
+    ("apply_patch", r#"{"edits":[{"path":"a.rs"}]}"#),
+    ("apply_patch", r#"{"operation":"update","path":"a.rs"}"#),
+    ("exec", "{}"),
+    ("check", "{}"),
+];
+
 #[test]
-fn patches_commands_checks_and_background_writers_invalidate_evidence() {
+fn patches_commands_checks_and_background_writers_invalidate_what_an_index_says() {
     let (_dir, workspace) = fixture();
-    for (name, arguments) in [
-        ("apply_patch", json!({"edits":[{"path":"a.rs"}]})),
-        ("apply_patch", json!({"operation":"update","path":"a.rs"})),
-        ("exec", json!({})),
-        ("check", json!({})),
-    ] {
+    let source = &read(&workspace, "a.rs", 1, 4)["source"];
+    let packet = json!({"kind":"repository_context", "result":{"Ok":{"data":{"items":[
+        {"path":"a.rs", "content_identity":source["digest"]}
+    ]}}}});
+    for (name, arguments) in CHANGES {
         let mut messages = Vec::new();
         append(
             &mut messages,
-            "read_file",
+            "repository_context",
             json!({}),
-            read(&workspace, "a.rs", 1, 4),
+            packet.clone(),
         );
+        let before = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
+        assert!(before.replacements.is_empty());
+
+        let arguments = serde_json::from_str(arguments).unwrap();
         append(&mut messages, name, arguments, json!({}));
         let result = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
         assert_eq!(result.replacements[0].value["kind"], "evidence_unavailable");
     }
 
     let mut messages = Vec::new();
-    append(
-        &mut messages,
-        "read_file",
-        json!({}),
-        read(&workspace, "a.rs", 1, 4),
-    );
+    append(&mut messages, "repository_context", json!({}), packet);
     let result = prepare(&messages, &json!({}), &json!({}), &workspace, true).unwrap();
-    assert_eq!(result.replacements[0].value["reason"], "active_writer");
+    assert_eq!(reasons(&result), ["active_writer"]);
+}
+
+#[test]
+fn a_read_stays_after_commands_until_the_file_changes() {
+    let (dir, workspace) = fixture();
+    for (name, arguments) in CHANGES {
+        std::fs::write(dir.path().join("a.rs"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "other\n").unwrap();
+        let value = read(&workspace, "a.rs", 1, 4);
+        let fallback = json!({"kind":"workspace_fallback", "requested_reason":"disabled", "evidence":read(&workspace, "b.rs", 1, 4)});
+        let mut messages = Vec::new();
+        append(&mut messages, "read_file", json!({}), value);
+        append(&mut messages, "repository_fallback", json!({}), fallback);
+        let arguments: Value = serde_json::from_str(arguments).unwrap();
+        append(&mut messages, name, arguments, json!({}));
+        for writers in [false, true] {
+            let kept = prepare(&messages, &json!({}), &json!({}), &workspace, writers).unwrap();
+            assert!(
+                kept.replacements.is_empty(),
+                "{name} {:?}",
+                kept.replacements
+            );
+        }
+
+        // Another file does not matter, and this one does.
+        std::fs::write(dir.path().join("new.rs"), "new\n").unwrap();
+        std::fs::write(dir.path().join("a.rs"), "one\n").unwrap();
+        let gone = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
+        assert_eq!(gone.replacements.len(), 1);
+        assert_eq!(gone.replacements[0].message, 1);
+        let text = serde_json::to_string(&gone.apply(&messages).unwrap()).unwrap();
+        assert!(!text.contains("three"));
+    }
+}
+
+#[test]
+fn a_result_that_is_gone_reads_the_same_whatever_the_reason() {
+    let (dir, workspace) = fixture();
+    let source = &read(&workspace, "a.rs", 1, 4)["source"];
+    let packet = json!({"kind":"repository_context", "result":{"Ok":{"data":{"items":[
+        {"path":"a.rs", "content_identity":source["digest"]}
+    ]}}}});
+    let mut messages = Vec::new();
+    append(&mut messages, "repository_context", json!({}), packet);
+    append(&mut messages, "exec", json!({}), json!({}));
+    let first = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
+    std::fs::write(dir.path().join("a.rs"), "changed\n").unwrap();
+    let second = prepare(&messages, &json!({}), &json!({}), &workspace, false).unwrap();
+    assert_eq!(first.replacements, second.replacements);
+    assert_ne!(reasons(&first), reasons(&second));
 }
 
 #[test]

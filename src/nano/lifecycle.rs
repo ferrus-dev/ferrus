@@ -104,6 +104,7 @@ async fn run_check(
 
     let (passed, report, failure) =
         super::checks::run(&config, session.workspace(), &log, stop).await?;
+    ignore_build_output(session).await;
 
     ensure!(!stop.is_cancelled(), "Check interrupted");
     session.authorize().await?;
@@ -239,6 +240,21 @@ mod pin_tests {
     }
 }
 
+/// Keep the output of a build out of the changes of the task, and out of its graph.
+pub(super) async fn ignore_build_output(session: &FerrusSession) {
+    if session.baseline_tree().is_none() {
+        return;
+    }
+
+    let root = session.workspace().to_path_buf();
+    let ignored = tokio::task::spawn_blocking(move || crate::build_output::ignore(&root)).await;
+    match ignored.map_err(anyhow::Error::from).flatten() {
+        Ok(patterns) if patterns.is_empty() => {}
+        Ok(patterns) => tracing::info!(?patterns, "added build output to .gitignore"),
+        Err(error) => tracing::warn!(?error, "failed to look for build output"),
+    }
+}
+
 async fn tree(session: &FerrusSession) -> Result<Option<Digest>> {
     if session.baseline_tree().is_none() {
         return Ok(None);
@@ -272,6 +288,7 @@ pub(super) async fn submit(
     let initial = session.authorize().await?;
     working(&initial)?;
 
+    ignore_build_output(session).await;
     let source = tree(session).await?;
     let expected = match &source {
         Some(source) => source.value().to_owned(),

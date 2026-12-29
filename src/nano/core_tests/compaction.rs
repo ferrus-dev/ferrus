@@ -78,7 +78,7 @@ async fn prepared_context_precedes_compaction_and_survives_final_projection_fail
         FileJournal::recover(&root.join("nano/sessions/session-1"), Quotas::default()).unwrap();
     let replay = Replay::from_records(&recovered).unwrap();
     assert!(replay.summary.is_some());
-    assert_eq!(replay.end, Some(EndReason::Limit(LimitKind::Elapsed)));
+    assert_eq!(replay.end, Some(EndReason::Interrupted));
 }
 
 #[tokio::test]
@@ -120,7 +120,7 @@ async fn remaining_token_budget_can_reduce_output_without_compaction() {
         })
         .unwrap();
     let mut bounds = limits();
-    bounds.tokens = input + 12;
+    bounds.tokens = Some(input + 12);
     let (_dir, mut engine) = setup(provider, bounds);
     let end = run(&mut engine, &Cancellation::default()).await;
     assert_eq!(end.reason, EndReason::ModelFinished);
@@ -205,19 +205,20 @@ async fn compaction_does_not_spend_the_last_normal_turn_reservation() {
         .position(|record| matches!(record.event, SessionEvent::CompactionCompleted { .. }))
         .unwrap();
     let cost = |record: &Record| match &record.event {
-        SessionEvent::ContextComposed { composition } => {
-            composition.input_tokens_estimated + composition.output_tokens_reserved
-        }
+        SessionEvent::ContextComposed { composition } => (
+            composition.input_tokens_estimated,
+            composition.output_tokens_reserved,
+        ),
         _ => unreachable!(),
     };
-    let summary_cost = cost(
+    let (summary_input, summary_output) = cost(
         records[..started]
             .iter()
             .rev()
             .find(|record| matches!(record.event, SessionEvent::ContextComposed { .. }))
             .unwrap(),
     );
-    let normal_cost = cost(
+    let (normal_input, normal_output) = cost(
         records[completed + 1..]
             .iter()
             .find(|record| matches!(record.event, SessionEvent::ContextComposed { .. }))
@@ -226,8 +227,9 @@ async fn compaction_does_not_spend_the_last_normal_turn_reservation() {
     let consumed = records[started].budget.tokens()
         - records[started].budget.reserved_input_tokens
         - records[started].budget.reserved_output_tokens;
-    bounds.tokens = consumed + summary_cost.max(normal_cost) + 1;
-    assert!(bounds.tokens < consumed + summary_cost + normal_cost);
+    // Enough for the turn after the summary and for asking for one, but not for its answer.
+    bounds.tokens = Some(consumed + summary_input + normal_input + normal_output);
+    assert!(summary_output > 0);
     let normal_turns_before_summary = baseline
         .provider
         .requests
@@ -323,4 +325,103 @@ async fn interactive_capacity_keeps_compaction_available_for_later_user_turns() 
         40
     );
     Replay::from_records(records).unwrap();
+}
+
+#[tokio::test]
+async fn the_session_goes_on_with_any_answer_to_a_summary() {
+    let answer = |finish, text: &str| ModelResponse {
+        finish,
+        text: text.into(),
+        calls: Vec::new(),
+        continuation: Some(json!({"reasoning":"long thoughts"})),
+    };
+    let none = "There are no notes about what followed";
+    let cut = "These notes were cut here";
+    let mut with_call = answer(FinishReason::ToolCalls, "");
+    with_call.calls = vec![call("unexpected", 1)];
+    for (answer, expected) in [
+        // All tokens went into the reasoning.
+        (answer(FinishReason::Length, ""), vec![none]),
+        (answer(FinishReason::Stop, " \n"), vec![none]),
+        (with_call, vec![none]),
+        (
+            answer(
+                FinishReason::Length,
+                "The model has two edits.\nThe tests fa",
+            ),
+            vec!["The model has two edits.", cut],
+        ),
+        (
+            answer(FinishReason::Stop, &"Too much.\n".repeat(90)),
+            vec!["Too much.", cut],
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut bounds = limits();
+        bounds.context_bytes = 4 * 1024;
+        bounds.response_bytes = 1024;
+        let mut engine = Engine::new(
+            identity(),
+            bounds,
+            CompactionProvider {
+                summary_answer: Some(answer),
+                ..Default::default()
+            },
+            FakeTools::default(),
+            FakeHost::default(),
+            FileJournal::create(&root, "session-1", Quotas::default()).unwrap(),
+        )
+        .unwrap();
+        let end = run(&mut engine, &Cancellation::default()).await;
+        assert_eq!(end.reason, EndReason::ModelFinished, "{expected:?}");
+        assert_eq!(engine.provider.normal_turns, 10);
+        let replay = Replay::from_records(&engine.host.records).unwrap();
+        let text = replay.summary.unwrap().text;
+        assert!(text.len() <= 512, "{text}");
+        assert!(expected.iter().all(|part| text.contains(part)), "{text}");
+        assert!(!text.contains("tests fa"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_summary_makes_room_for_more_than_the_next_turn() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut bounds = limits();
+    bounds.context_bytes = 8 * 1024;
+    bounds.response_bytes = 1024;
+    let mut engine = Engine::new(
+        identity(),
+        bounds,
+        CompactionProvider {
+            normal_text_bytes: 700,
+            ..Default::default()
+        },
+        FakeTools::default(),
+        FakeHost::default(),
+        FileJournal::create(&root, "session-1", Quotas::default()).unwrap(),
+    )
+    .unwrap();
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    assert!(engine.provider.summaries > 0);
+    let mut is_after_summary = false;
+    for record in &engine.host.records {
+        match &record.event {
+            SessionEvent::CompactionCompleted { .. } => is_after_summary = true,
+            SessionEvent::ContextComposed { composition } if is_after_summary => {
+                is_after_summary = false;
+                let most = composition.context_window_tokens - composition.output_tokens_reserved;
+                assert!(composition.input_tokens_estimated <= most / 4 * 3);
+            }
+            _ => {}
+        }
+    }
+
+    // The model can keep to a limit that it knows.
+    assert!(engine.provider.requests.iter().any(|request| {
+        request.tools.is_empty()
+            && matches!(&request.messages[0], Message::User { text } if text.contains("at most 768 characters"))
+    }));
 }

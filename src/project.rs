@@ -758,7 +758,7 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -940,6 +940,9 @@ pub(crate) use graph::repository_view_reference_from_row;
 
 mod archive;
 use archive::*;
+
+mod spec_review;
+pub(crate) use spec_review::*;
 
 #[cfg(test)]
 #[path = "project_tests.rs"]

@@ -28,7 +28,7 @@ python3 scripts/check_module_size.py
 
 ## Cargo features
 
-`update-check` is on by default; `nano-openai` and `nano-mcp` are opt-in. The
+`update-check` is on by default; `nano-openai`, `nano-mcp`, and `bridge` are opt-in. The
 [feature table](../installation.md#cargo) says what each one adds. For work on Nano, add
 `--features nano-openai` to the build, test, and Clippy commands, and `nano-mcp` when testing external
 MCP peers:
@@ -36,6 +36,49 @@ MCP peers:
 ```sh
 cargo clippy --features nano-openai,nano-mcp -- -D warnings
 cargo test --features nano-openai,nano-mcp
+cargo clippy --no-default-features --features nano-openai -- -D warnings
+```
+
+The last one finds code that only compiles because `nano-mcp` turns on features of a shared dependency.
+
+`bridge` turns both on and adds `ferrus bridge`. Use it for work on `src/bridge.rs`, `src/hq/bridge/`,
+`src/lsp/`, and `src/skills/`.
+
+## Desktop
+
+`desktop/` is a workspace of its own, and its commands run there:
+
+```sh
+cd desktop
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+FERRUS_BIN=../target/debug/ferrus cargo run
+```
+
+On macOS it needs the Xcode command line tools. Shaders are compiled at startup, so the Metal Toolchain
+is not needed. `FERRUS_BIN` selects a `ferrus` built with `--features bridge`.
+
+`desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`.
+`.github/scripts/build-macos-desktop.sh` packs that into `dist/` for a release, and installs it from there with
+`install.sh` into a temporary folder. Its version is the one of `desktop/Cargo.toml`: keep it the same as in
+`Cargo.toml`.
+
+Everybody who signs in with GitHub does so through one OAuth app, "Ferrus" of the organization `ferrus-dev`. Its
+client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the device flow needs no client secret.
+
+- The app has "Enable Device Flow" on and "Expire user access tokens" off: Ferrus does not renew tokens.
+- A fork needs an app of its own. Set `FERRUS_GITHUB_CLIENT_ID` when building `ferrus` or the bundle, or when
+  running it. An empty value turns the sign-in off, as the tests do.
+- `cargo test --features bridge github_knows_ferrus -- --ignored` asks github.com whether the app is set up.
+
+`tour` is an ignored test that opens the real window without a display, follows a script, and saves
+pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out, and
+`FERRUS_VAULT_KEY_FILE` to a file in it to keep out your Keychain, which does not go by `HOME`:
+
+```sh
+printf 'wait 2\nshot home\nquit\n' > /tmp/script
+FERRUS_VAULT_KEY_FILE=/tmp/vault.key FERRUS_TOUR=/tmp/script FERRUS_SHOTS=/tmp cargo test tour -- --ignored
 ```
 
 ## What CI runs
@@ -45,13 +88,17 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 - Linux: formatting, the module size check, and Clippy with the default features, with none, and with
   Nano; tests with the default features and with Nano.
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
+- Linux: Clippy with `bridge`, and the tests of the bridge and of skills.
+- macOS: formatting, Clippy, and tests of `desktop/`.
+- The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
+  opened.
 - Windows: the core tests, and the Nano suites in a job of their own.
 - The packaged Apple Silicon archive: its deployment target (macOS 11.0), its checksum, and a run of
   the binary. It runs on the runner's macOS; older versions are not exercised.
 - A smoke test of `ferrus init` and `ferrus doctor` on each OS.
 
-The `Publish` workflow runs when a GitHub release is published: it publishes the crate and builds the
-release archives.
+The `Publish` workflow runs when a GitHub release is published: it publishes the crate, and builds the
+release archives, the one with `Ferrus.app` included.
 
 ## Dependencies
 

@@ -142,8 +142,10 @@ fn standalone_git_graph_is_explicit_local_and_snapshot_bound_after_workspace_mov
 
     let invalidated = tool_contents(&requests[2]);
     for result in &invalidated[..4] {
-        assert_eq!(result["content"]["kind"], "evidence_unavailable");
-        assert_eq!(result["content"]["reason"], "publication_changed");
+        assert_eq!(
+            result["content"],
+            json!({"kind":"evidence_unavailable", "action":"retrieve_again"})
+        );
     }
 
     fixture.assert_unregistered();

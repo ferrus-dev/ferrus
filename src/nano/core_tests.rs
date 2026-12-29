@@ -186,6 +186,7 @@ fn response(text: &str, calls: Vec<ToolCall>) -> ProviderEvent {
             input_tokens: 10,
             output_tokens: 5,
             reported: true,
+            ..Default::default()
         }),
     }
 }
@@ -202,7 +203,8 @@ fn scripted(turns: Vec<ProviderEvent>) -> ScriptedProvider {
 
 fn limits() -> Limits {
     Limits {
-        tokens: 1_000_000,
+        tokens: Some(1_000_000),
+        no_progress: 3,
         ..Default::default()
     }
 }
@@ -313,6 +315,7 @@ struct CompactionProvider {
     fail_summary: bool,
     summary_failure_retryable: bool,
     summary_stream_error: Option<ProviderErrorKind>,
+    summary_answer: Option<ModelResponse>,
     stall_summary: bool,
     active_summary: bool,
     summary_started: Arc<AtomicBool>,
@@ -334,16 +337,17 @@ impl Provider for CompactionProvider {
             }
 
             ProviderEvent::Completed {
-                response: ModelResponse {
+                response: self.summary_answer.clone().unwrap_or(ModelResponse {
                     finish: FinishReason::Stop,
                     text: "Earlier edits completed; recheck source before changing it.".into(),
                     calls: Vec::new(),
                     continuation: None,
-                },
+                }),
                 usage: Some(Usage {
                     input_tokens: 17,
                     output_tokens: 9,
                     reported: true,
+                    ..Default::default()
                 }),
             }
         } else if self.normal_turns < 10 {
@@ -605,12 +609,16 @@ async fn malformed_unknown_and_schema_invalid_calls_never_execute() {
             _ => None,
         })
         .collect();
+    let takes = "The tool takes: value (integer, required).";
+    let explained = |problem: &str| ToolError::Arguments {
+        message: format!("{problem} {takes}"),
+    };
     assert_eq!(
         errors,
         [
-            ToolError::InvalidArguments,
+            explained("The arguments are not a JSON object."),
             ToolError::UnknownTool,
-            ToolError::InvalidArguments
+            explained("value must be integer.")
         ]
     );
 }
@@ -623,15 +631,16 @@ async fn interactive_exhausted_turns_neither_request_nor_accept_more_input() {
                 let mut limits = limits();
                 let mut event = response("Request completed.", vec![]);
                 match limit {
-                    LimitKind::ModelTurns => limits.model_turns = 1,
+                    LimitKind::ModelTurns => limits.model_turns = Some(1),
                     LimitKind::Tokens => {
                         let ProviderEvent::Completed { usage, .. } = &mut event else {
                             unreachable!()
                         };
                         *usage = Some(Usage {
-                            input_tokens: limits.tokens - remaining,
+                            input_tokens: 1_000_000 - remaining,
                             output_tokens: 0,
                             reported: true,
+                            ..Default::default()
                         });
                     }
                     _ => unreachable!(),

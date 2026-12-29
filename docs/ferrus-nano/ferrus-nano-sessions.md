@@ -58,15 +58,20 @@ Defaults are initial safety limits, not calibrated performance targets:
 
 | Resource | Default |
 | --- | --- |
-| Model attempts, including retries | 64 |
-| Total reported/estimated/reserved tokens | 200,000 |
-| Tool calls, including rejected calls | 256 |
+| Model attempts, including retries | No limit; `session_requests` sets one |
+| Total reported/estimated/reserved tokens | No limit; `session_tokens` sets one |
+| Tool calls, including rejected calls | No limit |
 | Provider retries | 3 |
-| Consecutive failed or repeated calls / empty model turns | 3 |
-| Elapsed time | 30 minutes |
+| Consecutive failed or repeated calls / empty model turns | 8 |
+| Elapsed time | No limit; `session_minutes` sets one |
 | Serialized context | 256 KiB |
-| Completed response and streamed fragments | 64 KiB |
+| Completed response and streamed fragments | 192 KiB |
+| Output one request asks for | 65,536 tokens |
 | Tool result | 32 KiB |
+
+A call whose arguments a tool refuses is answered with what is wrong: the missing fields, those of
+another type or out of range, and the list of what the tool takes. The answer is made from the schema
+of the tool and does not repeat the arguments.
 
 Empty streaming fragments consume a minimum byte of the streaming allowance; buffered fragments
 also yield so cancellation can run. The host checks context, call, and token budgets before new
@@ -90,10 +95,17 @@ preserve text/reasoning, and append the same host continuation cue. A new comple
 required before effects. Consecutive length finishes consume no-progress allowance as well as
 normal inference budgets; successful tool progress can reset that no-progress counter.
 
+A complete response without text and without tool calls consumes no-progress allowance. The same request
+again tends to get the same answer, so the engine appends a host message that says what was wrong, records
+it as `HostMessage`, and waits before the next request: 250 ms at first, doubling up to 8 seconds. Replay accepts
+that record only after an empty response.
+
 The active attempt uses a process-local monotonic clock. After a crash, time since the last
-committed record is unknown. Recovery conservatively consumes the remaining elapsed allowance
-and durably ends an unfinished attempt with `Limit(Elapsed)`, including one at a complete
-checkpoint. This charge is a recovery bound, not a measured duration. Pending effects and token
+committed record is unknown. With a time limit, recovery conservatively consumes the remaining
+elapsed allowance and durably ends an unfinished attempt with `Limit(Elapsed)`, including one at a
+complete checkpoint. This charge is a recovery bound, not a measured duration. Without a limit there
+is no allowance to consume: the attempt ends with `Interrupted`, and its duration stays the last
+recorded one. Pending effects and token
 reservations remain available for reconciliation. Continuing work requires a new session;
 reopening an already ended session preserves its recorded duration and reason.
 The new managed run inherits the prior token, model-turn, tool-call, retry, and no-progress
@@ -122,10 +134,10 @@ ASCII tokens. Directories and files are owner-only: Unix uses 0700/0600 and veri
 ownership; Windows uses a protected owner-rights DACL without inherited grants. Reopen rejects
 symlinks, unexpected file types, and broad permissions. The writer holds an OS file lock.
 
-Per-session defaults are 512 KiB per JSON record, 16 MiB journal, 1 MiB per artifact, 32 MiB total
-storage, and 256 files. Artifacts and checkpoints share the byte/file quota. Serialization is
-bounded while writing into memory. Artifact writes are immutable; this slice performs no automatic
-retention/deletion or raw-session ingestion into project memory.
+Per-session defaults are 512 KiB per JSON record, 64 MiB journal, 1 MiB per artifact, 96 MiB total
+storage, and 16,384 files. Every turn leaves a checkpoint file. Artifacts and checkpoints share the
+byte/file quota. Serialization is bounded while writing into memory. Artifact writes are immutable;
+this slice performs no automatic retention/deletion or raw-session ingestion into project memory.
 Command spools use their separate session disk allowance and are not charged against journal
 storage on reopen; recovery validates that the spool directory remains private.
 

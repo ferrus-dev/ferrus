@@ -11,7 +11,7 @@ use crate::{
     project_memory::{
         domain::{FederationPageCursor, MemoryQueryText},
         federation::{self, ContextDomain, FederatedContextSeed},
-        query::MemoryContextPolicy,
+        query::{MemoryAvailability, MemoryContextPolicy, MemoryStatusResponse},
     },
     repository_graph::{
         domain::{PageCursor, RepoPath},
@@ -48,6 +48,27 @@ impl Context {
             .clear();
     }
 
+    /// Whether the project uses a graph, and whether it has a memory.
+    pub(super) async fn sources(&self) -> (Result<bool>, Result<bool>) {
+        let graph = async { Ok(self.session.graph().await?.config.enabled) }.await;
+        let memory = async {
+            let status = self.memory_status().await?;
+            Ok(status.data.availability != MemoryAvailability::NotBuilt)
+        }
+        .await;
+        (graph, memory)
+    }
+
+    async fn memory_status(&self) -> Result<MemoryStatusResponse> {
+        let local = self
+            .session
+            .project_context(ContextDomain::Memory, false)
+            .await?;
+        let budget =
+            local.requested_budget(Some(1), Some(4096), Some(1), Some(1), Some(1000), Some(1))?;
+        local.memory_status(budget)
+    }
+
     pub(super) async fn revisions(&self) -> Result<Value> {
         let runtime = self.session.status().await?;
         let graph = self.session.graph().await;
@@ -64,23 +85,10 @@ impl Context {
             Err(_) => None,
         };
         // Optional sidecars must not prevent ordinary workspace tools from running.
-        let memory = async {
-            let local = self
-                .session
-                .project_context(ContextDomain::Memory, false)
-                .await?;
-            let budget = local.requested_budget(
-                Some(1),
-                Some(4096),
-                Some(1),
-                Some(1),
-                Some(1000),
-                Some(1),
-            )?;
-            local.memory_status(budget).map(|s| s.revision_id)
-        }
-        .await
-        .unwrap_or(None);
+        let memory = self
+            .memory_status()
+            .await
+            .map_or(None, |status| status.revision_id);
         Ok(
             json!({"snapshot_id":snapshot,"memory_revision_id":memory,"task_view":runtime.as_ref().map(|runtime| super::binding::view_identity(&runtime.repository_view))}),
         )

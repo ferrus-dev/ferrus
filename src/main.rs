@@ -4,11 +4,17 @@
 
 mod agent_id;
 mod agents;
+mod build_output;
 mod checks;
 mod cli;
+#[cfg(feature = "nano-openai")]
+mod comments;
 mod config;
+mod git;
 mod hq;
 mod legacy_state;
+#[cfg(feature = "bridge")]
+mod lsp;
 mod shared;
 
 // Optional native frontend/provider entry points also build without nano-openai.
@@ -21,6 +27,8 @@ mod repository_graph_runtime;
 mod runtime_status;
 mod runtime_table;
 mod server;
+#[cfg(feature = "bridge")]
+mod skills;
 mod specs;
 mod state;
 mod templates;
@@ -29,6 +37,8 @@ mod update_check;
 mod user_paths;
 
 use clap::Parser;
+#[cfg(feature = "nano-openai")]
+use ferrus::bridge;
 use ferrus::{project_memory, repository_graph};
 
 #[cfg(test)]
@@ -74,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
         init_hq_logger(debug);
     } else {
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("ferrus=info"));
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(args.default_log_filter()));
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)

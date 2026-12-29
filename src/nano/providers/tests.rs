@@ -1,6 +1,6 @@
 //! Offline wire fixtures and loopback HTTP tests; live inference is explicitly ignored.
 
-use super::openai::{self, OpenAi};
+use super::client::{self, ModelClient, history::Origin};
 use crate::nano::{
     config::Config,
     engine::Engine,
@@ -50,12 +50,16 @@ fn decode_with_settings(
 ) -> Result<Vec<ProviderEvent>, ProviderError> {
     let mut decoder = svir::openai::chat::Decoder::strict()
         .think(svir::Think::Keep)
-        .limits(openai::limits(&settings));
+        .limits(client::limits(&settings));
     let mut events = Vec::new();
 
     for bytes in wire.as_bytes().chunks(stride) {
         for event in decoder.push(bytes) {
-            if let Some(event) = openai::event_to_provider(event.map_err(openai::map_error)?)? {
+            if let Some(event) = client::event_to_provider(
+                event.map_err(client::map_error)?,
+                &Origin::default(),
+                "",
+            )? {
                 events.push(event);
             }
         }
@@ -230,23 +234,26 @@ impl Host for TestHost {
     }
 }
 
-fn engine(provider: OpenAi, directory: &TempDir) -> Engine<OpenAi, Lookup, TestHost, FileJournal> {
+fn engine(
+    provider: ModelClient,
+    directory: &TempDir,
+) -> Engine<ModelClient, Lookup, TestHost, FileJournal> {
     engine_with_limits(
         provider,
         directory,
         Limits {
-            tokens: 1_000_000,
-            model_turns: 6,
+            tokens: Some(1_000_000),
+            model_turns: Some(6),
             ..Default::default()
         },
     )
 }
 
 fn engine_with_limits(
-    provider: OpenAi,
+    provider: ModelClient,
     directory: &TempDir,
     limits: Limits,
-) -> Engine<OpenAi, Lookup, TestHost, FileJournal> {
+) -> Engine<ModelClient, Lookup, TestHost, FileJournal> {
     Engine::new(
         SessionIdentity {
             session_id: "smoke-1".into(),
@@ -291,7 +298,7 @@ async fn status_errors_and_context_overflow_are_typed_and_not_retried() {
         (400, "unsupported", ProviderErrorKind::Unsupported),
     ] {
         let (url, server) = server(vec![Reply::failure(status, code)]).await;
-        let mut provider = OpenAi::new(config(&url)).unwrap();
+        let mut provider = ModelClient::new(config(&url)).unwrap();
         let error = provider.start(request()).await.unwrap_err();
         assert_eq!(error.kind, kind);
         assert!(!error.retryable);
@@ -306,7 +313,7 @@ async fn authentication_failure_does_not_wait_for_a_stalled_error_body() {
     reply.body.clear();
     reply.stall = true;
     let (url, server) = server(vec![reply]).await;
-    let mut provider = OpenAi::new(config(&url)).unwrap();
+    let mut provider = ModelClient::new(config(&url)).unwrap();
     let error = provider.start(request()).await.unwrap_err();
     assert_eq!(error.kind, ProviderErrorKind::Authentication);
     assert!(!error.retryable);
@@ -369,7 +376,7 @@ fn configuration_and_transport_bounds_fail_explicitly() {
     let mut cfg = config("http://127.0.0.1:1234/v1");
     cfg.context_tokens = Some(100);
     cfg.max_output_tokens = Some(99);
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     assert_eq!(
         provider.body(request()).unwrap_err().kind,
         ProviderErrorKind::ContextOverflow
@@ -405,7 +412,7 @@ async fn cancellation_between_buffered_events_closes_the_stream() {
     );
     reply.stall = true;
     let (url, server) = server(vec![reply]).await;
-    let mut provider = OpenAi::new(config(&url)).unwrap();
+    let mut provider = ModelClient::new(config(&url)).unwrap();
     provider.start(request()).await.unwrap();
     assert!(matches!(
         provider.next_event().await.unwrap(),
@@ -424,7 +431,7 @@ async fn active_stream_can_outlast_the_provider_idle_timeout() {
     let (url, server) = server(vec![reply]).await;
     let mut cfg = config(&url);
     cfg.request_timeout_ms = 1000;
-    let mut provider = OpenAi::new(cfg).unwrap();
+    let mut provider = ModelClient::new(cfg).unwrap();
     provider.start(request()).await.unwrap();
     let mut completed = false;
     while let Some(event) = provider.next_event().await.unwrap() {
@@ -445,7 +452,7 @@ async fn stalled_headers_remain_bounded_by_the_provider_idle_timeout() {
     let (url, server) = server(vec![reply]).await;
     let mut cfg = config(&url);
     cfg.request_timeout_ms = 1000;
-    let mut provider = OpenAi::new(cfg).unwrap();
+    let mut provider = ModelClient::new(cfg).unwrap();
     assert_eq!(
         provider.start(request()).await.unwrap_err().kind,
         ProviderErrorKind::Timeout
@@ -462,7 +469,7 @@ async fn stalled_stream_timeout_and_cancellation_close_the_connection() {
         let (url, server) = server(vec![reply]).await;
         let mut cfg = config(&url);
         cfg.request_timeout_ms = if cancel { 10_000 } else { 1000 };
-        let mut provider = OpenAi::new(cfg).unwrap();
+        let mut provider = ModelClient::new(cfg).unwrap();
         provider.start(request()).await.unwrap();
         if cancel {
             assert!(
@@ -500,7 +507,7 @@ fn omitted_context_and_temperature_delegate_to_the_server() {
             text: "x".repeat(40_000),
         },
     ];
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     let body: Value = serde_json::from_slice(&provider.body(req.clone()).unwrap()).unwrap();
     assert!(body.get("temperature").is_none());
     assert!(body.get("context_tokens").is_none());
@@ -516,7 +523,7 @@ fn omitted_context_and_temperature_delegate_to_the_server() {
     cfg.context_tokens = Some(65_536);
     let explicit = cfg.validate().unwrap().1;
     let body: Value =
-        serde_json::from_slice(&OpenAi::new(cfg).unwrap().body(req.clone()).unwrap()).unwrap();
+        serde_json::from_slice(&ModelClient::new(cfg).unwrap().body(req.clone()).unwrap()).unwrap();
     assert_eq!(body["temperature"], 1.0);
     assert_ne!(explicit, settings);
     assert_eq!(
@@ -527,7 +534,7 @@ fn omitted_context_and_temperature_delegate_to_the_server() {
     let mut cfg = config("http://127.0.0.1:1234/v1");
     cfg.context_tokens = Some(32_768);
     assert_eq!(
-        OpenAi::new(cfg).unwrap().body(req).unwrap_err().kind,
+        ModelClient::new(cfg).unwrap().body(req).unwrap_err().kind,
         ProviderErrorKind::ContextOverflow
     );
     for invalid in [0, 1, 16_777_217] {
@@ -545,7 +552,7 @@ fn omitted_context_and_temperature_delegate_to_the_server() {
 
 #[test]
 fn context_estimate_counts_the_actual_openai_wire_body() {
-    let provider = OpenAi::new(config("http://127.0.0.1:1234/v1")).unwrap();
+    let provider = ModelClient::new(config("http://127.0.0.1:1234/v1")).unwrap();
     let mut request = request();
     request.messages.push(Message::Assistant {
         response: ModelResponse {
@@ -579,7 +586,7 @@ async fn unexpected_content_type_keeps_typed_diagnostic_without_body_or_headers(
         reply.headers = headers;
         reply.stall = true;
         let (url, server) = server(vec![reply]).await;
-        let mut provider = OpenAi::new(config(&url)).unwrap();
+        let mut provider = ModelClient::new(config(&url)).unwrap();
         let error = provider.start(request()).await.unwrap_err();
         assert_eq!(error.kind, ProviderErrorKind::Unsupported);
         assert!(!error.retryable);
@@ -598,7 +605,7 @@ fn output_ceiling_is_optional_and_old_settings_remain_readable() {
     let mut cfg = config("http://127.0.0.1:1234/v1");
     assert!(cfg.max_output_tokens.is_none());
     let settings = cfg.validate().unwrap().1;
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     let mut req = request();
     req.max_output_tokens = 16_384;
     let body: Value = serde_json::from_slice(&provider.body(req.clone()).unwrap()).unwrap();
@@ -611,7 +618,7 @@ fn output_ceiling_is_optional_and_old_settings_remain_readable() {
     assert_eq!(serde_json::to_value(legacy).unwrap(), encoded);
     cfg = config("http://127.0.0.1:1234/v1");
     cfg.max_output_tokens = Some(4096);
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     let body: Value = serde_json::from_slice(&provider.body(req).unwrap()).unwrap();
     assert_eq!(body["max_tokens"], 4096);
     for cap in [0, 32_768] {
@@ -628,7 +635,7 @@ async fn automatic_output_fits_remaining_context_without_compacting_active_task(
     let directory = TempDir::new().unwrap();
     let mut cfg = config(&url);
     cfg.context_tokens = Some(10_000);
-    let mut engine = engine(OpenAi::new(cfg).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(cfg).unwrap(), &directory);
     let text = "x".repeat(8000);
     let end = engine
         .run(
@@ -656,3 +663,5 @@ async fn automatic_output_fits_remaining_context_without_compacting_active_task(
     assert!(serde_json::to_vec(body).unwrap().len() as u64 + cap + 500 <= 10_000);
     assert_eq!(body["messages"][0]["content"], text);
 }
+#[path = "tests/services.rs"]
+mod services_tests;

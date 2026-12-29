@@ -44,12 +44,24 @@ revision-pair linking remain authoritative.
 
 Before reusing source evidence, the host compares its digest with a bounded read from the bound
 workspace. Changed, deleted, renamed, unsafe, oversized, or unverifiable paths are replaced by an
-explicit `evidence_unavailable` result. Patch targets invalidate prior evidence for those paths.
-Shell execution and checks conservatively invalidate preceding evidence regardless of exit status.
-Potentially active owned command writers prevent reuse. New publications, task views, or memory
+explicit `evidence_unavailable` result.
+
+For the text of a file, from `read_file` or a read of `repository_fallback`, this comparison decides
+alone: while the whole file has the same digest, the text stays, also after commands, checks, and refused
+patches, and while an owned process runs. Taking it away after every command made the model read the same
+files again, with a request for each. A file can still change after the comparison, as it can through an
+editor, so `apply_patch` compares the digest again before it writes.
+
+What an index says may depend on any file, so for that patch targets invalidate prior evidence for those
+paths, shell execution and checks conservatively invalidate preceding evidence regardless of exit status,
+and potentially active owned command writers prevent reuse. New publications, task views, or memory
 revisions invalidate old packets. External edits are detected when referenced content is rechecked;
 there is no claim to detect every new file or to prove repository-wide freshness. Without a reliable
 comparison, freshness remains `unknown`; absent graph relationships remain unknown.
+
+The model gets the same words for every result that is gone. The reason and the evidence ID are in the
+`unavailable` list of the journaled observation: a reason can change from turn to turn, and a server reads
+again all that follows the first message that differs from the last request.
 
 Mutations also clear structural query reuse and mark the overlay dirty. A host scheduler waits up
 to 250 ms from the first pending edit, defers while owned commands may write, and starts at most

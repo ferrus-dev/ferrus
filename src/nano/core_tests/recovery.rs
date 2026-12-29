@@ -100,7 +100,7 @@ async fn journal_failures_stop_unrecorded_effects_and_uncommitted_acknowledgment
         );
         assert_eq!(
             Replay::from_records(&records).unwrap().end,
-            Some(EndReason::Limit(LimitKind::Elapsed))
+            Some(EndReason::Interrupted)
         );
     }
 }
@@ -194,6 +194,7 @@ async fn replay_requires_a_final_response_from_the_latest_model_attempt() {
                     input_tokens: 10,
                     output_tokens: 5,
                     reported: true,
+                    ..Default::default()
                 };
                 next.budget.charge(&usage);
                 next.event = SessionEvent::ModelFailed {
@@ -464,7 +465,7 @@ async fn failed_compaction_charges_reservation_and_recovers_without_replaying_ef
 #[tokio::test]
 async fn interactive_rejects_unserviceable_text_before_durable_acceptance() {
     let mut limits = limits();
-    limits.tokens = 2_000;
+    limits.tokens = Some(2_000);
     let (_dir, base) = setup(scripted(vec![]), limits.clone());
     let (sender, commands) = tokio::sync::mpsc::channel(8);
     sender

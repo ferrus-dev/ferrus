@@ -1,15 +1,14 @@
 //! Schedule Executors, Reviewers, and Consultants within available slots and live task ownership.
 
 use super::super::*;
+use crate::project::TaskStatus;
 
 impl HqContext {
     pub(super) async fn schedule_queued_tasks(&mut self) -> Result<usize> {
         self.ensure_hq_config().await?;
         let config = Config::load().await?;
         let max_parallel = config.limits.max_parallel_tasks.max(1);
-        let tasks = crate::project::list_tasks().await?;
-        self.schedule_queued_tasks_from(tasks, max_parallel, true)
-            .await
+        self.schedule_ready_tasks(max_parallel, true).await
     }
 
     pub(super) async fn schedule_reviewing_tasks(
@@ -310,19 +309,36 @@ impl HqContext {
         Ok(spawned)
     }
 
-    pub(super) async fn schedule_queued_tasks_from(
+    pub(super) async fn schedule_ready_tasks(
         &mut self,
-        tasks: Vec<TaskRecord>,
         max_parallel: usize,
         report_waiting: bool,
     ) -> Result<usize> {
         let now = chrono::Utc::now();
+        // The tasks come after the runs. In the other order, a task whose Executor submits and ends between
+        // the two reads looks like one that nobody works on, and gets an Executor that finds nothing to do.
         let live_run_task_ids = crate::project::live_active_run_task_ids().await?;
+        let tasks = crate::project::list_tasks().await?;
+        // The next task starts from the files of the project, and they are only complete once submitted work
+        // is in them. While its checks run, it may also be taken back.
+        if !self.reviews_tasks && tasks.iter().any(super::acceptance::is_submitted) {
+            return Ok(0);
+        }
+
         let max_parallel = executor_parallel_limit(max_parallel).await?;
         let mut ready_tasks = Vec::new();
+        let ended = [TaskStatus::Complete, TaskStatus::Failed, TaskStatus::Reset];
+        let is_first = |task: &TaskRecord| {
+            self.urgent_task.as_ref() == Some(&task.id)
+                && !ended.iter().any(|status| status.as_str() == task.status)
+                && !self.nano_paused_tasks.contains(&task.id)
+        };
+        let first = tasks.iter().find(|task| is_first(task));
+        let first = first.map(|task| task.id.clone());
         for task in tasks.into_iter().filter(|task| {
             is_executor_ready_task_status(&task.status)
                 && !self.nano_paused_tasks.contains(&task.id)
+                && first.as_ref().is_none_or(|first| *first == task.id)
         }) {
             let expected_agent_id = self.executor_agent_id_for_task(&task.id)?;
             if !task_claim_blocks_spawn(&task, &expected_agent_id, now, &live_run_task_ids) {
@@ -433,7 +449,14 @@ impl HqContext {
     pub(super) fn running_supervisor_count(&self) -> usize {
         self.headless
             .iter()
-            .filter(|(name, handle)| name.starts_with(ROLE_SUPERVISOR) && handle.is_alive())
+            .filter(|(name, handle)| {
+                handle.is_alive()
+                    && takes_supervisor_slot(
+                        name,
+                        handle.native_control.is_some(),
+                        handle.task_id.as_deref(),
+                    )
+            })
             .count()
     }
 

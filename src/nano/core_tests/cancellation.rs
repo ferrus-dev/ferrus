@@ -17,7 +17,7 @@ async fn cancellation_before_authorization_never_starts_an_effect() {
 async fn cancellation_or_deadline_during_an_effect_records_unknown_outcome() {
     for cancel in [false, true] {
         let mut budget = limits();
-        budget.elapsed_ms = if cancel { 30_000 } else { 1_000 };
+        budget.elapsed_ms = Some(if cancel { 30_000 } else { 1_000 });
         let (_dir, mut engine) = setup(scripted(vec![response("", vec![call("a", 1)])]), budget);
         engine.tools.stall = true;
         let cancellation = Cancellation::default();

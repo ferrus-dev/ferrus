@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{
     checks::runner::{self, CommandResult},
     config::Config,
+    nano::tools::Cancellation,
     state::store,
 };
 
@@ -21,7 +22,7 @@ pub(super) struct CheckFailure {
 }
 
 pub(super) async fn run(config: &Config, attempt: u32, log_scope: &str) -> Result<CheckGateResult> {
-    run_with_cwd(config, attempt, log_scope, None).await
+    run_with_cwd(config, attempt, log_scope, None, None).await
 }
 
 pub(super) async fn run_in(
@@ -29,8 +30,9 @@ pub(super) async fn run_in(
     attempt: u32,
     log_scope: &str,
     cwd: &Path,
+    stop: Option<&Cancellation>,
 ) -> Result<CheckGateResult> {
-    run_with_cwd(config, attempt, log_scope, Some(cwd)).await
+    run_with_cwd(config, attempt, log_scope, Some(cwd), stop).await
 }
 
 async fn run_with_cwd(
@@ -38,6 +40,7 @@ async fn run_with_cwd(
     attempt: u32,
     log_scope: &str,
     cwd: Option<&Path>,
+    stop: Option<&Cancellation>,
 ) -> Result<CheckGateResult> {
     if config.checks.commands.is_empty() {
         return Ok(CheckGateResult::Passed);
@@ -56,8 +59,16 @@ async fn run_with_cwd(
         cwd,
         &log_path,
         config.limits.max_feedback_lines,
+        stop,
     )
-    .await?;
+    .await;
+    if result
+        .as_ref()
+        .is_err_and(|error| error.is::<runner::Interrupted>())
+    {
+        let _ = tokio::fs::remove_file(&log_path).await;
+    }
+    let result = result?;
     if result.passed {
         let _ = tokio::fs::remove_file(&log_path).await;
         return Ok(CheckGateResult::Passed);

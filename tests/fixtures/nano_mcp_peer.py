@@ -61,7 +61,9 @@ for line in sys.stdin:
         params = message.get("params", {})
         text = params.get("arguments", {}).get("text", "")
         if mode == "oversize":
-            text = "x" * (40 * 1024)
+            text = "x" * (100 * 1024)
+        if mode == "oversize-frame":
+            text = "x" * (4 * 1024 * 1024)
         reply(message["id"], {
             "content": [{"type": "text", "text": text}],
             "structuredContent": {

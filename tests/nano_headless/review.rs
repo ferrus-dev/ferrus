@@ -41,7 +41,8 @@ fn mcp_peer_rejects_oversized_stdout_before_transport() {
         &format!(
             "[[servers]]\nid = 'local'\ncommand = {}\nargs = {}\nallow = ['echo']\n",
             toml::Value::String(find_python().display().to_string()),
-            serde_json::to_string(&[script.display().to_string(), "oversize".into()]).unwrap(),
+            serde_json::to_string(&[script.display().to_string(), "oversize-frame".into()])
+                .unwrap(),
         ),
     );
     let mut child = ferrus(&root)

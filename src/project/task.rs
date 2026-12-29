@@ -509,6 +509,40 @@ pub async fn record_task_integration_failed_best_effort(
     }
 }
 
+/// End a submission that the host could not integrate. Nothing the Executor does would change that.
+pub(crate) async fn record_task_acceptance_failed(task_id: &str, reason: &str) -> Result<()> {
+    let database_path = current_database_path().await?;
+    let task_id = task_id.to_string();
+    let reason = reason.to_string();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut connection = open_runtime_database(&database_path)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            r#"
+            UPDATE tasks
+            SET status = ?1, failure_reason = ?2,
+                claimed_by = NULL, lease_until = NULL, last_heartbeat = NULL
+            WHERE id = ?3 AND status = ?4
+            "#,
+            params![
+                TaskStatus::Failed.as_str(),
+                reason,
+                task_id,
+                TaskStatus::Reviewing.as_str()
+            ],
+        )?;
+        insert_event_in_transaction(
+            &transaction,
+            None,
+            "task_acceptance_failed",
+            &serde_json::json!({"task_id": task_id, "failure_reason": reason}),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    })
+    .await?
+}
+
 pub async fn record_task_check_failed(
     task_id: &str,
     failure_reason: &str,
@@ -760,5 +794,9 @@ pub async fn record_executor_dispatch(task_id: &str) -> Result<u32> {
     .await?
 }
 
+#[cfg(feature = "bridge")]
+mod restart;
 mod waits;
+#[cfg(feature = "bridge")]
+pub(crate) use restart::*;
 pub use waits::*;

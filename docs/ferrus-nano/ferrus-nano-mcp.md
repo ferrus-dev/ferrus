@@ -1,4 +1,4 @@
-# Nano external stdio tools
+# Nano external MCP tools
 
 Prebuilt release archives include `nano-openai,nano-mcp`; Cargo source builds and installations
 require `--features nano-openai,nano-mcp`. External MCP tools are
@@ -11,7 +11,12 @@ model = "local-model"
 mcp_config_file = "/home/user/.ferrus/nano-mcp.toml"
 ```
 
-The MCP file lists explicit stdio peers and the exact tools Nano may call:
+A project can have servers of its own in `~/.ferrus/projects/<project-id>/nano-mcp.toml`, with the same
+format. The [desktop application](../desktop.md#settings) edits this file. It is machine-local, so that a
+repository cannot bring a server with it. Both files apply, and a server ID appears in one of them only.
+Up to 16 servers connect in one session.
+
+The MCP file lists explicit peers and the exact tools Nano may call:
 
 ```toml
 [[servers]]
@@ -26,6 +31,18 @@ timeout_ms = 10000
 PATH = "/usr/local/bin:/usr/bin"
 ```
 
+A server is reached over stdio (`command`) or Streamable HTTP (`url`):
+
+```toml
+[[servers]]
+id = "docs"
+url = "https://mcp.example.com/mcp"
+allow = ["search"]
+```
+
+A URL needs HTTPS, or HTTP on this machine, and takes no credentials, query, or fragment. `enabled = false`
+keeps a server configured without connecting to it.
+
 The command must be absolute. If `cwd` is set, it must be absolute; otherwise
 the peer inherits Nano's working directory. The child receives only
 the configured environment, so credentials from the Nano provider or HQ are
@@ -39,7 +56,10 @@ The provider sees names prefixed with `mcp_` and the configured server ID;
 unusual or long tool names receive a stable hash suffix. Native Ferrus tools
 retain their names and cannot be replaced by an MCP peer. Tool annotations do
 not grant permission. Arguments are checked against the pinned input schema;
-a changed schema fails the call before execution. Outputs are capped at 24 KiB.
+a changed schema fails the call before execution. A session offers up to 64 external tools, with schemas
+of up to 16 KiB each. A result over 24 KiB is cut to its first 16 KiB, with the number of bytes left
+out, and the session goes on. One over 4 MiB from a stdio server is not read, and leaves the call
+unconfirmed.
 An unconfirmed call is recorded as an unknown effect and the connection is
 closed, preventing automatic replay.
 
@@ -65,9 +85,9 @@ argument/result shape to the model while the call itself crosses MCP. Its
 provider-visible tool names use `mcp_<peer-id>_*` (`mcp_graph_*` in this example), so name-token differences
 must be reported. Ordinary peers cannot request this binding mode.
 
-This first release supports stdio tools only, using Ferrus's existing neva
-legacy protocol profile. Sampling, elicitation, HTTP, OAuth, MCP resources,
+Tools are supported over stdio and Streamable HTTP, using Ferrus's existing neva
+legacy protocol profile. Sampling, elicitation, OAuth and other authorization, MCP resources,
 and prompts are unsupported. Peers must handle unsupported client requests
-without expecting Nano to answer them. Each configured server is a trusted
-local executable with the operating-system permissions of its user; the
-allowlist controls which of its tools the model can invoke.
+without expecting Nano to answer them. A stdio server is a trusted
+local executable with the operating-system permissions of its user, and an HTTP server
+sees the arguments of every call; the allowlist controls which tools the model can invoke.

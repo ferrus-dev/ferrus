@@ -1,21 +1,58 @@
 //! Host HTTP policy and typed diagnostics below svir's protocol implementation.
 
 use super::ProviderSettings;
+use crate::{bridge::ProviderKind, nano::config::Access};
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
 use reqwest::{
     Client,
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue},
 };
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use svir::{
     Error, ErrorKind,
     http::{Backend, BoxBody, HttpRequest, HttpResponse, Method},
 };
 
+/// The version of the Copilot API that this client was written for.
+const COPILOT_VERSION: &str = "2026-08-01";
+pub(crate) const USER_AGENT: &str = concat!("Ferrus/", env!("CARGO_PKG_VERSION"));
+
+/// Whether the next request answers the user. Copilot counts what the user asks, and not what an agent
+/// asks on its way to the answer.
+#[derive(Clone, Default)]
+pub(super) struct Turn(Arc<AtomicBool>);
+
+impl Turn {
+    pub(super) fn set(&self, is_from_user: bool) {
+        self.0.store(is_from_user, Ordering::Relaxed);
+    }
+}
+
+/// The headers that Copilot wants from any client.
+pub(crate) fn copilot_headers() -> [(&'static str, &'static str); 2] {
+    [
+        ("x-github-api-version", COPILOT_VERSION),
+        ("openai-intent", "conversation-edits"),
+    ]
+}
+
+/// A server that is gone must be noticed at some time.
+const MOST_SESSIONS: usize = 16;
+
 pub(super) struct Transport {
     client: Client,
     event_bytes: usize,
+    kind: ProviderKind,
+    turn: Turn,
+    /// Lets the model be asked that Copilot picked.
+    session: Option<HeaderValue>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -23,15 +60,31 @@ pub(super) struct Transport {
 pub(super) struct UnexpectedContentType;
 
 impl Transport {
-    pub(super) fn new(settings: &ProviderSettings) -> Result<Self> {
+    pub(super) fn new(
+        settings: &ProviderSettings,
+        sessions: usize,
+        access: &Access,
+        turn: Turn,
+    ) -> Result<Self> {
+        let session = access.session.as_ref().map(|token| {
+            let mut value = HeaderValue::from_str(&token.0)
+                .map_err(|_| anyhow::anyhow!("Copilot gave a token that cannot be sent"))?;
+            value.set_sensitive(true);
+            anyhow::Ok(value)
+        });
         let timeout = Duration::from_millis(settings.request_timeout_ms);
+        let sessions = u32::try_from(sessions.clamp(1, MOST_SESSIONS))?;
         Ok(Self {
+            kind: access.kind,
+            turn,
+            session: session.transpose()?,
             client: Client::builder()
+                .user_agent(USER_AGENT)
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .no_proxy()
                 .connect_timeout(timeout.min(Duration::from_secs(10)))
-                .read_timeout(timeout)
+                .read_timeout(timeout.saturating_mul(sessions))
                 .build()
                 .map_err(|_| anyhow::anyhow!("Cannot initialize nano HTTP client"))?,
             event_bytes: settings.event_bytes,
@@ -48,7 +101,31 @@ impl Backend for Transport {
             Method::Post => reqwest::Method::POST,
             _ => return Err(Error::new(ErrorKind::Unsupported)),
         };
-        let mut outgoing = self.client.request(method, request.url);
+        let is_copilot = self.kind == ProviderKind::GithubCopilot;
+        let mut url = request.url;
+        if is_copilot {
+            // Of these APIs, it has only Messages under /v1.
+            for path in ["/chat/completions", "/responses"] {
+                if let Some(base) = url.strip_suffix(&format!("/v1{path}")) {
+                    url = format!("{base}{path}");
+                    break;
+                }
+            }
+        }
+
+        let mut outgoing = self.client.request(method, url);
+        if is_copilot {
+            let is_from_user = self.turn.0.load(Ordering::Relaxed);
+            let initiator = if is_from_user { "user" } else { "agent" };
+            outgoing = outgoing.header("x-initiator", initiator);
+            for (name, value) in copilot_headers() {
+                outgoing = outgoing.header(name, value);
+            }
+            if let Some(session) = &self.session {
+                outgoing = outgoing.header("copilot-session-token", session);
+            }
+        }
+
         for (name, value) in request.headers {
             let mut value =
                 HeaderValue::from_str(&value).map_err(|_| Error::new(ErrorKind::Config))?;

@@ -88,7 +88,7 @@ async fn uncompactable_request_reports_session_token_limit() {
         })
         .unwrap();
     let mut bounds = limits();
-    bounds.tokens = input - 1;
+    bounds.tokens = Some(input - 1);
     let (_dir, mut engine) = setup(provider, bounds);
     let end = run(&mut engine, &Cancellation::default()).await;
     assert_eq!(end.reason, EndReason::Limit(LimitKind::Tokens));
@@ -198,4 +198,127 @@ async fn interactive_user_turns_reset_loop_tracking_and_preserve_session_budgets
         let replay = Replay::from_records(records).unwrap();
         assert_eq!(replay.budget, end.budget);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_configured_time_limit_ends_a_wait_for_the_user() {
+    for limit in [None, Some(60_000)] {
+        let (_dir, base) = setup(scripted(vec![]), limits());
+        let (_typing, commands) = tokio::sync::mpsc::channel(8);
+        let (sender, _unheard) = tokio::sync::mpsc::channel(8);
+        let journal = InteractiveJournal {
+            inner: base.journal,
+            commands: Some(commands),
+            sender,
+            interactive: true,
+            waits: 0,
+            user_requests: 0,
+            fail_input: false,
+            inject_steering: false,
+        };
+        let mut identity = identity();
+        identity.task_id = None;
+        let limits = Limits {
+            elapsed_ms: limit,
+            ..limits()
+        };
+        let mut engine = Engine::new(
+            identity,
+            limits,
+            base.provider,
+            base.tools,
+            base.host,
+            journal,
+        )
+        .unwrap();
+        let cancellation = Cancellation::default();
+        let waited = std::time::Duration::from_secs(8 * 60 * 60);
+        let user = async {
+            tokio::time::sleep(waited).await;
+            cancellation.cancel();
+        };
+        let (end, ()) = tokio::join!(run(&mut engine, &cancellation), user);
+        let expected = match limit {
+            Some(_) => EndReason::Limit(LimitKind::Elapsed),
+            None => EndReason::Cancelled,
+        };
+        assert_eq!(end.reason, expected);
+        assert_eq!(
+            end.budget.elapsed_ms >= waited.as_millis() as u64,
+            limit.is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn without_configured_limits_only_the_work_ends_a_session() {
+    // More than the turns, tool calls, and stored checkpoints once allowed by default.
+    let turns = 260;
+    let mut script: Vec<_> = (0..turns)
+        .map(|turn| response("", vec![call("edit", turn)]))
+        .collect();
+    script.push(response("Done", vec![]));
+    let (_dir, mut engine) = setup(scripted(script), Limits::default());
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    assert!(end.durable);
+    assert_eq!(end.budget.tool_calls, turns as u64);
+}
+
+#[tokio::test]
+async fn a_model_has_several_tries_to_correct_a_call() {
+    let wrong = |id: &str| {
+        let mut call = call(id, 1);
+        call.arguments = "{}".into();
+        response("", vec![call])
+    };
+    let mut turns: Vec<_> = ["a", "b", "c", "d", "e"].map(wrong).into();
+    turns.push(response("", vec![call("right", 1)]));
+    turns.push(response("Done", vec![]));
+    let (_dir, mut engine) = setup(scripted(turns), Limits::default());
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    assert_eq!(engine.tools.effects.lock().unwrap().len(), 1);
+
+    let answers = serde_json::to_string(&engine.provider.requests[1].messages).unwrap();
+    assert!(answers.contains("value is missing."), "{answers}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_answer_is_not_asked_for_again() {
+    let (_dir, mut engine) = setup(
+        scripted(vec![
+            response("", vec![]),
+            response(" ", vec![]),
+            response("Done", vec![]),
+        ]),
+        limits(),
+    );
+    let began = tokio::time::Instant::now();
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::ModelFinished);
+    // The server gets a moment, and a longer one the second time.
+    assert!(began.elapsed() >= Duration::from_millis(250 + 500));
+    let requests = &engine.provider.requests;
+    for (index, request) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            request.messages.len(),
+            requests[0].messages.len() + 2 * index
+        );
+        assert!(
+            matches!(request.messages.last(), Some(Message::User { text }) if text.contains("response was empty"))
+        );
+    }
+    let replay = Replay::from_records(&engine.host.records).unwrap();
+    assert_eq!(replay.budget, end.budget);
+    // The journal has the words of the host too.
+    assert_eq!(replay.messages[..5], requests[2].messages);
+
+    let (_dir, mut engine) = setup(
+        scripted((0..3).map(|_| response("", vec![])).collect()),
+        limits(),
+    );
+    let end = run(&mut engine, &Cancellation::default()).await;
+    assert_eq!(end.reason, EndReason::Limit(LimitKind::NoProgress));
+    assert_eq!(end.budget.model_turns, 3);
 }

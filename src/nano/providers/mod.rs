@@ -1,5 +1,5 @@
-//! Opt-in inference transports. The first target is LM Studio Chat Completions.
+//! Opt-in inference transports, over svir.
 
-pub(crate) mod openai;
+pub(crate) mod client;
 #[cfg(test)]
 mod tests;

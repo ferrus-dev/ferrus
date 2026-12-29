@@ -106,7 +106,8 @@ Use only tools exposed by the current mode; a Consultant attaches without taking
 Nano hosts bind reviews/consultations and handle waits/heartbeats. Read `review_pending` or
 `consultation_context` before deciding; review uses the frozen submission, consultation the
 attached Executor workspace. Stop after a confirmed decision. Native authoring uses
-`definition_context` and, for archive evidence, `read_archive_artifact`.
+`definition_context` and, for the evidence of an archive or a specification review,
+`read_archive_artifact`. A specification review reads its whole change with `read_spec_changes`.
 
 ## Useful Ferrus resources
 
@@ -345,13 +346,14 @@ Executor work; `/run --limit N` limits the number of milestones queued, not conc
 pending -> executing                         /wait_for_task
 executing or addressing -> reviewing         /submit (checks pass)
 reviewing -> addressing                      /reject
-reviewing -> complete                        /approve
+reviewing -> complete                        /approve, or the host in the desktop application
 executing or addressing -> consultation      /consult
 consultation -> previous work state          /wait_for_consult
 active work or review -> awaiting_human      /ask_human
 awaiting_human -> previous state             /wait_for_answer
 working or reviewing -> failed               retry, review-cycle, or dispatch limit
 failed -> reset                              MCP /reset
+failed -> pending or addressing              the user starts it again, in the desktop application
 ```
 
 `/reject` returns work to `addressing` only while the review-cycle budget permits it.
@@ -365,7 +367,7 @@ ferrus init [--agents-path <path>]  # scaffold project files and register machin
 ferrus serve [--role supervisor|executor] [--agent-name <name>] [--agent-index <n>]  # start the role-scoped MCP server on stdio
 ferrus register --supervisor <agent> --executor <agent>  # configure roles; Nano uses native operations
 ferrus doctor  # check project metadata, runtime state, artifacts, and graph health
-ferrus projects list  # list projects registered on this machine
+ferrus projects list [--json]  # list projects registered on this machine
 ferrus recover [--dry-run] [--worktrees]  # recover interrupted runs and leases; optionally preview or clean orphaned worktrees
 ferrus tasks list  # list SQLite task runtime rows
 ferrus runs list [--limit N]  # list recent agent run attempts

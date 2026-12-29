@@ -28,7 +28,9 @@ impl From<FerrusSession> for Binding {
 
 impl Binding {
     #[cfg(feature = "nano-openai")]
-    pub(crate) async fn interactive_from_env() -> Result<Self> {
+    pub(crate) async fn interactive_from_env(
+        definition: Option<crate::agents::DefinitionMode>,
+    ) -> Result<Self> {
         use crate::agent_id::{
             ENV_AGENT_ID, ENV_BASELINE_TREE, ENV_PROJECT_ROOT, ENV_RUN_ID, ENV_TASK_ID,
         };
@@ -63,7 +65,7 @@ impl Binding {
             data_dir: registration.data_dir,
             agent_id: required(ENV_AGENT_ID)?,
             run_id: required(ENV_RUN_ID)?,
-            definition: None,
+            definition,
         };
         binding.status().await?;
         Ok(binding)

@@ -180,19 +180,42 @@ pub(super) async fn remove_path_if_exists(path: &Path, directory: bool) -> Resul
     }
 }
 
-pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<SpecArchiveResult> {
-    let spec_path = normalized_metadata_value(Some(spec_path))
-        .context("Cannot archive spec: spec_path is empty.")?;
-    let outcome = outcome.trim().to_string();
-    if outcome.is_empty() {
-        anyhow::bail!("Cannot archive spec: outcome content is empty.");
-    }
+/// A specification whose work was archived, and where its copy is.
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecArchive {
+    pub spec_path: String,
+    pub archive_dir: String,
+    pub closed_at: String,
+}
 
-    if !Path::new(&spec_path).exists() {
-        anyhow::bail!("Cannot archive spec: {spec_path} does not exist.");
-    }
+/// Every archive of the project, the oldest first.
+#[cfg(feature = "bridge")]
+pub async fn list_spec_archives() -> Result<Vec<SpecArchive>> {
+    let database_path = current_database_path().await?;
+    tokio::task::spawn_blocking(move || -> Result<Vec<SpecArchive>> {
+        let connection = open_runtime_database_for_read(&database_path)?;
+        let mut statement = connection
+            .prepare("SELECT spec_path, archive_dir, closed_at FROM spec_archives ORDER BY id")?;
+        let archives = statement
+            .query_map([], |row| {
+                Ok(SpecArchive {
+                    spec_path: row.get(0)?,
+                    archive_dir: row.get(1)?,
+                    closed_at: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(archives)
+    })
+    .await?
+}
 
-    let spec = crate::specs::load_spec(&spec_path).await?;
+/// Why a specification cannot be archived now, if it cannot.
+pub(crate) fn archive_blocker(
+    spec: &crate::specs::SpecDocument,
+    tasks: &[TaskRecord],
+) -> Option<String> {
     let incomplete = spec
         .milestones
         .iter()
@@ -200,15 +223,14 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
         .map(|milestone| format!("{} ({})", milestone.display_title(), milestone.id))
         .collect::<Vec<_>>();
     if !incomplete.is_empty() {
-        anyhow::bail!(
-            "Cannot archive spec: incomplete milestones remain: {}.",
+        return Some(format!(
+            "incomplete milestones remain: {}",
             incomplete.join(", ")
-        );
+        ));
     }
 
-    let tasks = list_tasks_for_spec(&spec_path).await?;
     if tasks.is_empty() {
-        anyhow::bail!("Cannot archive spec: no task rows are linked to {spec_path}.");
+        return Some(format!("no task rows are linked to {}", spec.path));
     }
 
     let active = tasks
@@ -222,16 +244,29 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
         .map(|task| format!("{} ({})", task.id, task.status))
         .collect::<Vec<_>>();
     if !active.is_empty() {
-        anyhow::bail!(
-            "Cannot archive spec: non-terminal tasks remain: {}.",
-            active.join(", ")
-        );
+        return Some(format!("non-terminal tasks remain: {}", active.join(", ")));
     }
 
-    if !tasks.iter().any(task_has_checkout_archive_artifacts) {
-        anyhow::bail!(
-            "Cannot archive spec: no checkout task or run artifacts remain for {spec_path}."
-        );
+    (!tasks.iter().any(task_has_checkout_archive_artifacts))
+        .then(|| format!("no checkout task or run artifacts remain for {}", spec.path))
+}
+
+pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<SpecArchiveResult> {
+    let spec_path = normalized_metadata_value(Some(spec_path))
+        .context("Cannot archive spec: spec_path is empty.")?;
+    let outcome = outcome.trim().to_string();
+    if outcome.is_empty() {
+        anyhow::bail!("Cannot archive spec: outcome content is empty.");
+    }
+
+    if !Path::new(&spec_path).exists() {
+        anyhow::bail!("Cannot archive spec: {spec_path} does not exist.");
+    }
+
+    let spec = crate::specs::load_spec(&spec_path).await?;
+    let tasks = list_tasks_for_spec(&spec_path).await?;
+    if let Some(blocker) = archive_blocker(&spec, &tasks) {
+        anyhow::bail!("Cannot archive spec: {blocker}.");
     }
 
     crate::specs::upsert_outcome_section(&spec_path, &outcome).await?;
@@ -296,7 +331,7 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
         insert_event_in_transaction(
             &transaction,
             None,
-            "spec_archived",
+            spec_review::ARCHIVED,
             &serde_json::json!({
                 "spec_path": spec_path_for_db,
                 "archive_dir": archive_dir_for_db,
@@ -316,6 +351,10 @@ pub async fn archive_completed_spec(spec_path: &str, outcome: &str) -> Result<Sp
     let tasks_for_cleanup = tasks.clone();
     tokio::task::spawn_blocking(move || cleanup_checkout_archive_artifacts(&tasks_for_cleanup))
         .await??;
+    if let Ok(root) = canonical_project_root().await {
+        forget_spec_base_best_effort(&root, &spec_path).await;
+    }
+
     let archive_dir_for_handoff = archive_dir_text.clone();
     let database_path = registration.database_path.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {

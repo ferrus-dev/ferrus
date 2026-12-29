@@ -102,7 +102,7 @@ async fn live_lm_studio_replays_a_stopped_request_without_executing_tools() {
     let session = FerrusSession::bind(f.launch()).await.unwrap();
     let (native, _) = native(&f, session.clone(), RUN);
     let tools = ManagedTools::new(session, native, Cancellation::default());
-    let mut provider = crate::nano::providers::openai::OpenAi::new(config).unwrap();
+    let mut provider = crate::nano::providers::client::ModelClient::new(config).unwrap();
     let mut request = ModelRequest {
         messages: replay
             .projection
@@ -214,9 +214,9 @@ async fn exhausted_phase_budgets_stop_dispatch_and_preserve_the_durable_reason()
         let (tools, journal) = native(&f, session.clone(), RUN);
         let mut limits = Limits::default();
         match kind {
-            LimitKind::Tokens => limits.tokens = 1,
-            LimitKind::ModelTurns => limits.model_turns = 1,
-            LimitKind::ToolCalls => limits.tool_calls = 1,
+            LimitKind::Tokens => limits.tokens = Some(1),
+            LimitKind::ModelTurns => limits.model_turns = Some(1),
+            LimitKind::ToolCalls => limits.tool_calls = Some(1),
             LimitKind::NoProgress => limits.no_progress = 1,
             _ => unreachable!(),
         }
@@ -291,7 +291,7 @@ async fn recovery_reconciles_a_sealed_provider_stop_before_new_inference() {
                         run_id: Some(previous.into()),
                     },
                     limits: Limits {
-                        tokens: 20,
+                        tokens: Some(20),
                         retries: 0,
                         ..Default::default()
                     },
@@ -314,6 +314,7 @@ async fn recovery_reconciles_a_sealed_provider_stop_before_new_inference() {
             input_tokens: 10,
             output_tokens: 10,
             reported: false,
+            ..Default::default()
         };
         budget.reserved_input_tokens = 0;
         budget.reserved_output_tokens = 0;

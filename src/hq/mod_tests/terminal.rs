@@ -210,6 +210,22 @@ async fn reset_marks_non_terminal_database_tasks_without_state_json() {
 }
 
 #[test]
+fn a_native_conversation_without_a_task_leaves_the_review_slot_free() {
+    assert!(!takes_supervisor_slot("supervisor:nano:1", true, None));
+    assert!(takes_supervisor_slot(
+        "supervisor:nano:t-001",
+        true,
+        Some("t-001")
+    ));
+    assert!(takes_supervisor_slot("supervisor:codex:t-001", false, None));
+    assert!(!takes_supervisor_slot(
+        "executor:nano:t-001",
+        true,
+        Some("t-001")
+    ));
+}
+
+#[test]
 fn occupied_executor_slots_merge_live_db_runs_and_headless_handles() {
     let live_db_task_ids = HashSet::from(["t-001".to_string(), "t-003".to_string()]);
     let slots = occupied_executor_slots_from_handles(

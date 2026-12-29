@@ -1,17 +1,9 @@
 //! Exact line hunks with full-set preflight and explicitly non-atomic file-set commits.
 
-use super::*;
+use super::{hunks::Hunk, *};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Hunk {
-    pub start_line: usize,
-    pub old_text: String,
-    pub new_text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "operation", rename_all = "snake_case", try_from = "Arguments")]
 pub(crate) enum Edit {
     Create {
         path: String,
@@ -26,22 +18,72 @@ pub(crate) enum Edit {
         path: String,
         expected_digest: String,
     },
-    #[serde(skip_deserializing)]
-    Replace {
+}
+
+/// What a call says of one file. An update has one replacement in its own fields, or several as
+/// hunks. This is the same in a flat call and in `edits`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Arguments {
+    Create {
+        path: String,
+        content: String,
+    },
+    Update {
         path: String,
         expected_digest: String,
-        old_text: String,
-        new_text: String,
+        old_text: Option<String>,
+        new_text: Option<String>,
+        hunks: Option<Vec<Hunk>>,
     },
+    Delete {
+        path: String,
+        expected_digest: String,
+    },
+}
+
+impl TryFrom<Arguments> for Edit {
+    type Error = &'static str;
+
+    fn try_from(arguments: Arguments) -> std::result::Result<Self, Self::Error> {
+        Ok(match arguments {
+            Arguments::Create { path, content } => Self::Create { path, content },
+            Arguments::Update {
+                path,
+                expected_digest,
+                old_text,
+                new_text,
+                hunks,
+            } => Self::Update {
+                path,
+                expected_digest,
+                hunks: match (old_text, new_text, hunks) {
+                    (Some(old_text), Some(new_text), None) => vec![Hunk {
+                        start_line: None,
+                        old_text,
+                        new_text,
+                    }],
+                    (None, None, Some(hunks)) => hunks,
+                    _ => return Err("an update has old_text and new_text, or hunks"),
+                },
+            },
+            Arguments::Delete {
+                path,
+                expected_digest,
+            } => Self::Delete {
+                path,
+                expected_digest,
+            },
+        })
+    }
 }
 
 impl Edit {
     fn path(&self) -> &str {
         match self {
-            Self::Create { path, .. }
-            | Self::Update { path, .. }
-            | Self::Delete { path, .. }
-            | Self::Replace { path, .. } => path,
+            Self::Create { path, .. } | Self::Update { path, .. } | Self::Delete { path, .. } => {
+                path
+            }
         }
     }
 }
@@ -54,58 +96,48 @@ pub(crate) struct PatchRequest {
 
 /// A flat call avoids nested argument serialization in local tool transports.
 /// Both forms use the same preflight, preconditions, and publication path.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum SingleEdit {
-    Create {
-        path: String,
-        content: String,
-    },
-    Update {
-        path: String,
-        expected_digest: String,
-        old_text: String,
-        new_text: String,
-    },
-    Delete {
-        path: String,
-        expected_digest: String,
-    },
-}
-
-impl From<SingleEdit> for PatchRequest {
-    fn from(edit: SingleEdit) -> Self {
-        let edit = match edit {
-            SingleEdit::Create { path, content } => Edit::Create { path, content },
-            SingleEdit::Update {
-                path,
-                expected_digest,
-                old_text,
-                new_text,
-            } => Edit::Replace {
-                path,
-                expected_digest,
-                old_text,
-                new_text,
-            },
-            SingleEdit::Delete {
-                path,
-                expected_digest,
-            } => Edit::Delete {
-                path,
-                expected_digest,
-            },
-        };
-        Self { edits: vec![edit] }
-    }
-}
-
 pub(super) fn request(value: Value) -> std::result::Result<PatchRequest, serde_json::Error> {
-    if value.get("edits").is_some() {
-        serde_json::from_value(value)
+    let edits = if value.get("edits").is_some() {
+        serde_json::from_value::<PatchRequest>(value)?.edits
     } else {
-        serde_json::from_value::<SingleEdit>(value).map(Into::into)
+        vec![serde_json::from_value(value)?]
+    };
+    Ok(PatchRequest { edits: join(edits) })
+}
+
+/// Several updates of one file, all of the same version of it, are one update with their hunks.
+fn join(edits: Vec<Edit>) -> Vec<Edit> {
+    let mut joined: Vec<Edit> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let Edit::Update {
+            path,
+            expected_digest,
+            hunks,
+        } = edit
+        else {
+            joined.push(edit);
+            continue;
+        };
+        let first = joined.iter_mut().find_map(|other| match other {
+            Edit::Update {
+                path: file,
+                expected_digest: digest,
+                hunks,
+            } if *file == path && *digest == expected_digest => Some(hunks),
+            _ => None,
+        });
+        if let Some(first) = first {
+            first.extend(hunks);
+        } else {
+            joined.push(Edit::Update {
+                path,
+                expected_digest,
+                hunks,
+            });
+        }
     }
+
+    joined
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -194,7 +226,10 @@ impl Workspace {
             || request.edits.len() > 16
             || encode(&request, 256 * 1024).is_err()
         {
-            return Err(Failure::new(Code::InvalidPatch, ""));
+            return Err(Failure::patch(
+                "",
+                "edits takes 1 to 16 files, and 256 KiB in all.",
+            ));
         }
 
         let mut names = BTreeSet::new();
@@ -208,7 +243,10 @@ impl Workspace {
             let parent = self.root.parent(&path).map_err(|e| Failure::io(&path, e))?;
             let key = parent.patch_key().map_err(|e| Failure::io(&path, e))?;
             if !names.insert(key) {
-                return Err(Failure::new(Code::InvalidPatch, &path));
+                return Err(Failure::patch(
+                    &path,
+                    "A file may stand in edits only once, except for updates with the same expected_digest: put all of its changes into the hunks of one update. Names that differ only in case or Unicode form count as one file.",
+                ));
             }
 
             let (before, after) = match edit {
@@ -225,26 +263,7 @@ impl Workspace {
                     let current = self
                         .check_base(&parent, &path, Some(&expected_digest))?
                         .ok_or_else(|| Failure::new(Code::NotFound, &path))?;
-                    let after = apply_hunks(&path, &current.text, &hunks, self.limits.file_bytes)?;
-                    self.check_text(&path, &after)?;
-                    (Some(current.digest), Some(after))
-                }
-                Edit::Replace {
-                    expected_digest,
-                    old_text,
-                    new_text,
-                    ..
-                } => {
-                    let current = self
-                        .check_base(&parent, &path, Some(&expected_digest))?
-                        .ok_or_else(|| Failure::new(Code::NotFound, &path))?;
-                    let after = replace_exact(
-                        &path,
-                        &current.text,
-                        &old_text,
-                        &new_text,
-                        self.limits.file_bytes,
-                    )?;
+                    let after = hunks::apply(&path, &current.text, &hunks, self.limits.file_bytes)?;
                     self.check_text(&path, &after)?;
                     (Some(current.digest), Some(after))
                 }
@@ -286,20 +305,25 @@ impl Workspace {
         path: &str,
         expected: Option<&str>,
     ) -> Result<Option<Content>> {
+        let current = match parent.open() {
+            Ok(file) => Some(self.read_content(file, path)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(Failure::io(path, error)),
+        };
+
         if expected.is_some_and(|value| {
             value.len() != 64
                 || !value
                     .bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         }) {
-            return Err(Failure::new(Code::InvalidPatch, path));
+            let mut failure = Failure::patch(
+                path,
+                "expected_digest is no digest. Copy the 64 hex digits of source.digest from read_file; current_digest is that of the file now.",
+            );
+            failure.current_digest = current.map(|c| c.digest);
+            return Err(failure);
         }
-
-        let current = match parent.open() {
-            Ok(file) => Some(self.read_content(file, path)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(Failure::io(path, error)),
-        };
 
         if current.as_ref().map(|c| c.digest.as_str()) != expected {
             let mut failure = Failure::new(Code::Conflict, path);
@@ -408,129 +432,9 @@ impl Workspace {
     }
 }
 
-fn replace_exact(path: &str, before: &str, old: &str, new: &str, limit: usize) -> Result<String> {
-    let invalid = |message| {
-        let mut failure = Failure::new(Code::InvalidPatch, path);
-        failure.message = message;
-        failure
-    };
-    let advance = old.chars().next().ok_or_else(|| invalid("old_text must be nonempty; use create for a new file or batch hunks for insertion at a line boundary."))?.len_utf8();
-    let start = before.find(old).ok_or_else(|| invalid("old_text was not found verbatim. Read the target again and copy an exact unique substring, including indentation and line endings."))?;
-    // Include overlapping matches and advance on a UTF-8 boundary.
-    if before[start + advance..].contains(old) {
-        return Err(invalid(
-            "old_text occurs more than once. Include more surrounding text to select exactly one occurrence; no files were changed.",
-        ));
-    }
-
-    let size = before
-        .len()
-        .saturating_sub(old.len())
-        .saturating_add(new.len());
-    if size > limit {
-        return Err(Failure::new(Code::FileTooLarge, path));
-    }
-
-    let mut after = String::with_capacity(size);
-    after.push_str(&before[..start]);
-    after.push_str(new);
-    after.push_str(&before[start + old.len()..]);
-    Ok(after)
-}
-
-fn apply_hunks(path: &str, before: &str, hunks: &[Hunk], limit: usize) -> Result<String> {
-    if hunks.is_empty() || hunks.len() > 128 {
-        return Err(Failure::new(Code::InvalidPatch, path));
-    }
-
-    let mut offsets = vec![0];
-    offsets.extend(before.match_indices('\n').map(|(index, _)| index + 1));
-
-    let mut output = String::new();
-    let mut consumed = 0;
-    let mut previous_start = None;
-    for hunk in hunks {
-        let start = hunk
-            .start_line
-            .checked_sub(1)
-            .and_then(|index| offsets.get(index))
-            .copied()
-            .ok_or_else(|| Failure::new(Code::InvalidPatch, path))?;
-
-        let end = start
-            .checked_add(hunk.old_text.len())
-            .filter(|end| *end <= before.len())
-            .ok_or_else(|| Failure::new(Code::InvalidPatch, path))?;
-
-        if start < consumed
-            || previous_start.is_some_and(|previous| start <= previous)
-            || !before[start..].starts_with(&hunk.old_text)
-            || (end < before.len() && !hunk.old_text.is_empty() && !hunk.old_text.ends_with('\n'))
-            || (end < before.len() && !hunk.new_text.is_empty() && !hunk.new_text.ends_with('\n'))
-        {
-            return Err(Failure::new(Code::InvalidPatch, path));
-        }
-
-        if output
-            .len()
-            .saturating_add(start - consumed)
-            .saturating_add(hunk.new_text.len())
-            > limit
-        {
-            return Err(Failure::new(Code::FileTooLarge, path));
-        }
-
-        output.push_str(&before[consumed..start]);
-        output.push_str(&hunk.new_text);
-
-        consumed = end;
-        previous_start = Some(start);
-    }
-
-    if output.len().saturating_add(before.len() - consumed) > limit {
-        return Err(Failure::new(Code::FileTooLarge, path));
-    }
-
-    output.push_str(&before[consumed..]);
-    Ok(output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exact_replacement_rejects_missing_ambiguous_and_overlapping_anchors() {
-        for (before, old) in [
-            ("old old", "old"),
-            ("aaa", "aa"),
-            ("\u{e9}\u{e9}\u{e9}", "\u{e9}\u{e9}"),
-            ("old", "missing"),
-            ("old", ""),
-        ] {
-            assert_eq!(
-                replace_exact("x", before, old, "new", 1024)
-                    .unwrap_err()
-                    .code,
-                Code::InvalidPatch
-            );
-        }
-
-        assert_eq!(
-            replace_exact("x", "prefix old\r\nsuffix", "old", "new", 1024).unwrap(),
-            "prefix new\r\nsuffix"
-        );
-        assert_eq!(
-            replace_exact("x", "\u{e9} old\n", "old", "", 1024).unwrap(),
-            "\u{e9} \n"
-        );
-        assert_eq!(
-            replace_exact("x", "old", "old", "longer", 3)
-                .unwrap_err()
-                .code,
-            Code::FileTooLarge
-        );
-    }
 
     #[tokio::test]
     async fn late_filesystem_failure_reports_the_applied_prefix() {

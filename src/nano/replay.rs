@@ -10,6 +10,15 @@ use std::collections::VecDeque;
 
 pub(crate) const JOURNAL_VERSION: u32 = 1;
 
+/// Whether a call saves what a Supervisor session is for, once the user approves. A result of
+/// another call does not complete such a session.
+pub(crate) fn saves_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "enqueue_task" | "create_spec" | "archive_spec" | "finish_review"
+    )
+}
+
 fn valid_digest(value: &str) -> bool {
     value.len() == 64
         && value
@@ -250,12 +259,27 @@ impl Replay {
                 self.messages.push(Message::User { text: text.clone() });
                 self.final_response_ready = false;
             }
+            SessionEvent::HostMessage { text } => {
+                ensure!(
+                    self.checkpoint_ready()
+                        && !text.trim().is_empty()
+                        && matches!(self.messages.last(), Some(Message::Assistant { response }) if response.is_empty()),
+                    "The host speaks only after an empty answer"
+                );
+                self.messages.push(Message::User { text: text.clone() });
+            }
             SessionEvent::InteractionOpened => {
                 ensure!(
                     self.checkpoint_ready() && !self.interactive,
                     "Invalid interaction activation"
                 );
                 self.interactive = true;
+            }
+            SessionEvent::ModelChosen { choice } => {
+                ensure!(
+                    self.sequence > 0 && self.checkpoint_ready() && choice.is_valid(),
+                    "Invalid model choice"
+                );
             }
             SessionEvent::InputRequested => {
                 let initial = self.taskless && self.budget.model_turns == self.initial_model_turns;
@@ -399,10 +423,7 @@ impl Replay {
                 self.submitted = call.name == "submit"
                     && matches!(outcome, ToolOutcome::Success(value) if value["status"] == "submitted" && value["task_state"] == "reviewing");
                 self.definition_completed = self.taskless
-                    && matches!(
-                        call.name.as_str(),
-                        "enqueue_task" | "create_spec" | "archive_spec"
-                    )
+                    && saves_definition(&call.name)
                     && matches!(outcome, ToolOutcome::Success(value) if value["status"] == "definition_saved");
                 self.role_completed = match (call.name.as_str(), outcome) {
                     ("approve", ToolOutcome::Success(value)) if value["status"] == "approved" => {

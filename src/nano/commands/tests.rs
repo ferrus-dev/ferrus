@@ -8,6 +8,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod report;
+
 struct Fixture {
     _root: TempDir,
     workspace: PathBuf,
@@ -48,6 +50,7 @@ fn request(command: &str) -> ExecRequest {
         command: command.into(),
         cwd: ".".into(),
         timeout_ms: 15_000,
+        wait_ms: 0,
     }
 }
 
@@ -517,7 +520,9 @@ async fn environment_and_output_handles_are_session_scoped() {
                 .read_output(handle, 0, 100)
                 .await
                 .unwrap_err(),
-            ToolError::InvalidArguments
+            ToolError::arguments(
+                "This session has no output with this handle. omitted in the result of a command has one."
+            )
         );
     }
 
@@ -527,14 +532,14 @@ async fn environment_and_output_handles_are_session_scoped() {
             .stop_process(&started.process_id)
             .await
             .unwrap_err(),
-        ToolError::InvalidArguments
+        super::unknown_process()
     );
     assert_eq!(
         f.commands
             .read_output(&finished.stdout.handle, finished.stdout.bytes + 1, 1)
             .await
             .unwrap_err(),
-        ToolError::InvalidArguments
+        ToolError::arguments("offset is behind the end of the output.")
     );
 }
 

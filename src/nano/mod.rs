@@ -1,8 +1,10 @@
 //! Native agent core and managed Ferrus adapter; frontend and provider wiring are separate.
 
+#[cfg(feature = "bridge")]
+pub(crate) mod accounts;
 pub(crate) mod agent;
 mod binding;
-mod checks;
+pub(crate) mod checks;
 pub(crate) mod cli;
 pub(crate) mod coding;
 pub(crate) mod commands;
@@ -26,12 +28,14 @@ pub(crate) mod managed;
 #[cfg(feature = "nano-mcp")]
 pub(crate) mod mcp;
 pub(crate) mod native;
-mod private;
+pub(crate) mod private;
 mod refresh;
 mod resume;
 pub(crate) mod review;
 #[cfg(feature = "nano-openai")]
-mod supervisor;
+pub(crate) mod skills;
+#[cfg(feature = "nano-openai")]
+pub(crate) mod supervisor;
 pub(crate) mod wire;
 pub(crate) use eval::capture_launch as capture_evaluation_launch;
 
@@ -46,6 +50,10 @@ pub(crate) mod provider;
 pub(crate) mod providers;
 pub(crate) mod replay;
 pub(crate) mod session;
+#[cfg(feature = "bridge")]
+pub(crate) mod statistics;
 pub(crate) mod tools;
+#[cfg(feature = "bridge")]
+pub(crate) mod vault;
 pub(crate) mod working_set;
 pub(crate) mod workspace;

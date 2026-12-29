@@ -173,6 +173,9 @@ pub(super) fn open_runtime_database(path: &Path) -> Result<Connection> {
         Connection::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     connection.busy_timeout(Duration::from_secs(5))?;
     initialize_schema(&mut connection)?;
+    // A transaction that reads first and then writes is refused at once, without this wait, when another
+    // process wrote in between. With several Executors that is common.
+    connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     Ok(connection)
 }
 

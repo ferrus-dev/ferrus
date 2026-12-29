@@ -1,6 +1,7 @@
 //! Prepare isolated Executor worktrees and persist the baseline used to isolate task changes.
 
 use super::*;
+use crate::server::tools::approve::{self, Renewal};
 
 #[derive(Debug, Clone)]
 pub(super) struct ExecutorWorkspace {
@@ -133,6 +134,29 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
     })
 }
 
+/// Bring the present files of the project into the worktree of a task that comes back, and have the task
+/// start from them. Says in which files both changed the same places.
+pub(super) async fn renew_executor_workspace(
+    context: &crate::project::RuntimeTaskContext,
+    project_root: &Path,
+) -> Result<Vec<String>> {
+    let task_id = &context.task_id;
+    let data_dir = crate::project::current_project_data_dir().await?;
+    let worktree = data_dir.join("worktrees").join(task_id);
+    let Renewal {
+        baseline,
+        conflicts,
+    } = approve::renew_worktree(context, project_root, &worktree).await?;
+    // Only now: a baseline that is ahead of the files would make the next patch take changes back.
+    let path = executor_workspace_baseline_path(&data_dir, task_id);
+    write_executor_workspace_baseline_tree(&path, &baseline).await?;
+    crate::project::pin_executor_baseline_tree(project_root, task_id, &baseline).await?;
+    // The graph of the old baseline does not fit any more. The next dispatch builds one.
+    let none = crate::project::RepositoryViewReference::default();
+    crate::project::record_task_repository_view(task_id, &none).await?;
+    Ok(conflicts)
+}
+
 async fn cleanup_failed_executor_workspace(
     project_root: &Path,
     data_dir: &Path,
@@ -216,14 +240,18 @@ async fn write_executor_workspace_baseline_tree(path: &Path, baseline_tree: &str
             .with_context(|| format!("Failed to create {}", parent.display()))?;
     }
 
-    tokio::fs::write(path, format!("{baseline_tree}\n"))
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to write executor workspace baseline {}",
-                path.display()
-            )
-        })
+    // Without a whole file here the worktree would be discarded, with the work in it.
+    let next = path.with_extension("next");
+    let written = async {
+        tokio::fs::write(&next, format!("{baseline_tree}\n")).await?;
+        tokio::fs::rename(&next, path).await
+    };
+    written.await.with_context(|| {
+        format!(
+            "Failed to write executor workspace baseline {}",
+            path.display()
+        )
+    })
 }
 
 async fn persist_executor_workspace_baseline(
@@ -320,12 +348,16 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
 }
 
 async fn copy_canonical_untracked_files(project_root: &Path, workspace_dir: &Path) -> Result<()> {
+    let root = project_root.to_path_buf();
+    // A worktree builds for itself, and its changes are not to have the output of either build.
+    let output = tokio::task::spawn_blocking(move || crate::build_output::find(&root)).await??;
     copy_canonical_listed_files(
         project_root,
         workspace_dir,
         &["ls-files", "--others", "--exclude-standard", "-z"],
         "untracked",
         false,
+        &output,
     )
     .await
 }
@@ -337,6 +369,7 @@ async fn copy_canonical_index_files(project_root: &Path, workspace_dir: &Path) -
         &["ls-files", "--cached", "-z"],
         "index",
         true,
+        &[],
     )
     .await
 }
@@ -347,6 +380,7 @@ async fn copy_canonical_listed_files(
     arguments: &[&str],
     source_kind: &str,
     skip_missing: bool,
+    left_out: &[String],
 ) -> Result<()> {
     let workspace_dir = tokio::fs::canonicalize(workspace_dir)
         .await
@@ -377,6 +411,10 @@ async fn copy_canonical_listed_files(
         }
 
         let relative = PathBuf::from(String::from_utf8_lossy(relative).into_owned());
+        if left_out.iter().any(|path| relative.starts_with(path)) {
+            continue;
+        }
+
         let source = project_root.join(&relative);
         let canonical_source = tokio::fs::canonicalize(&source)
             .await
@@ -614,6 +652,29 @@ mod tests {
     //! Symlink-safe copying of untracked files and agent configuration.
 
     use super::*;
+
+    #[tokio::test]
+    async fn build_output_of_the_project_stays_out_of_a_worktree() {
+        let canonical = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(canonical.path())
+            .status()
+            .unwrap();
+        for path in ["web/node_modules/left/index.js", "web/src/index.js"] {
+            let path = canonical.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+
+        copy_canonical_untracked_files(canonical.path(), workspace.path())
+            .await
+            .unwrap();
+        assert!(workspace.path().join("web/src/index.js").exists());
+        assert!(!workspace.path().join("web/node_modules").exists());
+        assert!(!canonical.path().join(".gitignore").exists());
+    }
 
     #[tokio::test]
     async fn untracked_symlinks_are_recreated_without_following_targets() {

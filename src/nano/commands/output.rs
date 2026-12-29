@@ -7,39 +7,34 @@ use tokio::{
     process::{ChildStderr, ChildStdout},
 };
 
-pub(super) struct Prepared {
-    pub stdout: File,
-    pub stderr: File,
-    pub writer: Writer,
-}
-
 pub(super) struct Writer {
     stdout: File,
     stderr: File,
     state: File,
 }
 
-pub(super) fn prepare(directory: &Path, state: &Snapshot) -> Result<Prepared> {
-    // Keep read handles to the original objects. Model handles never reopen a path.
-    let stdout_path = directory.join(&state.stdout.handle);
-    let stderr_path = directory.join(&state.stderr.handle);
-    let stdout = private::file(&stdout_path, true)?;
-    let stderr = private::file(&stderr_path, true)?;
+pub(super) fn prepare(directory: &Path, state: &Snapshot) -> Result<Writer> {
+    let stdout = private::file(&directory.join(&state.stdout.handle), true)?;
+    let stderr = private::file(&directory.join(&state.stderr.handle), true)?;
     let mut status = private::file(&directory.join(format!("{}.json", state.process_id)), true)?;
 
     status.write_all(&encode(state, STATE_BYTES as usize)?)?;
     status.sync_all()?;
     private::sync_directory(directory)?;
 
-    Ok(Prepared {
-        stdout: File::from_std(private::read_only_file(&stdout_path)?),
-        stderr: File::from_std(private::read_only_file(&stderr_path)?),
-        writer: Writer {
-            stdout: File::from_std(stdout),
-            stderr: File::from_std(stderr),
-            state: File::from_std(status),
-        },
+    Ok(Writer {
+        stdout: File::from_std(stdout),
+        stderr: File::from_std(stderr),
+        state: File::from_std(status),
     })
+}
+
+/// Open a spool to read it. The handle is one the host made for its own private directory: a model
+/// only names it. Spools are not kept open, since a long session has more than a process may open.
+pub(super) fn open(directory: &Path, handle: &str) -> std::result::Result<File, ToolError> {
+    private::read_only_file(&directory.join(handle))
+        .map(File::from_std)
+        .map_err(|_| ToolError::Failed)
 }
 
 pub(super) fn reserve(charged: &AtomicU64, total: u64, bytes: u64) -> bool {
@@ -278,7 +273,7 @@ pub(super) async fn supervise(
 }
 
 pub(super) async fn page(
-    file: &mut File,
+    directory: &Path,
     handle: &str,
     offset: u64,
     max_bytes: usize,
@@ -286,25 +281,105 @@ pub(super) async fn page(
     state: &Snapshot,
 ) -> std::result::Result<OutputPage, ToolError> {
     if offset > available {
-        return Err(ToolError::InvalidArguments);
+        return Err(ToolError::arguments(
+            "offset is behind the end of the output.",
+        ));
     }
 
     let count = (available - offset).min(max_bytes as u64) as usize;
-    file.seek(std::io::SeekFrom::Start(offset))
-        .await
-        .map_err(|_| ToolError::Failed)?;
-    let mut bytes = vec![0; count];
-    file.read_exact(&mut bytes)
-        .await
-        .map_err(|_| ToolError::Failed)?;
-    let next = offset + count as u64;
+    let bytes = read(&mut open(directory, handle)?, offset, count).await?;
+    let more = offset + (count as u64) < available || !state.output_complete;
+    let (text, used) = fit(&bytes, MAX_PAGE_ENCODED, more);
+    let next = offset + used as u64;
     Ok(OutputPage {
         handle: handle.into(),
         offset,
         next_offset: next,
         available_bytes: available,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
+        text,
         complete: state.output_complete && next == available,
         truncated: next < available || !state.output_complete,
     })
+}
+
+pub(super) async fn read(
+    file: &mut File,
+    offset: u64,
+    count: usize,
+) -> std::result::Result<Vec<u8>, ToolError> {
+    let mut bytes = vec![0; count];
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|_| ToolError::Failed)?;
+    file.read_exact(&mut bytes)
+        .await
+        .map_err(|_| ToolError::Failed)?;
+    Ok(bytes)
+}
+
+/// The text of the first bytes that fit in `limit` bytes of JSON, and how many bytes that is.
+/// With more to come, a character that is cut at the end is left for the next read.
+pub(crate) fn fit(bytes: &[u8], limit: usize, more: bool) -> (String, usize) {
+    let mut text = String::new();
+    let (mut used, mut encoded) = (0, 0);
+    for (character, length) in characters(bytes) {
+        encoded += encoded_length(character);
+        let cut = more && character == char::REPLACEMENT_CHARACTER && is_cut(&bytes[used..]);
+        if used > 0 && (encoded > limit || cut) {
+            break;
+        }
+
+        text.push(character);
+        used += length;
+    }
+
+    (text, used)
+}
+
+/// As `fit`, for the last bytes. A character that is cut at the start is left out.
+pub(super) fn fit_end(bytes: &[u8], limit: usize) -> (String, usize) {
+    let start = bytes
+        .iter()
+        .take(3)
+        .take_while(|byte| (0x80..0xc0).contains(*byte))
+        .count();
+    let all: Vec<_> = characters(&bytes[start..]).collect();
+    let (mut used, mut encoded, mut first) = (0, 0, all.len());
+    for (character, length) in all.iter().rev() {
+        encoded += encoded_length(*character);
+        if encoded > limit {
+            break;
+        }
+
+        used += length;
+        first -= 1;
+    }
+
+    (all[first..].iter().map(|(c, _)| c).collect(), used)
+}
+
+/// Each character, with the number of bytes it stands for.
+fn characters(bytes: &[u8]) -> impl Iterator<Item = (char, usize)> {
+    bytes.utf8_chunks().flat_map(|chunk| {
+        let invalid = chunk.invalid().len();
+        chunk
+            .valid()
+            .chars()
+            .map(|character| (character, character.len_utf8()))
+            .chain((invalid > 0).then_some((char::REPLACEMENT_CHARACTER, invalid)))
+    })
+}
+
+/// Whether these bytes are only the start of a character.
+fn is_cut(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+}
+
+fn encoded_length(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => character.len_utf8(),
+    }
 }

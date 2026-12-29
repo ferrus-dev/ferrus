@@ -461,9 +461,15 @@ pub(super) fn prepare(
     let mut selected_bytes = 0;
     let mut reads: Vec<(usize, Evidence, Value)> = Vec::new();
     let mut handles = Vec::new();
+    let mut unavailable = Vec::new();
     for candidate in candidates.into_iter().rev() {
         let handle = candidate.evidence;
         let mut reason = None;
+        // The digest below tells whether the text of a read still stands in the file. So neither a
+        // command, nor a running process, nor a patch that was refused takes it away. An index has
+        // no such proof: what it says may depend on any file.
+        let is_read = handle.sources.len() == 1
+            && candidate.value.get("evidence").unwrap_or(&candidate.value)["start_line"].is_u64();
         let snapshot = &handle.provenance["snapshot_id"];
         if !snapshot.is_null() && snapshot != &revisions["snapshot_id"] {
             reason = Some("publication_changed");
@@ -484,18 +490,19 @@ pub(super) fn prepare(
             reason = Some("memory_revision_changed");
         }
 
-        if writers {
+        if writers && !is_read {
             reason = Some("active_writer");
         }
 
-        if unknown.is_some_and(|index| index > candidate.message) {
+        if !is_read && unknown.is_some_and(|index| index > candidate.message) {
             reason = Some("unknown_mutation");
         }
 
         for source in &handle.sources {
-            if changed
-                .get(&source.path)
-                .is_some_and(|index| *index > candidate.message)
+            if !is_read
+                && changed
+                    .get(&source.path)
+                    .is_some_and(|index| *index > candidate.message)
             {
                 reason = Some("path_changed");
             }
@@ -522,7 +529,15 @@ pub(super) fn prepare(
         }
 
         if let Some(reason) = reason {
-            result.replacements.push(Replacement { message:candidate.message, value:json!({"kind":"evidence_unavailable", "reason":reason, "evidence_id":handle.id, "action":"retrieve_again"}) });
+            // The model gets the same words whatever the reason, which can change from turn to turn: a
+            // server reads again all that follows the first message that differs from the last request.
+            unavailable.push(
+                json!({"message":candidate.message, "reason":reason, "evidence_id":handle.id}),
+            );
+            result.replacements.push(Replacement {
+                message: candidate.message,
+                value: json!({"kind":"evidence_unavailable", "action":"retrieve_again"}),
+            });
         } else if let Some(index) = selected.get(&handle.id) {
             result.replacements.push(Replacement {
                 message: candidate.message,
@@ -571,7 +586,7 @@ pub(super) fn prepare(
 
     result.replacements.sort_by_key(|r| r.message);
     result.observations.push(json!({"kind":"working_set", "binding":binding, "revisions":revisions,
-        "selected":selected, "evidence":handles, "verified_sources":verified, "verification_bytes":VERIFY_BYTES-remaining,
+        "selected":selected, "evidence":handles, "unavailable":unavailable, "verified_sources":verified, "verification_bytes":VERIFY_BYTES-remaining,
         "freshness":"unknown", "active_writers":writers}));
     encode(&result, BYTES)?;
     Ok(result)

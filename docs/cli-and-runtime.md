@@ -81,12 +81,17 @@ operations; registering it creates private provider settings if none exist.
 Native entry points that HQ launches itself: `run` for an Executor and `supervisor` for a taskless conversation.
 `eval` summarizes an [evaluation](ferrus-nano/ferrus-nano-evaluation.md) manifest. Requires `nano-openai`.
 
+### `ferrus bridge`
+
+Serves the project in the current directory to the [desktop application](desktop.md) as JSON lines on
+stdio. The application starts it; it is hidden from `--help`. Requires `bridge`.
+
 ### Runtime inspection and recovery
 
 ```sh
 ferrus doctor
 ferrus recover [--dry-run] [--worktrees]
-ferrus projects list
+ferrus projects list [--json]
 ferrus tasks list
 ferrus runs list [--limit N]
 ferrus events list [--limit N] [--run ID]
@@ -223,8 +228,9 @@ failure summaries. Output is spooled to disk; each failed command's feedback ret
 HQ's working directory without task-state or retry changes.
 `mcp_isolation = "ferrus-only"` starts Claude Code with the Ferrus MCP server alone; the default,
 `merge-user`, keeps the user's own servers. A dispatch limit of zero disables that guard; a fresh rejection resets its counter. `max_parallel_tasks`
-controls Executor concurrency, while `/run --limit N` caps the planned batch. Non-Git projects use the
-canonical directory and permit only one Executor.
+controls Executor concurrency, while `/run --limit N` caps the planned batch. The desktop application
+has it in [Settings](desktop.md#settings). Non-Git projects use the canonical directory and permit only
+one Executor.
 
 ## Runtime files
 
@@ -242,6 +248,16 @@ Ferrus deliberately separates repository-local artifacts from machine-local runt
 | `~/.ferrus/projects/<project-id>/repo-graph.db` | Optional derived repository graph. |
 | `~/.ferrus/projects/<project-id>/project-memory.db` | Optional derived project memory. |
 | `~/.ferrus/projects/<project-id>/worktrees/<task-id>/` | Managed Executor Git worktrees. |
+| `~/.ferrus/projects/<project-id>/reviews/<run-id>/` | The changes and the comments of a specification review. |
+| `~/.ferrus/projects/<project-id>/files/COMMENTS.json` | Comments on files, from the desktop application. |
+| `~/.ferrus/projects/<project-id>/language-servers.toml` | The language servers turned on or added in the desktop application. |
+| `~/.ferrus/projects/<project-id>/models.sealed` | The model providers of the project with their keys, from the desktop application. Encrypted. |
+| `~/.ferrus/projects/<project-id>/nano-mcp.toml` | Optional MCP servers of the project for Nano. |
+| `~/.ferrus/projects/<project-id>/skills.json` | Where the skills installed from a URL came from. |
+| `~/.ferrus/projects/<project-id>/skills-trash/` | Copies of replaced and removed skills. |
+| `~/.ferrus/nano.toml` | The model server of Nano in the terminal, and in projects without `models.sealed`. |
+| `~/.ferrus/suggestions.toml` | The model for suggestions from older desktop builds. Read by projects without `models.sealed`. |
+| `~/.ferrus/vault.key` | The key of every `models.sealed`. On macOS it is in the Keychain instead. |
 | `.ferrus/hq.log` | HQ tracing output. |
 | `~/.ferrus/projects/<project-id>/archive/` | Archived completed specification artifacts. |
 

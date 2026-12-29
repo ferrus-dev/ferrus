@@ -28,10 +28,11 @@ impl Default for Quotas {
     fn default() -> Self {
         Self {
             record_bytes: 512 * 1024,
-            journal_bytes: 16 * 1024 * 1024,
+            journal_bytes: 64 * 1024 * 1024,
             artifact_bytes: 1024 * 1024,
-            total_bytes: 32 * 1024 * 1024,
-            files: 256,
+            total_bytes: 96 * 1024 * 1024,
+            // Every turn leaves a checkpoint, and turns are not limited by default.
+            files: 16 * 1024,
         }
     }
 }
@@ -52,6 +53,9 @@ pub(crate) trait Journal {
     }
 
     fn model_delta(&mut self, _: u64, _: &str) {}
+
+    /// Tell a watching frontend something the session goes on despite. Never recorded.
+    fn notice(&mut self, _: &str) {}
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,7 +194,7 @@ impl FileJournal {
     }
 
     /// Repair only an unterminated final line. Complete corrupt records fail closed.
-    /// Charge the remaining elapsed budget and end any interrupted attempt durably.
+    /// Charge the remaining elapsed budget, if there is one, and end any interrupted attempt durably.
     /// Opening a journal never executes or resumes recorded effects.
     pub(crate) fn recover(directory: &Path, quotas: Quotas) -> Result<(Self, Vec<Record>)> {
         let (mut journal, mut records) = Self::recover_open(directory, quotas)?;
@@ -286,7 +290,13 @@ impl FileJournal {
     }
 
     pub(crate) fn seal_interrupted(&mut self, records: &mut Vec<Record>) -> Result<()> {
-        self.seal_with(records, EndReason::Limit(LimitKind::Elapsed))
+        let reason = match records.first().map(|record| &record.event) {
+            Some(SessionEvent::Started { limits, .. }) if limits.elapsed_ms.is_none() => {
+                EndReason::Interrupted
+            }
+            _ => EndReason::Limit(LimitKind::Elapsed),
+        };
+        self.seal_with(records, reason)
     }
 
     pub(crate) fn seal_with(&mut self, records: &mut Vec<Record>, reason: EndReason) -> Result<()> {
@@ -300,7 +310,7 @@ impl FileJournal {
             // Exhaust the remaining allowance even at a complete checkpoint;
             // keep pending effects and token reservations for reconciliation.
             let mut budget = self.state.budget.clone();
-            budget.elapsed_ms = budget.elapsed_ms.max(limits.elapsed_ms);
+            budget.elapsed_ms = budget.elapsed_ms.max(limits.elapsed_ms.unwrap_or_default());
 
             records.push(self.append(SessionEvent::Ended { reason }, &budget)?);
         }

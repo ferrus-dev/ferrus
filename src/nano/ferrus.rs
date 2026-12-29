@@ -184,22 +184,25 @@ impl FerrusSession {
     /// workspace is a hard history boundary. No prior lease is inherited.
     pub(crate) async fn previous_nano_runs(&self) -> Result<Vec<String>> {
         let workspace = self.workspace().to_string_lossy().into_owned();
+        let restarted = self.last_run_before_restart().await?;
         self.mutate(move |tx, scope, _| {
             let mut statement = tx.prepare(
                 "SELECT id, agent, workspace_path, status FROM runs \
                  WHERE rowid < (SELECT rowid FROM runs WHERE id = ?1) \
-                 AND task_id = ?2 AND role = 'executor' \
+                 AND task_id = ?2 AND role = 'executor' AND (?3 IS NULL OR rowid > ?3) \
                  ORDER BY rowid DESC LIMIT 65",
             )?;
-            let rows =
-                statement.query_map(rusqlite::params![scope.run_id, scope.task_id], |row| {
+            let rows = statement.query_map(
+                rusqlite::params![scope.run_id, scope.task_id, restarted],
+                |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                     ))
-                })?;
+                },
+            )?;
             let mut runs = Vec::new();
             for row in rows {
                 let (id, agent, path, status) = row?;
@@ -215,6 +218,23 @@ impl FerrusSession {
             }
 
             Ok(runs)
+        })
+        .await
+    }
+
+    /// The row of the last run before the user started the failed task again, if they did. What came
+    /// before belongs to an earlier work phase.
+    pub(crate) async fn last_run_before_restart(&self) -> Result<Option<i64>> {
+        self.mutate(|tx, scope, _| {
+            let mut statement = tx.prepare(
+                "SELECT runs.rowid FROM events \
+                 JOIN runs ON runs.id = json_extract(events.payload_json, '$.last_run_id') \
+                 WHERE events.type = 'task_restarted' \
+                 AND json_extract(events.payload_json, '$.task_id') = ?1 \
+                 ORDER BY events.id DESC LIMIT 1",
+            )?;
+            let mut rows = statement.query([&scope.task_id])?;
+            Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
         })
         .await
     }

@@ -19,7 +19,13 @@ fn create(quotas: Quotas) -> (TempDir, FileJournal) {
     (dir, journal)
 }
 
+const TIME_LIMIT: u64 = 30 * 60 * 1000;
+
 fn started(journal: &mut FileJournal) -> Record {
+    started_with(journal, Some(TIME_LIMIT))
+}
+
+fn started_with(journal: &mut FileJournal, elapsed_ms: Option<u64>) -> Record {
     journal
         .append(
             SessionEvent::Started {
@@ -30,7 +36,10 @@ fn started(journal: &mut FileJournal) -> Record {
                     task_id: None,
                     run_id: None,
                 },
-                limits: Limits::default(),
+                limits: Limits {
+                    elapsed_ms,
+                    ..Limits::default()
+                },
                 input: "task".into(),
                 system_prompt: None,
                 launch_evidence: None,
@@ -84,6 +93,7 @@ fn model_group(journal: &mut FileJournal) -> (Budget, Vec<ToolCall>) {
                     input_tokens: 12,
                     output_tokens: 8,
                     reported: true,
+                    ..Default::default()
                 },
             },
             &budget,
@@ -337,7 +347,7 @@ fn recovery_charges_unfinished_elapsed_budget_once_and_preserves_pending_work() 
                 budget.reserved_input_tokens = 12;
                 budget.reserved_output_tokens = 48;
                 budget.elapsed_ms = if phase == "overrun" {
-                    Limits::default().elapsed_ms + 1
+                    TIME_LIMIT + 1
                 } else {
                     10
                 };
@@ -385,7 +395,7 @@ fn recovery_charges_unfinished_elapsed_budget_once_and_preserves_pending_work() 
         let reason = if phase == "ended" {
             EndReason::Cancelled
         } else {
-            budget.elapsed_ms = budget.elapsed_ms.max(Limits::default().elapsed_ms);
+            budget.elapsed_ms = budget.elapsed_ms.max(TIME_LIMIT);
             EndReason::Limit(LimitKind::Elapsed)
         };
         assert_eq!(journal.state().budget, budget, "{phase}");
@@ -416,6 +426,31 @@ fn recovery_charges_unfinished_elapsed_budget_once_and_preserves_pending_work() 
 }
 
 #[test]
+fn recovery_without_a_time_limit_charges_no_time() {
+    let (_dir, mut journal) = create(Quotas::default());
+    let record = started_with(&mut journal, None);
+    assert!(
+        !serde_json::to_string(&record)
+            .unwrap()
+            .contains("elapsed_ms\":null")
+    );
+    let budget = Budget {
+        elapsed_ms: 20,
+        ..Budget::default()
+    };
+    journal
+        .append(SessionEvent::InteractionOpened, &budget)
+        .unwrap();
+    let directory = journal.directory().to_path_buf();
+    drop(journal);
+
+    let (journal, records) = FileJournal::recover(&directory, Quotas::default()).unwrap();
+    assert_eq!(records.first(), Some(&record));
+    assert_eq!(journal.state().budget, budget);
+    assert_eq!(journal.state().end, Some(EndReason::Interrupted));
+}
+
+#[test]
 fn recovery_fails_if_the_elapsed_charge_cannot_be_persisted() {
     let (_dir, mut journal) = create(Quotas::default());
     started(&mut journal);
@@ -440,10 +475,7 @@ fn recovery_fails_if_the_elapsed_charge_cannot_be_persisted() {
         .unwrap();
     let (journal, records) = FileJournal::recover(&directory, Quotas::default()).unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(
-        journal.state().budget.elapsed_ms,
-        Limits::default().elapsed_ms
-    );
+    assert_eq!(journal.state().budget.elapsed_ms, TIME_LIMIT);
     assert_eq!(
         journal.state().end,
         Some(EndReason::Limit(LimitKind::Elapsed))

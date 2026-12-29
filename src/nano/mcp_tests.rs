@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    config::{ServerConfig, validate_config},
+    *,
+};
+use crate::nano::private;
 use std::io::Write;
 
 #[test]
@@ -104,7 +108,7 @@ fn config_requires_private_explicit_allowlist() {
     )
     .unwrap();
     drop(file);
-    assert!(Config::load(&valid).is_ok());
+    assert!(validate_config(&valid).is_ok());
     let duplicate = directory.join("duplicate.toml");
     let mut file = private::file(&duplicate, true).unwrap();
     write!(
@@ -114,7 +118,7 @@ fn config_requires_private_explicit_allowlist() {
     )
     .unwrap();
     drop(file);
-    assert!(Config::load(&duplicate).is_err());
+    assert!(validate_config(&duplicate).is_err());
     let implicit = directory.join("implicit.toml");
     let mut file = private::file(&implicit, true).unwrap();
     write!(
@@ -124,7 +128,7 @@ fn config_requires_private_explicit_allowlist() {
     )
     .unwrap();
     drop(file);
-    assert!(Config::load(&implicit).is_err());
+    assert!(validate_config(&implicit).is_err());
 }
 
 #[test]
@@ -147,7 +151,7 @@ fn managed_graph_binding_rejects_other_commands_and_tools() {
         let mut file = private::file(&path, true).unwrap();
         write!(file, "[[servers]]\nid = 'graph'\ncommand = {command}\nargs = {args}\nallow = {allow}\ninherit_managed_binding = true\n").unwrap();
         drop(file);
-        assert_eq!(Config::load(&path).is_ok(), expected);
+        assert_eq!(validate_config(&path).is_ok(), expected);
     }
 }
 
@@ -161,9 +165,10 @@ async fn taskless_discovery_omits_peers_requiring_a_managed_binding() {
     let mut file = private::file(&path, true).unwrap();
     write!(file, "[[servers]]\nid = 'graph'\ncommand = {command}\nargs = ['serve', '--role', 'executor']\nallow = ['repository_search']\ninherit_managed_binding = true\n").unwrap();
     drop(file);
-    let mut tools = McpTools::connect_taskless(&path, &[], &Cancellation::default())
-        .await
-        .unwrap();
+    let mut tools =
+        McpTools::connect_taskless(std::slice::from_ref(&path), &[], &Cancellation::default())
+            .await
+            .unwrap();
     assert_eq!(tools.catalog_counts(), (0, 0));
     assert_eq!(tools.graph_peer_mode(), GraphPeerMode::Absent);
     assert!(tools.shutdown().await);
@@ -241,7 +246,9 @@ async fn direct_peer(
     let config = Config {
         servers: vec![ServerConfig {
             id: "local".into(),
-            command,
+            command: Some(command),
+            url: None,
+            enabled: true,
             args: Vec::new(),
             cwd: None,
             env: BTreeMap::new(),
@@ -352,11 +359,19 @@ async fn peer_results_fail_closed_and_keep_native_names_reserved() {
     let mut oversized = direct_peer("oversize", startup_timeout_ms, &[])
         .await
         .unwrap();
-    assert!(matches!(
-        oversized.execute(&call(), &Cancellation::default()).await,
-        ToolOutcome::Unknown(ToolError::OutputLimit)
-    ));
-    assert!(oversized.servers[0].client.is_none());
+    let ToolOutcome::Success(cut) = oversized.execute(&call(), &Cancellation::default()).await
+    else {
+        panic!("a long result is no failure");
+    };
+    let start = cut["text"].as_str().unwrap();
+    assert!(start.starts_with("xxx") && cut["note"].as_str().unwrap().contains("too long"));
+    assert_eq!(
+        cut["omitted_bytes"].as_u64().unwrap() as usize + start.len(),
+        100 * 1024
+    );
+    assert!(serde_json::to_vec(&cut).unwrap().len() <= MAX_RESULT_BYTES);
+    // The server goes on, and so does the session.
+    assert!(oversized.servers[0].client.is_some());
     assert!(oversized.shutdown().await);
 
     let mut invalid_output = direct_peer("invalid-output", startup_timeout_ms, &[])

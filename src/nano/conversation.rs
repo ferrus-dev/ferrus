@@ -20,36 +20,41 @@ use std::{
 };
 
 mod projection;
+#[cfg(feature = "bridge")]
+pub(crate) use projection::outcome_text;
 #[cfg(test)]
 use projection::{DISPLAY_BYTES, ENTRIES};
 pub(crate) use projection::{Snapshot, display_text};
 
-pub(crate) struct Reader {
+/// Validated records of one journal, read incrementally without its writer lock.
+pub(crate) struct Records {
     path: PathBuf,
     expected_run: String,
     offset: u64,
     replay: Replay,
-    snapshot: Snapshot,
 }
 
-impl Reader {
+impl Records {
     pub(crate) fn new(path: PathBuf, run_id: String) -> Self {
         Self {
             path,
             expected_run: run_id,
             offset: 0,
             replay: Replay::default(),
-            snapshot: Snapshot::default(),
         }
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Option<Snapshot>> {
+    /// Pass on a bounded batch of complete new records. Returns whether there were any.
+    pub(crate) fn poll(&mut self, mut each: impl FnMut(&Record)) -> Result<bool> {
+        self.replay(|record, _| each(record))
+    }
+
+    /// The same, each record with the session as it was after it.
+    pub(crate) fn replay(&mut self, mut each: impl FnMut(&Record, &Replay)) -> Result<bool> {
         let mut file = match private::read_only_file(&self.path) {
             Ok(file) => file,
-            Err(error) if !self.path.exists() => {
-                let _ = error;
-                return Ok(None);
-            }
+            // Asking whether it exists now would be another look: Nano may have created it since.
+            Err(error) if is_missing(&error) => return Ok(false),
             Err(error) => return Err(error),
         };
         let length = file.metadata()?.len();
@@ -81,24 +86,49 @@ impl Reader {
                 "Conversation session mismatch"
             );
             self.replay.apply(&record)?;
-            self.snapshot.apply(&record);
+            each(&record, &self.replay);
             self.offset += line.len() as u64;
         }
 
-        Ok((self.offset != before).then(|| self.snapshot.clone()))
+        Ok(self.offset != before)
+    }
+}
+
+fn is_missing(error: &anyhow::Error) -> bool {
+    let error = error.downcast_ref::<std::io::Error>();
+    error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub(crate) struct Reader {
+    records: Records,
+    snapshot: Snapshot,
+}
+
+impl Reader {
+    pub(crate) fn new(path: PathBuf, run_id: String) -> Self {
+        Self {
+            records: Records::new(path, run_id),
+            snapshot: Snapshot::default(),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<Option<Snapshot>> {
+        let snapshot = &mut self.snapshot;
+        let changed = self.records.poll(|record| snapshot.apply(record))?;
+        Ok(changed.then(|| self.snapshot.clone()))
     }
 
     fn poll_persisted(&mut self, database: &std::path::Path) -> Result<Option<Snapshot>> {
         let snapshot = self.poll()?;
         if snapshot.is_none() && !self.snapshot.ended {
-            let status = crate::project::run_status_at(database, &self.expected_run)?;
+            let status = crate::project::run_status_at(database, &self.records.expected_run)?;
             ensure!(
                 matches!(
                     status.as_deref(),
                     Some("running" | "checking" | "reviewing")
                 ),
                 "Run {} has no complete terminal session record (status: {})",
-                self.expected_run,
+                self.records.expected_run,
                 status.as_deref().unwrap_or("missing")
             );
         }
@@ -154,6 +184,22 @@ impl InputWriter {
             .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
     }
 
+    #[cfg(feature = "bridge")]
+    pub(crate) fn decide(&self, call_id: String, approved: bool) -> Result<()> {
+        let decision = wire::Decision { call_id, approved };
+        self.sender
+            .try_send(CommandKind::Decide(decision))
+            .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
+    }
+
+    #[cfg(feature = "bridge")]
+    pub(crate) fn choose(&self, choice: super::provider::ModelChoice) -> Result<()> {
+        ensure!(choice.is_valid(), "Invalid model identifier");
+        self.sender
+            .try_send(CommandKind::Choose(choice))
+            .map_err(|_| anyhow::anyhow!("Nano input queue is full or disconnected"))
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
@@ -193,7 +239,7 @@ impl View {
                     Ok(None) => (),
                     Err(error) => {
                         let mut snapshot = reader.snapshot.clone();
-                        snapshot.run_id = reader.expected_run.clone();
+                        snapshot.run_id = reader.records.expected_run.clone();
                         snapshot.ended = true;
                         snapshot.status = format!("Conversation unavailable: {error}");
                         sender.send_replace(Some(snapshot));
@@ -333,6 +379,25 @@ mod tests {
         assert!(Reader::new(path, "view-test".into()).poll().is_err());
     }
 
+    /// A journal that appears while it is looked for is not an error: the next look finds it.
+    #[test]
+    fn a_journal_may_appear_while_it_is_looked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..400 {
+            let path = dir.path().join(format!("{round}.jsonl"));
+            let mut records = Records::new(path.clone(), "view-test".into());
+            let created = std::thread::spawn({
+                let path = path.clone();
+                move || private::file(&path, true).unwrap()
+            });
+            while !created.is_finished() {
+                assert!(!records.poll(|_| {}).unwrap());
+            }
+            created.join().unwrap();
+            assert!(!records.poll(|_| {}).unwrap());
+        }
+    }
+
     #[test]
     fn missing_journals_wait_only_for_active_persisted_runs() {
         let dir = tempfile::tempdir().unwrap();
@@ -431,7 +496,7 @@ mod tests {
             if with_history {
                 // A complete Ended record remains authoritative, even with a partial tail.
                 let file = private::file(&path, false).unwrap();
-                file.set_len(reader.offset).unwrap();
+                file.set_len(reader.records.offset).unwrap();
                 drop(file);
                 journal
                     .append(

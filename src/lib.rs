@@ -5,6 +5,7 @@
 #[cfg(all(feature = "nano-openai", feature = "nano-mcp"))]
 #[allow(dead_code)]
 mod agent_id;
+pub mod bridge;
 pub mod distributed;
 mod json_size;
 /// Standalone Nano composition. Managed orchestration stays in the Ferrus binary.

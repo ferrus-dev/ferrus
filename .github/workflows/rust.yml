@@ -81,9 +81,51 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: cargo test --locked --features nano-openai,nano-mcp
 
+      - name: Check the desktop bridge
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked --features bridge -- -D warnings
+
+      - name: Test the desktop bridge
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo test --locked --features bridge --lib bridge::
+          cargo test --locked --features bridge --bin ferrus -- hq::bridge:: skills:: nano::mcp
+          cargo test --locked --features bridge --test bridge
+
       - name: Test core on Windows
         if: matrix.os == 'windows-latest'
         run: "cargo test --locked --features nano-openai,nano-mcp --lib --bin ferrus --test repository_graph_eval --test installers -- --skip nano::"
+
+  desktop:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
 
   nano-windows:
     runs-on: windows-latest
@@ -139,6 +181,28 @@ jobs:
           TARGET: aarch64-apple-darwin
           ARCHIVE: ferrus-aarch64-apple-darwin.tar.gz
         run: bash .github/scripts/build-macos-release.sh
+
+  macos-desktop-release:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop
+
+      - name: Build, package, and verify Ferrus.app
+        run: bash .github/scripts/build-macos-desktop.sh
 
   smoke:
     strategy:

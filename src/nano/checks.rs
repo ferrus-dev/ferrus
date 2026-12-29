@@ -18,7 +18,7 @@ use crate::{
 
 const STREAM_BYTES: u64 = 8 * 1024 * 1024;
 
-pub(super) async fn run(
+pub(crate) async fn run(
     config: &Config,
     workspace: &Path,
     log: &Path,

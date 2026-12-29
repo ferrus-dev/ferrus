@@ -2,10 +2,11 @@
 
 ## Using Ferrus
 
-- [Installation](installation.md): install scripts, component selection, Cargo features, build
-  profiles.
+- [Installation](installation.md): install scripts, component selection, the desktop application, Cargo
+  features, build profiles.
 - [CLI, HQ, configuration, and runtime reference](cli-and-runtime.md): every command, the
   `ferrus.toml` settings, agent adapters, runtime files.
+- [Desktop application](desktop.md): projects, chats, and tasks with Nano in a window.
 - Nano, the native agent: [setup and launch](ferrus-nano/ferrus-nano-launch.md),
   [conversations in HQ](ferrus-nano/ferrus-nano-interactive.md),
   [standalone](ferrus-nano/ferrus-nano-standalone.md),

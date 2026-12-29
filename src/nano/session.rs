@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::provider::{
-    ModelResponse, ProviderDiagnostic, ProviderErrorKind, ProviderSettings, Usage,
+    ModelChoice, ModelResponse, ProviderDiagnostic, ProviderErrorKind, ProviderSettings, Usage,
 };
 use super::tools::{EffectPlan, ToolCall, ToolOutcome};
 
@@ -28,17 +28,29 @@ pub(crate) enum SessionCommand {
         text: String,
         input_id: Option<String>,
     },
+    /// Continue with another model.
+    Choose(ModelChoice),
 }
+
+/// The most output one request asks for. Servers refuse more than a model can write.
+pub(crate) const OUTPUT_TOKENS: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Limits {
-    pub model_turns: u64,
-    pub tokens: u64,
-    pub tool_calls: u64,
+    /// Requests to the model, retries and summaries included. Without it, they are not limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_turns: Option<u64>,
+    /// Input and output of all requests together. Without it, they are not limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u64>,
     pub retries: u64,
     pub no_progress: u64,
-    pub elapsed_ms: u64,
+    /// How long a session may take, its waits for the user included. Without it, time is not limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     pub context_bytes: usize,
     pub response_bytes: usize,
     pub tool_output_bytes: usize,
@@ -47,14 +59,14 @@ pub(crate) struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            model_turns: 64,
-            tokens: 1_000_000,
-            tool_calls: 256,
+            model_turns: None,
+            tokens: None,
+            tool_calls: None,
             retries: 3,
-            no_progress: 3,
-            elapsed_ms: 30 * 60 * 1000,
+            no_progress: 8,
+            elapsed_ms: None,
             context_bytes: 256 * 1024,
-            response_bytes: 64 * 1024,
+            response_bytes: 192 * 1024,
             tool_output_bytes: 32 * 1024,
         }
     }
@@ -63,11 +75,16 @@ impl Default for Limits {
 impl Limits {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.model_turns > 0
-                && self.tokens > 0
-                && self.tool_calls > 0
+            [
+                self.model_turns,
+                self.tokens,
+                self.tool_calls,
+                self.elapsed_ms
+            ]
+            .into_iter()
+            .flatten()
+            .all(|limit| limit > 0)
                 && self.no_progress > 0
-                && self.elapsed_ms > 0
                 && self.context_bytes > 0
                 && self.response_bytes > 0
                 && self.tool_output_bytes > 0,
@@ -75,6 +92,16 @@ impl Limits {
         );
 
         Ok(())
+    }
+
+    pub(crate) fn tokens_left(&self, budget: &Budget) -> u64 {
+        self.tokens
+            .map_or(u64::MAX, |limit| limit.saturating_sub(budget.tokens()))
+    }
+
+    pub(crate) fn turns_left(&self, budget: &Budget) -> u64 {
+        self.model_turns
+            .map_or(u64::MAX, |limit| limit.saturating_sub(budget.model_turns))
     }
 }
 
@@ -229,6 +256,8 @@ pub(crate) enum EndReason {
     Paused,
     AuthorityLost,
     Cancelled,
+    /// The process ended first, and the session had no time limit to charge for it.
+    Interrupted,
     Limit(LimitKind),
     ProviderFailed,
     ProviderProtocol,
@@ -281,8 +310,16 @@ pub(crate) enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
     },
+    /// What the host tells the model after an empty answer.
+    HostMessage {
+        text: String,
+    },
     InputRequested,
     InteractionOpened,
+    /// Requests from here on use this model instead of the one the session started with.
+    ModelChosen {
+        choice: ModelChoice,
+    },
     CompactionStarted {
         turn: u64,
         retained_from: usize,

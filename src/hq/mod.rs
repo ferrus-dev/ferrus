@@ -1,6 +1,8 @@
 //! Interactive HQ command dispatch and coordination of agent sessions with runtime tasks.
 
 pub mod agent_manager;
+#[cfg(feature = "bridge")]
+pub(crate) mod bridge;
 mod commands;
 mod display;
 #[cfg(test)]
@@ -674,6 +676,13 @@ pub(crate) struct HqContext {
     announced_unavailable_nano_reviews: HashSet<String>,
     nano_view: Option<crate::nano::conversation::View>,
     nano_paused_tasks: HashSet<String>,
+    /// Until this task ends, the queue starts no other: they would begin from the files it corrects.
+    urgent_task: Option<String>,
+    /// Whether a Supervisor reviews each submission. Otherwise the host accepts what passes the checks.
+    reviews_tasks: bool,
+    /// Submissions the host is integrating, by task.
+    acceptances: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
+    stop_acceptances: crate::nano::tools::Cancellation,
 }
 
 mod context;
@@ -732,6 +741,11 @@ fn occupied_executor_slots_from_handles<'a>(
     }
 
     live_db_task_ids.len() + unscoped_live_handles
+}
+
+/// A native conversation without a task can wait for the user for hours, so reviews do not wait for it.
+fn takes_supervisor_slot(name: &str, native: bool, task_id: Option<&str>) -> bool {
+    name.starts_with(ROLE_SUPERVISOR) && (!native || task_id.is_some())
 }
 
 fn task_id_from_scoped_agent_name(name: &str) -> Option<&str> {

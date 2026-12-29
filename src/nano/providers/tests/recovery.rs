@@ -8,7 +8,7 @@ async fn normalized_temperature_matches_wire_journal_and_settings_digest() {
     let mut cfg = config(&url);
     cfg.temperature = Some(0.123456789123);
     let legacy = cfg.validate().unwrap().1;
-    let provider = OpenAi::new(cfg).unwrap();
+    let provider = ModelClient::new(cfg).unwrap();
     let effective = provider.settings().unwrap();
     assert_eq!(effective.temperature, Some(0.12345679));
     let mut old_record = serde_json::to_value(&legacy).unwrap();
@@ -76,7 +76,7 @@ async fn length_finish_continues_over_http_without_replaying_partial_calls() {
     ])
     .await;
     let directory = TempDir::new().unwrap();
-    let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
     let end = engine
         .run(
             SessionCommand::Start {

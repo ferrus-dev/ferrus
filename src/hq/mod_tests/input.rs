@@ -29,6 +29,26 @@ fn run_plan_prompt_context_uses_selected_prefix_only() {
     assert!(!context.contains("Milestone ID: m1.1"));
 }
 
+/// The statistics of a specification find its conversations by what those were asked.
+#[cfg(feature = "bridge")]
+#[test]
+fn requests_of_the_host_name_their_specification() {
+    let spec_path = "docs/specs/spec.md";
+    let plan = RunPlan {
+        spec_path: spec_path.to_string(),
+        eligible: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let tasks = agent_manager::supervisor_batch_task_prompt(&run_plan_prompt_context(&plan, 1), 1);
+    let context = archive_spec_prompt_context(spec_path, &[]);
+    let archive = agent_manager::supervisor_archive_spec_prompt(&context);
+    for prompt in [tasks, archive] {
+        assert_eq!(crate::nano::supervisor::spec_of(&prompt), Some(spec_path));
+    }
+    let chat = "Specs are fine, but Spec: is not at the start";
+    assert_eq!(crate::nano::supervisor::spec_of(chat), None);
+}
+
 #[tokio::test]
 async fn selected_spec_archive_prompt_requires_closed_unarchived_spec() {
     let _guard = crate::test_support::cwd_lock().lock().unwrap();

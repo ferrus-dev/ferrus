@@ -3,7 +3,7 @@
 use super::tools::{ToolCall, ToolDescriptor, ToolOutcome};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Usage {
     pub input_tokens: u64,
@@ -11,6 +11,13 @@ pub(crate) struct Usage {
 
     /// False is a host estimate, never provider-reported billing data.
     pub reported: bool,
+
+    /// The part of the input that the server took from its prompt cache, when it says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// The part of the output that was reasoning, when the server says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +40,11 @@ pub(crate) struct ModelResponse {
 }
 
 impl ModelResponse {
+    /// Whether the model said nothing and called nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.text.trim().is_empty()
+    }
+
     pub(crate) fn is_final(&self) -> bool {
         self.finish == FinishReason::Stop && self.calls.is_empty() && !self.text.trim().is_empty()
     }
@@ -150,11 +162,38 @@ pub(crate) enum ReasoningEffort {
     Max,
 }
 
+/// A model, and how much it reasons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModelChoice {
+    /// The provider in the file of the project. Without one the session stays with its server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub model: String,
+    /// Without one the endpoint decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl ModelChoice {
+    pub(crate) fn is_valid(&self) -> bool {
+        valid_model(&self.model) && self.provider.as_deref().is_none_or(valid_model)
+    }
+}
+
+pub(crate) fn valid_model(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
 /// Only validated, non-secret effective settings may enter the journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderSettings {
     pub api: String,
+    /// The provider in the file of the project, for a session that has its settings from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Empty for a provider of a project.
     pub base_url: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,11 +212,24 @@ pub(crate) struct ProviderSettings {
     pub include_usage: bool,
 }
 
+impl ProviderSettings {
+    pub(crate) fn choice(&self) -> ModelChoice {
+        ModelChoice {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort,
+        }
+    }
+}
+
 pub(crate) trait Provider {
     /// When present, the output cap also bounds the engine's per-attempt reservation.
     fn settings(&self) -> Option<ProviderSettings> {
         None
     }
+
+    /// Use this model from the next request on. Only a provider with settings has a choice.
+    fn choose(&mut self, _: ModelChoice) {}
 
     /// Conservative provider-wire input estimate, including tool schemas and framing.
     /// Reported usage remains separate from this admission estimate.

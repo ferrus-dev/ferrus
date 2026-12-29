@@ -15,7 +15,10 @@ One package builds a library and two binaries:
 |---|---|
 | `ferrus` (`src/main.rs`) | HQ, the CLI, and the MCP server, with everything that touches `ferrus.db` |
 | `ferrus-nano` (`src/nano/main.rs`) | The standalone Nano host; no registration, task lease, or `ferrus.db` |
-| Library (`src/lib.rs`) | The repository graph, project memory, the distributed contracts, and standalone Nano |
+| Library (`src/lib.rs`) | The repository graph, project memory, the distributed contracts, standalone Nano, and the desktop protocol |
+
+`desktop/` is a package of its own: the [desktop application](desktop.md), a GPUI window that runs
+`ferrus bridge` for each open project.
 
 ## The path of a task
 
@@ -28,6 +31,8 @@ One package builds a library and two binaries:
    checks and moves the task to `reviewing`.
 4. HQ starts a Reviewer on the frozen submission. `approve` integrates the change into the canonical
    workspace; `reject` returns the task to an Executor with notes.
+   In the desktop application nobody reviews a task: the host integrates it with the same checks
+   (`src/hq/context/acceptance.rs`).
 
 An external agent reaches these operations through `ferrus serve` (`src/server/`); Nano calls them
 natively. The states and transitions are in [Runtime state](design/runtime.md#task-lifecycle).
@@ -39,6 +44,8 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/cli/` | The clap entry and the command implementations; the agent skill templates in `commands/init.rs` |
 | `src/config/` | `ferrus.toml`, and Claude MCP isolation in `claude.rs` |
 | `src/hq/` | The scheduler, TUI, slash commands, agent manager, and Executor worktrees |
+| `src/bridge.rs`, `src/hq/bridge/` | The desktop protocol, and `ferrus bridge`, which serves it over the HQ scheduler |
+| `src/skills.rs`, `src/skills/` | Installing, updating, and removing the skills of a project |
 | `src/server/` | The MCP server: tools, resources, prompts |
 | `src/project.rs`, `src/project/` | `ferrus.db`: schema, tasks, claims, runs, the project registry, graph bindings |
 | `src/state/` | Scoped human-readable artifacts |
@@ -46,6 +53,9 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/specs.rs`, `src/templates.rs` | Spec and milestone parsing; embedded artifact templates |
 | `src/checks/` | The configured check runner |
 | `src/agents/` | Launchers and configuration for external agents |
+| `src/comments.rs` | Comments on lines of a change or a file: keeping, placing, and quoting them |
+| `src/lsp.rs`, `src/lsp/` | The client for language servers: finding, starting, and speaking to them |
+| `src/build_output.rs` | Build output that Git does not ignore, kept out of tasks |
 | `src/agent_id.rs` | Stable agent IDs and MCP server names |
 | `src/nano/` | The native runtime: engine, providers, managed and HQ adapters, the standalone host |
 | `src/repository_graph/` | Graph contracts and the local backend |
@@ -57,6 +67,13 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/shared/` | Conversation rendering, input editing, terminal lifecycle |
 | `src/platform/` | OS-specific process and lifecycle helpers |
 | `src/legacy_state.rs` | Import of the legacy `STATE.json` |
+
+`desktop/src/` has the window: `app.rs` and `workspace.rs` for its frame, a file for each page, `usage.rs` for
+the statistics on two of them, `comments.rs` and `edit.rs` for the comments and the editor on the pages with
+changes and files, `assist.rs` and `assist/` for what a language server and a model for suggestions say in that
+editor, `indent.rs` for how it indents, `found.rs` for the places of a name, `settings.rs` and `settings/` for
+the settings, `chats.rs` for the conversations in the sidebar, `project.rs` and `link.rs` for the connection to
+the bridge, and `theme.rs` for the look.
 
 `tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,
 `examples/` the graph evaluation, and `scripts/` the repository checks.

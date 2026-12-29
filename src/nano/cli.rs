@@ -1,5 +1,6 @@
 //! Managed process entry point. Stdout is reserved for the versioned event stream.
 
+use super::agent::Role;
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -13,6 +14,15 @@ pub(crate) enum Command {
         prompt: Option<String>,
         #[arg(long, default_value_t = 1)]
         task_count: usize,
+        /// Archive this specification, or prepare tasks for it, instead of the selected one
+        #[arg(long)]
+        spec: Option<String>,
+        /// Prepare tasks only for this milestone ID of --spec (repeatable)
+        #[arg(long, requires = "spec")]
+        milestone: Vec<String>,
+        /// Serve HQ over the versioned event stream instead of opening the terminal view
+        #[arg(long)]
+        stdio: bool,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
@@ -82,22 +92,35 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             mode,
             prompt,
             task_count,
+            spec,
+            milestone,
+            stdio,
             config,
             model,
         } => {
-            super::agent::validate_config(config.as_deref(), model.as_deref())?;
+            super::agent::validate_config(config.as_deref(), Role::Supervisor, model.as_deref())?;
             #[cfg(feature = "nano-openai")]
-            return Box::pin(super::supervisor::launch(
-                mode,
-                prompt,
-                task_count,
-                super::agent::config_path(config.as_deref())?,
-                model,
-            ))
-            .await;
+            {
+                let config = super::agent::config_path(config.as_deref())?;
+                let definition = super::supervisor::Definition {
+                    mode,
+                    prompt,
+                    task_count,
+                    spec,
+                    milestones: milestone,
+                };
+                return if stdio {
+                    let profile = Profile::Definition(definition);
+                    Box::pin(launch(config, model, true, true, Vec::new(), true, profile)).await
+                } else {
+                    Box::pin(super::supervisor::launch(definition, config, model)).await
+                };
+            }
             #[cfg(not(feature = "nano-openai"))]
             {
-                let _ = (mode, prompt, task_count, config, model);
+                let _ = (
+                    mode, prompt, task_count, spec, milestone, stdio, config, model,
+                );
                 unreachable!("feature validated above");
             }
         }
@@ -141,7 +164,12 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         !no_native_context || seeds.is_empty(),
         "Native prefetch requires native context tools"
     );
-    super::agent::validate_config(config.as_deref(), model.as_deref())?;
+    let role = if supervise {
+        Role::Supervisor
+    } else {
+        Role::Executor
+    };
+    super::agent::validate_config(config.as_deref(), role, model.as_deref())?;
     #[cfg(feature = "nano-openai")]
     // Keep the session state off the CLI/main-thread stack, especially on Windows.
     return Box::pin(launch(
@@ -175,11 +203,11 @@ pub(crate) async fn run(command: Command) -> Result<()> {
 }
 
 #[cfg(feature = "nano-openai")]
-#[derive(Clone, Copy)]
 enum Profile {
     Executor,
     Taskless,
     Supervisor,
+    Definition(super::supervisor::Definition),
 }
 
 #[cfg(feature = "nano-openai")]
@@ -192,8 +220,16 @@ async fn launch(
     interactive: bool,
     profile: Profile,
 ) -> Result<()> {
-    let taskless = matches!(profile, Profile::Taskless);
+    let role = match profile {
+        Profile::Executor | Profile::Taskless => Role::Executor,
+        Profile::Supervisor | Profile::Definition(_) => Role::Supervisor,
+    };
+    let taskless = matches!(profile, Profile::Taskless | Profile::Definition(_));
     let supervise = matches!(profile, Profile::Supervisor);
+    let definition = match profile {
+        Profile::Definition(definition) => Some(definition),
+        _ => None,
+    };
     use super::{
         coding::CodingTools,
         commands,
@@ -201,8 +237,8 @@ async fn launch(
         instructions,
         journal::{FileJournal, Quotas},
         native::NativeTools,
-        providers::openai::OpenAi,
-        session::{EndReason, Limits, SessionIdentity},
+        providers::client::ModelClient,
+        session::{EndReason, LimitKind, SessionIdentity},
         tools::Cancellation,
         wire::{self, CommandKind, Event, ObservedJournal, Output},
         workspace,
@@ -212,12 +248,9 @@ async fn launch(
         sync::{Arc, Mutex},
         time::Duration,
     };
-    let settings = super::agent::load_config(&config, model.as_deref())?;
-    let limits = Limits {
-        tokens: settings.session_tokens,
-        ..Default::default()
-    };
-    let token_limit = limits.tokens;
+    let settings = super::agent::load_config(&config, role, model.as_deref())?;
+    let limits = settings.limits();
+    let configured = limits.clone();
     let working_set = working_set && settings.working_set_enabled;
     let native_context = native_context && settings.native_context_enabled;
     anyhow::ensure!(
@@ -226,18 +259,27 @@ async fn launch(
     );
     #[cfg(feature = "nano-mcp")]
     let mcp_config = settings.mcp_config_file.clone();
-    let provider = OpenAi::new(settings)?;
     let launch = if taskless {
         None
     } else {
         Some(LaunchContext::from_env()?)
     };
+    let project = match &launch {
+        Some(launch) => crate::config::Config::load_from(&launch.project_root).await,
+        None => crate::config::Config::load().await,
+    };
+    // A project that cannot be read is refused later, with its reason.
+    let sessions = project.map_or(1, |project| project.limits.max_parallel_tasks);
+    let provider = ModelClient::shared(settings, sessions)?;
     let stop = Cancellation::default();
     let error = Arc::new(Mutex::new(None::<String>));
     let (start_tx, start_rx) = tokio::sync::oneshot::channel();
     let preview_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(interactive));
     let input_preview = preview_enabled.clone();
     let (commands_tx, commands_rx) = tokio::sync::mpsc::channel(8);
+    let (decisions_tx, decisions_rx) = tokio::sync::mpsc::channel(8);
+    // Only a session that proposes definitions listens for decisions.
+    let definition = definition.map(|definition| (definition, decisions_rx));
     let (output, drained) = Output::spawn(wire::stdout_file()?);
     let input_output = output.clone();
     let input_stop = stop.clone();
@@ -287,6 +329,23 @@ async fn launch(
                         input_output.publish(Event::Error { code: rejection });
                     }
                 }
+                Ok(Some(CommandKind::Choose(choice))) if choice.is_valid() => {
+                    if commands_tx
+                        .try_send(super::session::SessionCommand::Choose(choice))
+                        .is_err()
+                    {
+                        input_output.publish(Event::Error {
+                            code: "choice_refused".into(),
+                        });
+                    }
+                }
+                Ok(Some(CommandKind::Decide(decision))) => {
+                    if decisions_tx.try_send(decision).is_err() {
+                        input_output.publish(Event::Error {
+                            code: "decision_refused".into(),
+                        });
+                    }
+                }
                 _ => {
                     *input_error
                         .lock()
@@ -306,7 +365,10 @@ async fn launch(
         let binding = match launch {
             Some(launch) if supervise => super::binding::Binding::Supervisor(super::review::Session::bind(launch).await?),
             Some(launch) => super::binding::Binding::from(FerrusSession::bind(launch).await?),
-            None => super::binding::Binding::interactive_from_env().await?,
+            None => {
+                let mode = definition.as_ref().map(|(definition, _)| definition.mode);
+                super::binding::Binding::interactive_from_env(mode).await?
+            }
         };
         let session_id = binding.run_id().to_owned();
         let journal = FileJournal::create(binding.data_dir(), &session_id, Quotas::default())?;
@@ -325,11 +387,12 @@ async fn launch(
         let mut native =
             NativeTools::new(binding.clone(), coding, instructions::Limits::default())?;
         #[cfg(feature = "nano-mcp")]
-        {
-            native.mcp_config = mcp_config;
+        if definition.is_none() {
+            native.mcp_config = super::mcp::config::sources(mcp_config, Some(binding.data_dir()));
         }
         native.working_set_enabled = working_set;
         native.native_context_enabled = native_context;
+        native.settle_context_tools().await;
         native.context.cache_enabled = working_set;
         native.prefetch = seeds;
         let journal = ObservedJournal {
@@ -340,7 +403,9 @@ async fn launch(
             interactive,
             preview_enabled,
         };
-        let end = if let super::binding::Binding::Supervisor(session) = &binding {
+        let end = if let Some((definition, decisions)) = definition {
+            Box::pin(super::supervisor::serve(definition, limits, provider, native, journal, decisions, &stop)).await?
+        } else if let super::binding::Binding::Supervisor(session) = &binding {
             Box::pin(super::review::run(session.clone(), limits, provider, native, journal, &stop)).await?
         } else if let Some(session) = binding.managed() {
             let identity = SessionIdentity {
@@ -362,11 +427,15 @@ async fn launch(
             end.durable,
             "Nano session could not durably record its outcome"
         );
-        if end.reason == EndReason::Limit(super::session::LimitKind::Tokens) {
-            anyhow::bail!(
-                "Nano cannot reserve another request within the work-phase token budget ({} consumed, {token_limit} limit). Configure session_tokens in nano.toml for a new work phase; context_tokens is the per-request window",
+        match (&end.reason, configured.tokens, configured.model_turns) {
+            (EndReason::Limit(LimitKind::Tokens), Some(limit), _) => anyhow::bail!(
+                "Nano cannot reserve another request within the work-phase token budget ({} consumed, {limit} limit). Configure session_tokens in nano.toml for a new work phase; context_tokens is the per-request window",
                 end.budget.tokens()
-            );
+            ),
+            (EndReason::Limit(LimitKind::ModelTurns), _, Some(limit)) => anyhow::bail!(
+                "Nano made the {limit} requests a work phase may make. Configure session_requests in nano.toml for a new work phase"
+            ),
+            _ => {}
         }
 
         anyhow::ensure!(

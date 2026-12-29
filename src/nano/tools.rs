@@ -21,6 +21,98 @@ pub(crate) struct ToolDescriptor {
     pub input_schema: serde_json::Value,
 }
 
+/// How much of a schema an explanation repeats.
+const EXPLANATION_CHARS: usize = 1024;
+
+impl ToolDescriptor {
+    /// Why the tool refused these arguments, so that the model can correct them. It says only what
+    /// the schema says, and does not quote the arguments.
+    pub(crate) fn explain(&self, arguments: Option<&serde_json::Value>) -> ToolError {
+        let schema = &self.input_schema;
+        let empty = serde_json::Map::new();
+        let fields = schema["properties"].as_object().unwrap_or(&empty);
+        let required = |name: &str| {
+            schema["required"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|required| required == name))
+        };
+
+        let mut problems = Vec::new();
+        if let Some(given) = arguments.and_then(|arguments| arguments.as_object()) {
+            for (name, field) in fields {
+                match given.get(name) {
+                    None if required(name) => problems.push(format!("{name} is missing.")),
+                    Some(value) if !fits(value, field) => {
+                        problems.push(format!("{name} must be {}.", describe(field)));
+                    }
+                    _ => {}
+                }
+            }
+            if schema["additionalProperties"] == false
+                && given.keys().any(|name| !fields.contains_key(name))
+            {
+                problems.push("There is a field that the tool does not take.".into());
+            }
+            if problems.is_empty() {
+                problems.push("A value is not allowed.".into());
+            }
+        } else {
+            problems.push("The arguments are not a JSON object.".into());
+        }
+
+        let takes: Vec<_> = fields
+            .iter()
+            .map(|(name, field)| {
+                let required = if required(name) { ", required" } else { "" };
+                format!("{name} ({}{required})", describe(field))
+            })
+            .collect();
+        problems.push(if takes.is_empty() {
+            "The tool takes no arguments.".into()
+        } else {
+            format!("The tool takes: {}.", takes.join(", "))
+        });
+        ToolError::Arguments {
+            message: problems.join(" ").chars().take(EXPLANATION_CHARS).collect(),
+        }
+    }
+}
+
+/// Whether a value has the type and the range of its schema. What is not checked here fits.
+fn fits(value: &serde_json::Value, schema: &serde_json::Value) -> bool {
+    let of_type = match schema["type"].as_str() {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        _ => true,
+    };
+    let Some(number) = value.as_f64() else {
+        return of_type;
+    };
+
+    of_type
+        && schema["minimum"]
+            .as_f64()
+            .is_none_or(|least| number >= least)
+        && schema["maximum"].as_f64().is_none_or(|most| number <= most)
+}
+
+fn describe(schema: &serde_json::Value) -> String {
+    let kind = schema["type"].as_str().unwrap_or("any value");
+    let mut text = kind.to_owned();
+    if schema["minimum"].is_number() {
+        text.push_str(&format!(" from {}", schema["minimum"]));
+    }
+    if schema["maximum"].is_number() {
+        text.push_str(&format!(" to {}", schema["maximum"]));
+    }
+
+    text
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedCall {
     pub call_id: String,

@@ -5,22 +5,43 @@ use super::*;
 #[test]
 fn work_phase_token_budget_is_independent_of_provider_context_and_output() {
     let original = config("http://127.0.0.1:1234/v1");
-    assert_eq!(original.session_tokens, 1_000_000);
+    // Only what the user sets is a limit.
+    assert_eq!(original.limits(), Limits::default());
+    assert_eq!(original.limits().tokens, None);
+    assert_eq!(original.limits().model_turns, None);
     let original_provider = original.validate().unwrap().1;
     let mut changed = config("http://127.0.0.1:1234/v1");
-    changed.session_tokens = 2_000_000;
+    changed.session_tokens = Some(2_000_000);
+    changed.session_requests = Some(90);
     assert_eq!(changed.validate().unwrap().1, original_provider);
-    changed.session_tokens = 0;
+    assert_eq!(changed.limits().model_turns, Some(90));
+    changed.session_tokens = Some(0);
+    assert!(changed.validate().is_err());
+    changed.session_tokens = None;
+    changed.session_requests = Some(0);
     assert!(changed.validate().is_err());
     let configured: Config = toml::from_str("base_url = 'http://127.0.0.1:1234/v1'\nmodel = 'fixture-model'\nsession_tokens = 3000000\n").unwrap();
-    assert_eq!(configured.session_tokens, 3_000_000);
+    assert_eq!(configured.limits().tokens, Some(3_000_000));
+}
+
+#[test]
+fn a_session_has_no_time_limit_until_one_is_configured() {
+    let mut settings = config("http://127.0.0.1:1234/v1");
+    assert_eq!(settings.limits().elapsed_ms, None);
+    settings.session_minutes = Some(45);
+    assert!(settings.validate().is_ok());
+    assert_eq!(settings.limits().elapsed_ms, Some(45 * 60 * 1000));
+    for minutes in [0, u64::MAX] {
+        settings.session_minutes = Some(minutes);
+        assert!(settings.validate().is_err());
+    }
 }
 
 #[tokio::test]
 async fn context_overflow_ends_the_session_without_retrying_or_executing_tools() {
     let (url, server) = server(vec![Reply::failure(400, "context_length_exceeded")]).await;
     let directory = TempDir::new().unwrap();
-    let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+    let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
     let end = engine
         .run(
             SessionCommand::Start {
@@ -51,7 +72,7 @@ async fn oversized_http_error_preserves_response_limit_and_status() {
     let (url, server) = server(vec![reply]).await;
     let mut cfg = config(&url);
     cfg.event_bytes = 256;
-    let mut provider = OpenAi::new(cfg).unwrap();
+    let mut provider = ModelClient::new(cfg).unwrap();
     let error = provider.start(request()).await.unwrap_err();
     assert_eq!(error.kind, ProviderErrorKind::ResponseLimit);
     assert_eq!(
@@ -76,7 +97,7 @@ async fn retries_and_truncated_streams_share_budget_without_duplicate_effects() 
         ])
         .await;
         let directory = TempDir::new().unwrap();
-        let mut engine = engine(OpenAi::new(config(&url)).unwrap(), &directory);
+        let mut engine = engine(ModelClient::new(config(&url)).unwrap(), &directory);
         let end = engine
             .run(
                 SessionCommand::Start {
@@ -111,10 +132,10 @@ async fn active_stream_still_consumes_the_engine_elapsed_budget() {
     cfg.request_timeout_ms = 10_000;
     let directory = TempDir::new().unwrap();
     let mut engine = engine_with_limits(
-        OpenAi::new(cfg).unwrap(),
+        ModelClient::new(cfg).unwrap(),
         &directory,
         Limits {
-            elapsed_ms: 1000,
+            elapsed_ms: Some(1000),
             ..Default::default()
         },
     );

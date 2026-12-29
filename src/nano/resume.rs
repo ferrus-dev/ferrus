@@ -311,7 +311,11 @@ pub(crate) async fn recover_previous(
     }
 
     let Some((previous, mut journal, mut records)) = selected else {
-        return Ok(None);
+        let restarted = session.last_run_before_restart().await?.is_some();
+        return Ok(restarted.then(|| Recovery {
+            note: "\n\nAn earlier attempt at this task failed, and the user started it again. The workspace is as that attempt left it: look at what is there already, and go on from it.".into(),
+            budget: Budget::default(),
+        }));
     };
     let Some(Record {
         event: SessionEvent::Started { identity, .. },

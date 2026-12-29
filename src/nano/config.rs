@@ -2,17 +2,20 @@
 
 use super::{
     private,
-    provider::{ProviderSettings, ReasoningEffort},
+    provider::{ModelChoice, ProviderSettings, ReasoningEffort, valid_model},
+    session::Limits,
 };
+use crate::bridge::{ProviderKind, Secret};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, header::HeaderValue};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub base_url: String,
@@ -24,11 +27,16 @@ pub(crate) struct Config {
     pub context_tokens: Option<u64>,
     /// Optional per-response ceiling; otherwise the engine selects a budgeted cap.
     pub max_output_tokens: Option<u64>,
-    /// Cumulative input/output allowance for a work phase, not the context window.
-    #[serde(default = "default_session_tokens")]
-    pub session_tokens: u64,
+    /// Cumulative input/output allowance for a work phase, not the context window. Omit for no limit.
+    pub session_tokens: Option<u64>,
+    /// How many requests a work phase may make. Omit for no limit.
+    pub session_requests: Option<u64>,
+    /// How many minutes a session may take, its waits for the user included. Omit for no limit.
+    pub session_minutes: Option<u64>,
     pub temperature: Option<f64>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// What the Supervisor uses in place of `model` and `reasoning_effort`.
+    pub supervisor: Option<ModelChoice>,
     #[serde(default = "default_timeout")]
     pub request_timeout_ms: u64,
     #[serde(default = "default_wire")]
@@ -44,22 +52,94 @@ pub(crate) struct Config {
     pub native_context_enabled: bool,
     #[serde(default = "default_enabled")]
     pub working_set_enabled: bool,
+    /// What the project says about the provider. A settings file names a plain server.
+    #[serde(skip)]
+    pub access: Access,
 }
+
+/// How a provider of a project is reached.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Access {
+    /// The provider in the file of the project.
+    pub id: Option<String>,
+    pub kind: ProviderKind,
+    pub api: Api,
+    pub key: Option<Secret>,
+    pub others: Option<Others>,
+    /// The APIs of the models that Copilot may pick on its own.
+    pub apis: Vec<(String, Api)>,
+    /// What Copilot gave for the model that it picked.
+    pub session: Option<Secret>,
+}
+
+/// Finds the settings for another model of the project, when a session changes to it.
+#[derive(Clone)]
+pub(crate) struct Others(pub Arc<Find>);
+
+type Find = dyn Fn(&ModelChoice) -> Result<Config> + Send + Sync;
+
+impl std::fmt::Debug for Others {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Others")
+    }
+}
+
+/// The protocol of a model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Api {
+    /// Chat Completions of OpenAI, which most servers have.
+    #[default]
+    Chat,
+    /// Responses of OpenAI.
+    Responses,
+    /// Messages of Anthropic.
+    Messages,
+}
+
+impl Api {
+    /// The API of a model of Copilot whose list does not say it.
+    pub(crate) fn of_copilot(model: &str) -> Self {
+        let version = model.strip_prefix("gpt-").and_then(|rest| {
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+            digits.parse::<u32>().ok()
+        });
+        let is_new_gpt =
+            version.is_some_and(|version| version >= 5) && !model.starts_with("gpt-5-mini");
+        if is_new_gpt || model.starts_with("grok-") || model.starts_with("mai-code-") {
+            Self::Responses
+        } else {
+            Self::Chat
+        }
+    }
+
+    /// As the journal has it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "openai_chat_completions_v1",
+            Self::Responses => "openai_responses_v1",
+            Self::Messages => "anthropic_messages_v1",
+        }
+    }
+}
+
+/// The longest credential file.
+const KEY_BYTES: usize = 4096;
+
+/// Thirty days: enough for any session, and far from overflowing a deadline.
+const MAX_SESSION_MINUTES: u64 = 30 * 24 * 60;
 
 fn default_enabled() -> bool {
     true
-}
-
-fn default_session_tokens() -> u64 {
-    super::session::Limits::default().tokens
 }
 
 fn default_timeout() -> u64 {
     120_000
 }
 
+/// Each piece of a streamed answer comes in an envelope many times its size.
 fn default_wire() -> usize {
-    4 * 1024 * 1024
+    64 * 1024 * 1024
 }
 
 fn default_event() -> usize {
@@ -75,6 +155,27 @@ fn default_usage() -> bool {
 }
 
 impl Config {
+    /// Only an address and a model, and the defaults for the rest.
+    #[cfg(feature = "bridge")]
+    pub(crate) fn new(base_url: &str, model: &str) -> Result<Self> {
+        let mut table = toml::Table::new();
+        table.insert("base_url".into(), base_url.trim().into());
+        table.insert("model".into(), model.into());
+        table.try_into().context("The settings are not valid")
+    }
+
+    /// The limits of a session with these settings.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            tokens: self.session_tokens,
+            model_turns: self.session_requests,
+            elapsed_ms: self
+                .session_minutes
+                .map(|minutes| minutes.saturating_mul(60_000)),
+            ..Limits::default()
+        }
+    }
+
     /// The native launcher calls this explicitly; normal Ferrus config never reads it.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let bytes = read_private(path, 16 * 1024)?;
@@ -102,15 +203,14 @@ impl Config {
             "Provider requires HTTPS or loopback HTTP"
         );
 
+        let path = base.path().trim_end_matches('/');
         ensure!(
-            base.path().trim_end_matches('/') == "/v1",
+            path == "/v1" || path.is_empty() && self.access.kind != ProviderKind::Server,
             "This adapter requires a /v1 base URL"
         );
 
         ensure!(
-            !self.model.trim().is_empty()
-                && self.model.len() <= 256
-                && !self.model.chars().any(char::is_control),
+            valid_model(&self.model) && self.supervisor.as_ref().is_none_or(ModelChoice::is_valid),
             "Invalid model identifier"
         );
 
@@ -129,7 +229,21 @@ impl Config {
             "Invalid temperature"
         );
 
-        ensure!(self.session_tokens > 0, "Invalid session token budget");
+        ensure!(
+            self.session_tokens.is_none_or(|limit| limit > 0),
+            "Invalid session token budget"
+        );
+
+        ensure!(
+            self.session_requests.is_none_or(|limit| limit > 0),
+            "Invalid session request limit"
+        );
+
+        ensure!(
+            self.session_minutes
+                .is_none_or(|minutes| (1..=MAX_SESSION_MINUTES).contains(&minutes)),
+            "Invalid session time limit"
+        );
 
         ensure!(
             (1..=3_600_000).contains(&self.request_timeout_ms)
@@ -143,7 +257,8 @@ impl Config {
         base.set_path("/v1");
 
         let settings = ProviderSettings {
-            api: "openai_chat_completions_v1".into(),
+            api: self.access.api.name().into(),
+            provider: self.access.id.clone(),
             base_url: base.to_string(),
             model: self.model.clone(),
             context_tokens: self.context_tokens,
@@ -163,6 +278,10 @@ impl Config {
     }
 
     pub(crate) fn authorization(&self) -> Result<Option<HeaderValue>> {
+        if let Some(Secret(key)) = &self.access.key {
+            return bearer(key).map(Some);
+        }
+
         let Some(path) = &self.api_key_file else {
             return Ok(None);
         };
@@ -172,22 +291,25 @@ impl Config {
             "Credential file must be an absolute host-local path"
         );
 
-        let bytes = read_private(path, 4096)?;
+        let bytes = read_private(path, KEY_BYTES)?;
         let key = std::str::from_utf8(&bytes)
-            .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?
-            .trim();
-
-        ensure!(
-            !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
-            "Invalid provider credential"
-        );
-
-        let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?;
-
-        header.set_sensitive(true);
-        Ok(Some(header))
+        bearer(key).map(Some)
     }
+}
+
+/// The header that carries an API key. Errors never quote the key.
+pub(crate) fn bearer(key: &str) -> Result<HeaderValue> {
+    let key = key.trim();
+    ensure!(
+        !key.is_empty() && key.len() <= KEY_BYTES && key.bytes().all(|b| b.is_ascii_graphic()),
+        "Invalid provider credential"
+    );
+
+    let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| anyhow::anyhow!("Invalid provider credential"))?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 fn read_private(path: &Path, limit: usize) -> Result<Vec<u8>> {

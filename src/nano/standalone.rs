@@ -12,7 +12,7 @@ use super::{
     instructions,
     journal::{FileJournal, Quotas},
     provider::Message,
-    providers::openai::OpenAi,
+    providers::client::ModelClient,
     session::*,
     tools::*,
 };
@@ -204,10 +204,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .context("Load private Nano settings; use --config or ~/.ferrus/nano.toml")?;
     context.set_enabled(config.native_context_enabled);
     let working_set_enabled = config.working_set_enabled;
-    let limits = Limits {
-        tokens: config.session_tokens,
-        ..Limits::default()
-    };
+    let limits = config.limits();
     let mut input = match cli.prompt {
         _ if cli.interactive => String::new(),
         Some(prompt) => prompt,
@@ -245,7 +242,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     #[cfg(feature = "nano-mcp")]
     let mcp_config_file = config.mcp_config_file.clone();
-    let provider = OpenAi::new(config)?;
+    let provider = ModelClient::new(config)?;
     let session_id = match cli.session_id {
         Some(id) => id,
         None => storage::fresh_id()?,
@@ -281,8 +278,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         let mut tools = tools;
         if let Some(path) = &mcp_config_file {
             tools.mcp = Some(
-                super::mcp::McpTools::connect_taskless(path, &tools.descriptors(), &cancellation)
-                    .await?,
+                super::mcp::McpTools::connect_taskless(
+                    std::slice::from_ref(path),
+                    &tools.descriptors(),
+                    &cancellation,
+                )
+                .await?,
             );
         }
 

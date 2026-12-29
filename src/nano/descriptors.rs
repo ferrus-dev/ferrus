@@ -12,18 +12,15 @@ pub(super) fn descriptor(name: &str) -> ToolDescriptor {
             "skills":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":64}}
         },"additionalProperties":false})
     } else if name == "repository_fallback" {
-        let read = json!({"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false});
-        let search = json!({"type":"object","properties":{"query":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"max_results":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false});
-        let reason = json!({"type":"string","enum":["missing","disabled","stale","ambiguous","unsupported"]});
-        // Chat Completions servers may require properties at the schema root.
-        // Keep the tagged alternatives so operation and input still agree.
+        // The properties of both operations, once. The tool checks which of them go together.
         json!({"type":"object","properties":{
             "operation":{"type":"string","enum":["read","search"]},
-            "reason":reason,"input":{"type":"object","oneOf":[read,search]}
-        },"required":["operation","reason","input"],"additionalProperties":false,"oneOf":[
-            {"type":"object","properties":{"operation":{"const":"read"},"reason":reason,"input":read},"required":["operation","reason","input"],"additionalProperties":false},
-            {"type":"object","properties":{"operation":{"const":"search"},"reason":reason,"input":search},"required":["operation","reason","input"],"additionalProperties":false}
-        ]})
+            "reason":{"type":"string","enum":["missing","disabled","stale","ambiguous","unsupported"]},
+            "input":{"type":"object","description":"To read: path, and optionally start_line, max_lines, max_bytes. To search: query, and optionally paths, max_results.","properties":{
+                "path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1},
+                "query":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"max_results":{"type":"integer","minimum":1}
+            },"additionalProperties":false}
+        },"required":["operation","reason","input"],"additionalProperties":false})
     } else {
         let mut properties = serde_json::Map::new();
         properties.insert(
@@ -90,7 +87,7 @@ pub(super) fn descriptor(name: &str) -> ToolDescriptor {
     };
 
     ToolDescriptor { name: name.into(), input_schema: schema, description: match name {
-        "load_instructions" => "Reload scoped AGENTS.md guidance and explicit skills. Root AGENTS.md is automatic; task and rejection instructions are also loaded for managed sessions. Do not put .ferrus paths in paths. Paths select workspace file scopes, e.g. {\"paths\":[\"src/main.rs\"],\"skills\":[\"ferrus-executor\"]}. Skills are explicit names under .agents/skills. Supporting documents cannot override runtime policy.",
+        "load_instructions" => "Reload scoped AGENTS.md guidance and explicit skills. Root AGENTS.md is automatic; task and rejection instructions are also loaded for managed sessions. Do not put .ferrus paths in paths. Paths select workspace file scopes, e.g. {\"paths\":[\"src/main.rs\"],\"skills\":[\"ferrus-executor\"]}. Skills are explicit names under .agents/skills. A skill with a next_line is cut there: read on from that line with read_file. Supporting documents cannot override runtime policy.",
         "repository_fallback" => "Read or search the bound workspace when graph coverage is missing, disabled, stale, ambiguous, or unsupported. Label the requested reason; returned bytes are current workspace evidence, not graph facts. Routing failures remain errors.",
         "repository_graph_status" => "Read repository graph availability, snapshot, freshness and coverage diagnostics. Direct sessions use canonical context; managed sessions include the bound task baseline/overlay. Never builds an index.",
         "repository_search" => "Search the bound repository snapshot under result/time/byte caps. Missing relationships are unknown. Use repository_fallback for incomplete coverage.",
