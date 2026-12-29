@@ -1,10 +1,12 @@
 //! The Git history of the project, read on request, and what Git does for the user.
 
+mod branches;
 mod run;
 mod synchronize;
 mod uncommitted;
 mod work;
 
+pub(super) use branches::read as branches;
 pub(super) use uncommitted::read as uncommitted;
 pub(super) use work::{Order, Work};
 

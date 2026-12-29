@@ -24,6 +24,8 @@ pub fn progress(project: &Entity<Project>, cx: &App) -> Option<Div> {
         GitAction::Fetch => "Fetching",
         GitAction::Pull => "Pulling",
         GitAction::Push => "Pushing",
+        GitAction::SwitchBranch => "Switching the branch",
+        GitAction::CreateBranch => "Creating the branch",
     };
     let project = project.clone();
     let stop = ui::small_button("stop-git", "Stop").on_click(move |_, _, cx| {
@@ -55,8 +57,8 @@ pub fn done(text: SharedString, cx: &App) -> Div {
         .flex_none()
         .items_center()
         .gap_2()
-        .child(icon.text_color(cx.colors().green))
-        .child(text)
+        .child(icon.flex_none().text_color(cx.colors().green))
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 /// Why Git did not do it, until the user closes it.

@@ -19,7 +19,7 @@ pub struct GitHistory {
     pub more: bool,
 }
 
-/// The branch of a server that the current branch follows, as it was when Git asked last.
+/// The branch of a server that a branch follows, as it was when Git asked last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Upstream {
     /// Such as `origin/main`.
@@ -123,4 +123,31 @@ pub enum GitAction {
     Pull,
     /// Send the commits of the branch. A new branch gets its place on the server.
     Push,
+    SwitchBranch,
+    CreateBranch,
+}
+
+/// The last changed first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Branches {
+    /// `None` when a commit is checked out and not a branch.
+    pub current: Option<String>,
+    pub local: Vec<Branch>,
+    /// The branches of servers that no local one follows, as they were when Git asked last.
+    pub remote: Vec<Branch>,
+    /// There are more of them.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Branch {
+    /// With the name of its server, when it is there, such as `origin/main`.
+    pub name: String,
+    /// When its last commit was made, and the beginning of the message.
+    pub written_at: String,
+    pub subject: String,
+    /// The branch of a server that it follows, unless that is gone.
+    pub upstream: Option<Upstream>,
+    /// Another worktree that has it checked out. Git lets nobody else do that.
+    pub worktree: Option<String>,
 }

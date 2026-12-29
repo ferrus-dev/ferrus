@@ -1,18 +1,23 @@
 //! What Git does for the user: one thing at a time, beside the loop of the bridge.
 
 use super::{
+    branches,
     run::{self, Refusal, Stopped},
     synchronize, uncommitted,
 };
-use crate::{hq::bridge::working_files, nano::tools::Cancellation};
-use anyhow::{Result, anyhow, ensure};
-use ferrus::bridge::{Answer, ChangedFile, GitAction, GitWork};
+use crate::{
+    hq::bridge::{SAVE_TIMEOUT, working_files},
+    nano::tools::Cancellation,
+    server::tools::approve::CanonicalApprovalLock,
+};
+use anyhow::{Context, Result, anyhow, ensure};
+use ferrus::bridge::{Answer, ChangedFile, GitAction, GitName, GitWork};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::task::JoinHandle;
+use tokio::{sync::OwnedMutexGuard, task::JoinHandle};
 
 /// How often to look whether the files are changed.
 const LOOK: Duration = Duration::from_millis(50);
@@ -26,6 +31,13 @@ pub(in crate::hq::bridge) enum Order {
     Fetch,
     Pull,
     Push,
+    Switch {
+        to: GitName,
+    },
+    Create {
+        name: String,
+        from: Option<GitName>,
+    },
 }
 
 impl Order {
@@ -35,15 +47,22 @@ impl Order {
             Self::Fetch => GitAction::Fetch,
             Self::Pull => GitAction::Pull,
             Self::Push => GitAction::Push,
+            Self::Switch { .. } => GitAction::SwitchBranch,
+            Self::Create { .. } => GitAction::CreateBranch,
         }
     }
 }
 
 type Shown = Arc<Mutex<Option<GitWork>>>;
 
+/// Either Git changes the files of the project or the commit that is checked out, or the bridge
+/// copies them for a task.
+type Alone = Arc<tokio::sync::Mutex<()>>;
+
 #[derive(Default)]
 pub(in crate::hq::bridge) struct Work {
     shown: Shown,
+    files: Alone,
     running: Option<(Cancellation, JoinHandle<()>)>,
 }
 
@@ -51,6 +70,11 @@ impl Work {
     pub(in crate::hq::bridge) fn shown(&self) -> Option<GitWork> {
         let shown = self.shown.lock();
         shown.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The files stay as they are while the result is held. `None` when Git is changing them.
+    pub(in crate::hq::bridge) fn files(&self) -> Option<OwnedMutexGuard<()>> {
+        self.files.clone().try_lock_owned().ok()
     }
 
     /// `done` gets what came of it.
@@ -70,6 +94,7 @@ impl Work {
             data_dir,
             stop: Cancellation::default(),
             shown: self.shown.clone(),
+            files: self.files.clone(),
             action: order.action(),
         };
         job.show(None);
@@ -82,6 +107,8 @@ impl Work {
                 Order::Fetch => synchronize::fetch(&job).await,
                 Order::Pull => synchronize::pull(&job).await,
                 Order::Push => synchronize::push(&job).await,
+                Order::Switch { to } => branches::switch(&job, to).await,
+                Order::Create { name, from } => branches::create(&job, &name, from).await,
             };
             *job.shown.lock().unwrap_or_else(PoisonError::into_inner) = None;
             done(answer(job.action, result));
@@ -121,6 +148,8 @@ fn answer(action: GitAction, result: Result<String>) -> Result<Answer> {
         GitAction::Fetch => "fetch",
         GitAction::Pull => "pull",
         GitAction::Push => "push",
+        GitAction::SwitchBranch => "switch to the branch",
+        GitAction::CreateBranch => "create the branch",
     };
     let advice = advice(said).map(|advice| format!("{advice}\n\n"));
     let advice = advice.unwrap_or_default();
@@ -146,6 +175,11 @@ fn advice(said: &str) -> Option<&'static str> {
             "The server did not accept you. Ferrus uses the sign-in that Git has, and never asks for a password: run the same in a terminal once.",
         );
     }
+    if has(&["would be overwritten by"]) {
+        return Some(
+            "It would write over files of yours that are not committed. Commit them, or move them away.",
+        );
+    }
     has(&["(fetch first)", "(non-fast-forward)"])
         .then_some("The server has commits that you do not have. Pull first.")
 }
@@ -156,6 +190,7 @@ pub(super) struct Job {
     data_dir: PathBuf,
     stop: Cancellation,
     shown: Shown,
+    files: Alone,
     action: GitAction,
 }
 
@@ -179,25 +214,30 @@ impl Job {
     pub(super) async fn git_whole(
         &self,
         arguments: &[&str],
-        is_whole: fn(&Path) -> Result<bool>,
+        is_whole: impl Fn(&Path) -> Result<bool> + Clone + Send + 'static,
     ) -> Result<()> {
         ensure!(!self.stop.is_cancelled(), Stopped);
         self.show(Some("Changing your files".into()));
         let late = Cancellation::default();
         let watch = async {
             self.stop.cancelled().await;
-            while !self.ask(is_whole).await.unwrap_or(false) {
+            while !self.ask(is_whole.clone()).await.unwrap_or(false) {
                 tokio::time::sleep(LOOK).await;
             }
             late.cancel();
             std::future::pending().await
         };
-        tokio::select! {
-            result = run::run(&self.root, arguments, Vec::new(), &late, |_| {}) => match result {
-                Err(error) if error.is::<Stopped>() => Ok(()),
-                result => result,
-            },
+        let result = tokio::select! {
+            result = run::run(&self.root, arguments, Vec::new(), &late, |_| {}) => result,
             () = watch => Ok(()),
+        };
+        match result {
+            Err(error) if error.is::<Stopped>() => Ok(()),
+            // The status of Git can be that of a hook, which runs when everything is done.
+            Err(error) if self.ask(is_whole.clone()).await? => Err(anyhow!(
+                "Your files are changed, but a hook of the repository failed. It said:\n{error}"
+            )),
+            result => result,
         }
     }
 
@@ -211,10 +251,12 @@ impl Job {
     }
 
     /// Nobody else changes the files of the user while this is held.
-    pub(super) async fn files(
-        &self,
-    ) -> Result<crate::server::tools::approve::CanonicalApprovalLock> {
-        working_files(&self.data_dir, "Try again when that is done.").await
+    pub(super) async fn files(&self) -> Result<(OwnedMutexGuard<()>, CanonicalApprovalLock)> {
+        let alone = tokio::time::timeout(SAVE_TIMEOUT, self.files.clone().lock_owned()).await;
+        let alone = alone
+            .context("Ferrus is copying your files for a task. Try again when that is done.")?;
+        let lock = working_files(&self.data_dir, "Try again when that is done.").await?;
+        Ok((alone, lock))
     }
 }
 

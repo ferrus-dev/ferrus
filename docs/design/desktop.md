@@ -155,9 +155,20 @@ in [Desktop application](../desktop.md).
   checked out, which tells the window when to read again.
 - What Git does for the user (`src/hq/bridge/git/work.rs`) runs beside the loop of the bridge, one thing at a time,
   and only after a command of the window. The project state has how far it is, and the reply comes at its end.
-- A commit and the end of a pull hold the approval lock of the project. An integration saves the index and puts it
-  back, and takes its files back when the checks fail, so neither may happen in the middle of it. A fetch and a
-  push change no files and need no lock.
+- A commit, the end of a pull, and a switch to another branch hold the approval lock of the project. An
+  integration saves the index and puts it back, and takes its files back when the checks fail, so neither may
+  happen in the middle of it. A fetch and a push change no files and need no lock.
+- They also exclude a round of the scheduler, which copies the files of the project into the worktree of a task that
+  begins. That takes several commands of Git, and between them neither the files nor the commit may change.
+- Git takes ignored files for ones that nobody needs, and writes over them when another commit has them. So a pull and a
+  switch use `--no-overwrite-ignore`: `.env` is often ignored and has no other copy.
+- The window asks before a switch while a task is under way. The work of a task is merged by content into the files
+  that are there when it is accepted, whatever branch that is.
+- A new branch follows nothing (`--no-track`). One that follows the branch it began from would show its distance to
+  that one, and could not be pushed under its own name. A branch made for one of a server follows it.
+- A commit that is checked out without a branch is left only when a branch, a tag, or a server has it
+  (`src/hq/bridge/git/branches.rs`). Git would only print a warning that nobody sees.
+- The project state can be read without `ferrus.toml`, since the branch that is checked out may not have it.
 - The uncommitted files are compared through a copy of the index that also knows the new files
   (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git
   would read. The window sends each file back with the size and time it was listed with, and the bridge refuses the

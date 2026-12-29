@@ -1,7 +1,9 @@
 //! The Git history, while the user works in a terminal beside the window, and what Git does for them.
 
 use super::*;
-use ferrus::bridge::{ChangedFile, CommitDetails, GitAction, GitHistory, Uncommitted};
+use ferrus::bridge::{
+    Branches, ChangedFile, CommitDetails, GitAction, GitHistory, GitName, GitNameKind, Uncommitted,
+};
 
 fn git(project: &Project, arguments: &[&str]) {
     let settings = [
@@ -178,5 +180,49 @@ fn git_does_one_thing_at_a_time_and_can_be_stopped() {
     let files = uncommitted(&mut bridge).files;
     bridge.send(commit_files(files, "First"));
     bridge.until(|state| state.git_work.is_some());
+    assert!(bridge.close());
+}
+
+fn branches(bridge: &mut Bridge) -> Branches {
+    match bridge.call(Action::ReadBranches).unwrap() {
+        Answer::Branches { branches } => branches,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn branches_are_created_and_checked_out() {
+    let project = Project::new();
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    git(&project, &["add", ".gitignore"]);
+    git(&project, &["commit", "--quiet", "--message", "Begin"]);
+    let mut bridge = Bridge::open(&project);
+    let name = "set-up".to_owned();
+    let create = Action::CreateBranch { name, from: None };
+    let (text, _) = done(bridge.call(create)).unwrap();
+    assert_eq!(text, "Created set-up, and switched to it.");
+    bridge.until(|state| state.branch.as_deref() == Some("set-up") && state.git_work.is_none());
+    git(&project, &["add", "ferrus.toml"]);
+    git(&project, &["commit", "--quiet", "--message", "Set up"]);
+
+    let all = branches(&mut bridge);
+    assert_eq!(
+        (all.current.as_deref(), all.local.len()),
+        (Some("set-up"), 2)
+    );
+    let switch = |name: &str| Action::SwitchBranch {
+        to: GitName {
+            kind: GitNameKind::Branch,
+            name: name.into(),
+        },
+    };
+    // The window goes on where the file is missing, and finds the way back.
+    let (text, _) = done(bridge.call(switch("main"))).unwrap();
+    assert!(text.contains("no ferrus.toml"), "{text}");
+    assert!(!project.root.join("ferrus.toml").exists());
+    bridge.until(|state| state.branch.as_deref() == Some("main") && state.git_work.is_none());
+    done(bridge.call(switch("set-up"))).unwrap();
+    bridge.until(|state| state.branch.as_deref() == Some("set-up"));
+    assert!(project.root.join("ferrus.toml").exists());
     assert!(bridge.close());
 }

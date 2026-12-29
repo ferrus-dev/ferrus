@@ -56,7 +56,9 @@ pub(super) async fn pull(job: &Job) -> Result<String> {
 
     // A stash that does not fit afterwards would leave conflicts in the files.
     let merge = ["-c", "merge.autostash=false", "merge", "--ff-only"];
-    let arguments = [&merge[..], &["--quiet", "@{upstream}"]].concat();
+    // Ignored files, such as `.env`, are of the user as well. Git would write over them.
+    let options = ["--no-overwrite-ignore", "--quiet", "@{upstream}"];
+    let arguments = [&merge[..], &options].concat();
     let is_there = |root: &Path| Ok(upstream(root)?.is_some_and(|there| there.behind == 0));
     job.git_whole(&arguments, is_there).await?;
     Ok(format!("Pulled {} from {name}.", commits(behind)))

@@ -386,16 +386,34 @@ Ferrus asks the server only when you press one of these buttons.
 - **Fetch** learns what is new there. Your files stay as they are.
 - **Pull** fetches, and brings your branch and files to where the server is. It does not merge: when both sides have
   commits of their own it says so and changes nothing, and you merge or rebase in a terminal. Neither does it
-  touch a file that you have changed: when the server has another version of it, commit yours first.
+  touch a file that you have changed or that Git ignores, such as `.env`: when the server has another version of it,
+  commit yours or move it away first.
 - **Push** sends the commits of the current branch, and of no other. A new branch gets a branch of the same name
   on the server. Ferrus never forces a push.
 
 Git uses the sign-in that it has: an SSH key of your agent, or its credential helper. Ferrus never asks for a
 password. When the server does not accept you, fetch once in a terminal.
 
-Git does one thing at a time. "Stop" ends it, except while a pull is changing your files, which takes a moment. A
-commit or a pull has to wait while Ferrus integrates a task or runs the checks in your files. Tasks that run in
-their own worktrees are not disturbed.
+### Branches
+
+"Branches" lists those of the repository, the last changed first, and below them those of the server that you do
+not have yet. The list of the server is as old as the last fetch.
+
+- **Switch** checks a branch out. For one of the server it makes a branch here that follows it. A branch that
+  another worktree has checked out cannot be used here, and its row says where it is.
+- **Create and switch** makes a new branch. It begins where you are now, or at the branch whose "New from it" you
+  pressed. It follows nothing until you push it, which gives it a branch of its own name on the server.
+- Files that you have not committed come along. When the other branch has another version of one of them, or of a file
+  that Git ignores, Git says so and nothing changes.
+- When Nano has begun a task, the window asks first. The task goes on with the files it began with, and its changes come
+  to the branch that is checked out when it is done.
+- A branch without `ferrus.toml` can be looked at and changed, but Nano cannot work on tasks there.
+
+### One thing at a time
+
+"Stop" ends what Git is doing, except while it is changing your files, which takes a moment. A commit, a pull, or
+another branch has to wait while Ferrus integrates a task, runs the checks in your files, or copies them for a new
+task. New tasks wait for Git as well. Tasks that run in their own worktrees are not disturbed.
 
 ## Usage
 

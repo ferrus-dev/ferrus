@@ -144,6 +144,17 @@ pub enum Command {
     Fetch,
     Pull,
     Push,
+    ReadBranches,
+    /// Check out a branch. One of a server gets a branch here that follows it. The answer comes when
+    /// Git is done, as the next one does.
+    SwitchBranch {
+        to: GitName,
+    },
+    /// Make a branch and check it out. Without `from` it begins at the commit that is checked out.
+    CreateBranch {
+        name: String,
+        from: Option<GitName>,
+    },
     /// Have Git stop what it is doing.
     StopGit,
     ReadComments {
@@ -443,6 +454,9 @@ pub enum Answer {
     },
     Uncommitted {
         changes: Uncommitted,
+    },
+    Branches {
+        branches: Branches,
     },
     /// What Git has done, in a sentence.
     GitDone {

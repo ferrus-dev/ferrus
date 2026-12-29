@@ -1,5 +1,6 @@
 //! The repository of the project: its commits, what is not committed yet, and the way to its server.
 
+pub mod branches;
 pub mod commit;
 pub mod uncommitted;
 mod work;
@@ -36,11 +37,15 @@ pub struct OpenCommit(pub String);
 /// The files that are not committed yet are to be shown.
 pub struct OpenUncommitted;
 
+/// The branches are to be shown.
+pub struct OpenBranches;
+
 /// The user wants to pull. That changes files, and text of them may not be saved yet.
 pub struct AskToPull;
 
 impl EventEmitter<OpenCommit> for Git {}
 impl EventEmitter<OpenUncommitted> for Git {}
+impl EventEmitter<OpenBranches> for Git {}
 impl EventEmitter<AskToPull> for Git {}
 
 pub struct Git {
@@ -148,7 +153,7 @@ impl Git {
         cx.notify();
     }
 
-    /// Nothing asks the server but these.
+    /// Nothing asks the server but the last three.
     fn buttons(&self, history: &GitHistory, cx: &mut Context<Self>) -> Div {
         let action = work::action(&self.project, cx);
         let is_idle = !self.asked && action.is_none() && history.remote.is_some();
@@ -185,10 +190,14 @@ impl Git {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.synchronize(Command::Push, window, cx);
             }));
+        let branches = ui::small_button("branches", "Branches")
+            .tooltip("Go to another branch, or create one")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenBranches)));
         div()
             .flex()
             .flex_none()
             .gap_2()
+            .child(branches)
             .child(fetch)
             .child(pull)
             .child(push)

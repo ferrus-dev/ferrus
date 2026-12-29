@@ -20,6 +20,7 @@ pub enum View {
     Commit(String),
     /// The files that are not committed yet.
     Uncommitted,
+    Branches,
     Specs,
     Spec(String),
     /// A specification being written by hand.

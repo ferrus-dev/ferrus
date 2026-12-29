@@ -5,11 +5,7 @@ use crate::{
     chats,
     comments::{Comments, DiscussComments, OpenDiscussion, OpenTaskChanges},
     files::Files,
-    git::{
-        AskToPull, Git, OpenCommit, OpenUncommitted,
-        commit::CommitView,
-        uncommitted::{AskToCommit, Committed, UncommittedView},
-    },
+    git::{Git, branches::BranchesView, commit::CommitView, uncommitted::UncommittedView},
     held::Held,
     history::View,
     milestones::{OpenChecks, StartMilestones},
@@ -33,6 +29,8 @@ use gpui::{
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+mod git;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Tasks,
@@ -48,6 +46,7 @@ pub enum Page {
     Git,
     Commit,
     Uncommitted,
+    Branches,
     Chat,
     Settings,
 }
@@ -66,6 +65,7 @@ pub struct Workspace {
     git: Entity<Git>,
     commit: Option<Entity<CommitView>>,
     uncommitted: Entity<UncommittedView>,
+    branches: Entity<BranchesView>,
     /// Whether the sidebar lists the archived conversations.
     pub archived_open: bool,
     /// The conversation whose menu is open.
@@ -83,6 +83,7 @@ impl Workspace {
         let files = cx.new(|cx| Files::new(project.clone(), window, cx));
         let git = cx.new(|cx| Git::new(project.clone(), window, cx));
         let uncommitted = cx.new(|cx| UncommittedView::new(project.clone(), window, cx));
+        let branches = cx.new(|cx| BranchesView::new(project.clone(), window, cx));
         let comments = files.read(cx).comments.clone();
         let mut _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -149,39 +150,11 @@ impl Workspace {
             cx.subscribe_in(&chat, window, |this, _, OpenReview(id), window, cx| {
                 this.open_review(id.clone(), window, cx);
             }),
-            cx.subscribe_in(&git, window, |this, _, OpenCommit(id), window, cx| {
-                this.open_commit(id.clone(), window, cx);
-            }),
-            cx.subscribe_in(&git, window, |this, _, OpenUncommitted, window, cx| {
-                this.open_uncommitted(window, cx);
-            }),
-            cx.subscribe_in(&git, window, |this, _, AskToPull, window, cx| {
-                this.pull(window, cx);
-            }),
-            cx.subscribe_in(&uncommitted, window, |this, _, AskToCommit, window, cx| {
-                this.commit_files(window, cx);
-            }),
-            cx.subscribe_in(
-                &uncommitted,
-                window,
-                |this, _, Committed(done), window, cx| {
-                    if this.page == Page::Uncommitted {
-                        this.open_git(window, cx);
-                    }
-                    this.git
-                        .update(cx, |git, cx| git.tell(Some(done.clone()), cx));
-                },
-            ),
-            // The user may come back from a terminal or from another editor.
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    this.look_at_git(window, cx);
-                }
-            }),
             // The file that is open is a part of the history.
             cx.observe(&files, |_, _, cx| cx.notify()),
         ];
         _subscriptions.extend(Self::comment_events(&comments, window, cx));
+        _subscriptions.extend(Self::git_events(&git, &uncommitted, &branches, window, cx));
         // The page a project opens with.
         specs.update(cx, |specs, cx| specs.read(window, cx));
         Self {
@@ -198,6 +171,7 @@ impl Workspace {
             git,
             commit: None,
             uncommitted,
+            branches,
             archived_open: false,
             chat_menu: None,
             spec: None,
@@ -226,6 +200,7 @@ impl Workspace {
                 })
             }
             Page::Uncommitted => View::Uncommitted,
+            Page::Branches => View::Branches,
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -264,6 +239,7 @@ impl Workspace {
             View::Git => self.open_git(window, cx),
             View::Commit(id) => self.open_commit(id, window, cx),
             View::Uncommitted => self.open_uncommitted(window, cx),
+            View::Branches => self.open_branches(window, cx),
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -585,78 +561,6 @@ impl Workspace {
         self.show(Page::Files, cx);
     }
 
-    pub fn open_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.git.update(cx, |git, cx| {
-            git.tell(None, cx);
-            git.read(window, cx);
-        });
-        self.show(Page::Git, cx);
-    }
-
-    fn open_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.uncommitted
-            .update(cx, |view, cx| view.read(window, cx));
-        self.show(Page::Uncommitted, cx);
-    }
-
-    /// Read again what is on the screen of the repository.
-    fn look_at_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.page {
-            Page::Git => self.git.update(cx, |git, cx| git.read(window, cx)),
-            Page::Uncommitted => self
-                .uncommitted
-                .update(cx, |view, cx| view.read(window, cx)),
-            _ => {}
-        }
-    }
-
-    fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.unsaved_files(cx).first() {
-            let text = format!(
-                "Save {path} first, or undo what you wrote there: the server may have another version of it."
-            );
-            return ui::complain(text, window, cx);
-        }
-        self.git
-            .update(cx, |git, cx| git.synchronize(Command::Pull, window, cx));
-    }
-
-    fn commit_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.unsaved_files(cx);
-        let view = self.uncommitted.read(cx);
-        if let Some(path) = unsaved.iter().find(|path| view.is_for_commit(path)) {
-            let text = format!("Save {path} first. Only what is saved can be committed.");
-            return ui::complain(text, window, cx);
-        }
-        self.uncommitted
-            .update(cx, |view, cx| view.commit(window, cx));
-    }
-
-    /// The files with text that is not on the disk, in any editor.
-    fn unsaved_files(&self, cx: &App) -> Vec<SharedString> {
-        let tasks = self.task.views().map(|view| &view.read(cx).changes);
-        let reviews = self.review.views().map(|view| &view.read(cx).changes);
-        let edited = tasks.chain(reviews);
-        let edited = edited.filter_map(|changes| changes.read(cx).unsaved_file(cx));
-        let files = self.files.read(cx).unsaved_files(cx);
-        files.cloned().chain(edited).collect()
-    }
-
-    fn open_commit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        match self
-            .commit
-            .as_ref()
-            .filter(|view| *view.read(cx).id() == id)
-        {
-            Some(view) => view.update(cx, |view, cx| view.read(window, cx)),
-            None => {
-                let project = self.project.clone();
-                self.commit = Some(cx.new(|cx| CommitView::new(project, id.into(), window, cx)));
-            }
-        }
-        self.show(Page::Commit, cx);
-    }
-
     /// Where the comments on something lead to.
     fn comment_events(
         comments: &Entity<Comments>,
@@ -734,6 +638,10 @@ impl Workspace {
             Page::Uncommitted => {
                 crumbs.push(("git".into(), Some(Page::Git)));
                 crumbs.push(("changes".into(), None));
+            }
+            Page::Branches => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                crumbs.push(("branches".into(), None));
             }
             Page::Commit => {
                 crumbs.push(("git".into(), Some(Page::Git)));
@@ -924,6 +832,7 @@ impl Render for Workspace {
             (None, Page::Files) => self.files.clone().into_any_element(),
             (None, Page::Git) => self.git.clone().into_any_element(),
             (None, Page::Uncommitted) => self.uncommitted.clone().into_any_element(),
+            (None, Page::Branches) => self.branches.clone().into_any_element(),
             (None, Page::Commit) => match &self.commit {
                 Some(view) => view.clone().into_any_element(),
                 None => self.git.clone().into_any_element(),

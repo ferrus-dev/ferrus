@@ -512,7 +512,10 @@ impl Desktop {
             },
         );
         let target = workspace.clone();
-        let is_git = matches!(page, Page::Git | Page::Commit | Page::Uncommitted);
+        let is_git = matches!(
+            page,
+            Page::Git | Page::Commit | Page::Uncommitted | Page::Branches
+        );
         let git = go("git", IconName::GitBranch, "Git", is_git).on_click(move |_, window, cx| {
             target.update(cx, |view, cx| view.open_git(window, cx));
         });

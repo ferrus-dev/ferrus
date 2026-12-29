@@ -2,6 +2,9 @@ use super::*;
 use crate::hq::bridge::git::tests::Repository;
 use ferrus::bridge::ChangeKind;
 
+#[path = "branches_tests.rs"]
+mod branches_tests;
+
 /// A job in a repository, and the folder for the data of its project.
 fn job(repository: &Repository, data: &tempfile::TempDir) -> Job {
     Job {
@@ -9,6 +12,7 @@ fn job(repository: &Repository, data: &tempfile::TempDir) -> Job {
         data_dir: data.path().to_owned(),
         stop: Cancellation::default(),
         shown: Shown::default(),
+        files: Alone::default(),
         action: GitAction::Fetch,
     }
 }
@@ -159,7 +163,7 @@ async fn files_that_ferrus_is_changing_are_left_alone() {
     repository.commit("a.rs", "a\n", "First");
     write(&repository, "a.rs", "b\n");
     let job = job(&repository, &data);
-    let integration = job.files().await.unwrap();
+    let integration = working_files(data.path(), "").await.unwrap();
     let refusal = uncommitted::commit(&job, listed(&repository), "Second").await;
     let refusal = refusal.unwrap_err().to_string();
     assert!(
@@ -287,7 +291,7 @@ mod hooks {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::Duration, time::Instant};
 
-    fn hook(repository: &Repository, name: &str, script: &str) {
+    pub(super) fn hook(repository: &Repository, name: &str, script: &str) {
         let path = repository.root().join(".git/hooks").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();

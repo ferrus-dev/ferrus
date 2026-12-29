@@ -250,6 +250,18 @@ impl Bridge {
             Action::Fetch => return self.use_git(id, git::Order::Fetch),
             Action::Pull => return self.use_git(id, git::Order::Pull),
             Action::Push => return self.use_git(id, git::Order::Push),
+            Action::ReadBranches => {
+                let root = self.root.clone();
+                return self.spawn(id, async move {
+                    let read = tokio::task::spawn_blocking(move || git::branches(&root));
+                    let branches = read.await??;
+                    Ok(Answer::Branches { branches })
+                });
+            }
+            Action::SwitchBranch { to } => return self.use_git(id, git::Order::Switch { to }),
+            Action::CreateBranch { name, from } => {
+                return self.use_git(id, git::Order::Create { name, from });
+            }
             Action::StopGit => {
                 self.git.cancel();
                 Ok(Answer::Done)
@@ -749,7 +761,9 @@ impl Bridge {
 
         self.report_exits().await;
         self.ctx.reap_exited_headless().await;
+        // A task that begins copies the files of the project. They are not to change meanwhile.
         if self.queue_running
+            && let Some(_files) = self.git.files()
             && let Err(error) = self.ctx.reconcile_runtime_schedule().await
         {
             // Stop instead of repeating the same failure every two seconds.

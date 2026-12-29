@@ -228,9 +228,11 @@ struct Settings {
 }
 
 async fn settings() -> Result<Settings> {
-    let text = tokio::fs::read_to_string("ferrus.toml")
-        .await
-        .context("Cannot read ferrus.toml")?;
+    let text = match tokio::fs::read_to_string("ferrus.toml").await {
+        // The branch that is checked out may not have it. The user can still go to another one.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.context("Cannot read ferrus.toml")?,
+    };
     let graph = RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled;
     // The queue refuses to start with other settings it cannot read, and says so.
     let config = Config::load().await.ok();
