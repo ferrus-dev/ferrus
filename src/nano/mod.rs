@@ -18,6 +18,7 @@ mod descriptors;
 mod effect_recovery;
 pub(crate) mod engine;
 mod eval;
+mod folding;
 #[cfg(feature = "nano-openai")]
 mod frontend;
 pub(crate) mod instructions;

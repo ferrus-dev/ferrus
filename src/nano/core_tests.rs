@@ -549,6 +549,8 @@ mod cancellation_tests;
 mod compaction_tests;
 #[path = "core_tests/context.rs"]
 mod context_tests;
+#[path = "core_tests/folding.rs"]
+mod folding_tests;
 #[path = "core_tests/limits.rs"]
 mod limits_tests;
 #[path = "core_tests/provider.rs"]

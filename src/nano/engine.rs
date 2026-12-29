@@ -2,6 +2,7 @@
 
 use super::{
     compaction::{self, Projection, Summary},
+    folding,
     journal::{Journal, encode, valid_id},
     provider::{
         FinishReason, Message, ModelRequest, Provider, ProviderError, ProviderErrorKind,
@@ -31,6 +32,8 @@ pub(crate) struct Engine<P, T, H, J> {
     latest_steering: Option<usize>,
     commands: Option<tokio::sync::mpsc::Receiver<SessionCommand>>,
     summary: Option<Summary>,
+    /// The message before which old results are folded.
+    folded: usize,
     last_request: Vec<Message>,
     previous_call: Option<(String, serde_json::Value)>,
     started: Option<Instant>,
@@ -85,6 +88,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             interactive,
             latest_steering: None,
             summary: None,
+            folded: 0,
             last_request: Vec::new(),
             previous_call: None,
             started: None,
@@ -267,11 +271,13 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             };
             let had_preparation = preparation.is_some();
             let mut preparation = preparation.unwrap_or_default();
-            if preparation.projection.is_some() {
+            if preparation.projection.is_some() || preparation.folded > 0 {
                 return EndReason::Limit(LimitKind::ContextBytes);
             }
 
-            let base = match preparation.apply(&self.messages) {
+            self.folded = self.next_fold(&self.messages, false);
+            preparation.folded = self.folded;
+            let mut base = match preparation.apply(&self.messages) {
                 Ok(messages) => messages,
                 Err(_) => return EndReason::Limit(LimitKind::ContextBytes),
             };
@@ -330,6 +336,31 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                 Ok(admitted) => admitted,
                 Err(reason) => return reason,
             };
+            if admitted.is_err() {
+                self.folded = self.next_fold(&self.messages, true);
+            }
+
+            if self.folded > preparation.folded {
+                preparation.folded = self.folded;
+                let summary = preparation.projection.take();
+                let folded = preparation.apply(&self.messages);
+                preparation.projection = summary;
+                (base, messages) = match (folded, preparation.apply(&self.messages)) {
+                    (Ok(base), Ok(messages)) => (base, messages),
+                    _ => return EndReason::Limit(LimitKind::ContextBytes),
+                };
+                admitted = match self.admit(
+                    &messages,
+                    &descriptors,
+                    output_reservation,
+                    remaining,
+                    window,
+                ) {
+                    Ok(admitted) => admitted,
+                    Err(reason) => return reason,
+                };
+            }
+
             if admitted.is_err() {
                 let prefix = match compaction::prefix_len(&base) {
                     Ok(prefix) => prefix,
@@ -438,10 +469,11 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                 input_tokens_estimated: input_estimate,
                 output_tokens_reserved: output_reservation,
                 context_window_tokens: window,
-                evicted_outputs: preparation
-                    .projection
-                    .as_ref()
-                    .map_or(0, |p| p.evicted.len()),
+                evicted_outputs: folding::count(&self.messages, self.folded)
+                    + preparation
+                        .projection
+                        .as_ref()
+                        .map_or(0, |p| p.evicted.len()),
                 summary_present: preparation
                     .projection
                     .as_ref()
@@ -450,7 +482,9 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
                     u64::try_from(assembly_start.elapsed().as_millis()).unwrap_or(u64::MAX),
                 ),
             };
-            if (had_preparation || preparation.projection.is_some())
+            let is_changed =
+                had_preparation || preparation.projection.is_some() || preparation.folded > 0;
+            if is_changed
                 && committed_preparation.as_ref() != Some(&preparation)
                 && !self.commit(SessionEvent::ContextPrepared { preparation })
             {

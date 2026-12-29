@@ -452,8 +452,8 @@ counts its tasks and the conversations that wrote, prepared, reviewed, and archi
 
 - What filled the requests: the descriptions of the tools, the instructions of Nano, the task, the answers
   of the model, its reasoning, and the results of each tool. Every request sends the whole history again,
-  so the same text counts many times. A server reports only the sum, and the window divides it by the
-  length of the text.
+  so the same text counts many times, until Nano takes [old results](ferrus-nano/ferrus-nano-compaction.md#old-results)
+  out. A server reports only the sum, and the window divides it by the length of the text.
 - Each run of the task, or each part of the work on the specification.
 
 Some numbers depend on the server and the settings:
