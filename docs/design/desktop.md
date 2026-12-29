@@ -153,6 +153,23 @@ in [Desktop application](../desktop.md).
   commit it began with, so a new commit does not move it. The window names a commit by its whole ID, and the
   bridge takes nothing else: Git would read other text as an option. The project state has the commit that is
   checked out, which tells the window when to read again.
+- What Git does for the user (`src/hq/bridge/git/work.rs`) runs beside the loop of the bridge, one thing at a time,
+  and only after a command of the window. The project state has how far it is, and the reply comes at its end.
+- A commit and the end of a pull hold the approval lock of the project. An integration saves the index and puts it
+  back, and takes its files back when the checks fail, so neither may happen in the middle of it. A fetch and a
+  push change no files and need no lock.
+- The uncommitted files are compared through a copy of the index that also knows the new files
+  (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git
+  would read. The window sends each file back with the size and time it was listed with, and the bridge refuses the
+  commit when one is different: nobody commits what they have not seen.
+- A commit is `git commit --only` with the paths in its input, so the rest of the index stays. New files are added
+  to the index before it, and taken out again when it fails.
+- A pull is a fetch and `git merge --ff-only`. Whatever `pull.rebase` or `merge.autostash` say, it neither merges,
+  rebases, nor puts files aside. Stopping it waits until the files are whole. A push never forces, and does not
+  follow `push.default=matching`, which would send other branches.
+- Git runs in a session without a terminal (`configure_silent_command`), so that `ssh` cannot wait for an answer that
+  nobody can give, and is told to end before it is killed, so that it removes its locks. Its own words are shown
+  whole, without the credentials that an address can have.
 - Git writes every patch with the same options (`PATCH_OPTIONS` in `src/hq/bridge/changes.rs`), since the settings
   of the user can change its form or start a program. It is stopped when a patch is longer than the window gets.
 - A conversation is archived with an empty file `archived` beside its journal, and deleted with its session

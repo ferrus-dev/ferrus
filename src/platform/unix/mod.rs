@@ -45,13 +45,26 @@ fn install_serve_parent_watcher() {
 }
 
 pub(crate) fn configure_headless_command(command: &mut StdCommand) {
+    // SAFETY: it operates only on the child process.
+    lead(command, || unsafe { libc::setpgid(0, 0) != -1 });
+}
+
+/// A new session has a process group of its own as well.
+#[cfg(feature = "bridge")]
+pub(crate) fn configure_silent_command(command: &mut StdCommand) {
+    // SAFETY: it operates only on the child process.
+    lead(command, || unsafe { libc::setsid() != -1 });
+}
+
+/// `begin` makes the child the first of its process group, with one async-signal-safe call.
+fn lead(command: &mut StdCommand, begin: fn() -> bool) {
     use std::os::unix::process::CommandExt;
 
     // SAFETY: these libc calls are async-signal-safe and operate only on the
     // child process between fork and exec.
     unsafe {
-        command.pre_exec(|| {
-            if libc::setpgid(0, 0) != 0 {
+        command.pre_exec(move || {
+            if !begin() {
                 return Err(std::io::Error::last_os_error());
             }
 

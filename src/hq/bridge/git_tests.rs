@@ -2,31 +2,39 @@ use super::*;
 use std::process::Command;
 
 /// A repository whose commits do not depend on the settings of whoever runs the tests.
-struct Repository {
+pub(super) struct Repository {
     directory: tempfile::TempDir,
     commits: std::cell::Cell<usize>,
 }
 
 impl Repository {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let repository = Self {
             directory: tempfile::tempdir().unwrap(),
             commits: Default::default(),
         };
         repository.git(&["init", "--quiet", "--initial-branch=main"]);
+        let settings = [
+            ("core.autocrlf", "false"),
+            ("core.hooksPath", ".git/hooks"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("user.name", "Ada"),
+            ("user.email", "ada@example.invalid"),
+        ];
+        for (name, value) in settings {
+            repository.git(&["config", name, value]);
+        }
         repository
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         self.directory.path()
     }
 
-    fn git(&self, arguments: &[&str]) -> String {
+    pub(super) fn git(&self, arguments: &[&str]) -> String {
         let date = format!("2026-12-29T09:{:02}:00+04:00", self.commits.get());
         let output = Command::new("git")
-            .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
-            .args(["-c", "tag.gpgsign=false", "-c", "user.name=Ada"])
-            .args(["-c", "user.email=ada@example.invalid"])
             .args(arguments)
             .current_dir(self.root())
             .env("GIT_AUTHOR_DATE", &date)
@@ -39,7 +47,7 @@ impl Repository {
     }
 
     /// Change a file, and commit it with this message.
-    fn commit(&self, file: &str, text: &str, message: &str) -> String {
+    pub(super) fn commit(&self, file: &str, text: &str, message: &str) -> String {
         self.commits.set(self.commits.get() + 1);
         std::fs::write(self.root().join(file), text).unwrap();
         self.git(&["add", "--all"]);
@@ -47,7 +55,7 @@ impl Repository {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn history(&self) -> GitHistory {
+    pub(super) fn history(&self) -> GitHistory {
         history(self.root(), None, 0).unwrap()
     }
 }

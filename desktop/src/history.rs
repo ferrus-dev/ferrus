@@ -18,6 +18,8 @@ pub enum View {
     Git,
     /// One of them, by its ID.
     Commit(String),
+    /// The files that are not committed yet.
+    Uncommitted,
     Specs,
     Spec(String),
     /// A specification being written by hand.

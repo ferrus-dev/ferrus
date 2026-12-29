@@ -1,4 +1,12 @@
-//! The Git history of the project, read on request.
+//! The Git history of the project, read on request, and what Git does for the user.
+
+mod run;
+mod synchronize;
+mod uncommitted;
+mod work;
+
+pub(super) use uncommitted::read as uncommitted;
+pub(super) use work::{Order, Work};
 
 use super::{changes::PATCH_OPTIONS, project::readable_patch};
 use crate::git;
@@ -25,27 +33,79 @@ pub(super) fn history(root: &Path, head: Option<String>, skip: usize) -> Result<
         git::run(root, &["rev-parse", "--git-dir"], &[])?.0,
         "The history can be shown once the project has a Git repository"
     );
-    let head = match head {
-        Some(head) => Some(object_id(head)?),
-        None => line(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?,
+    let (head, uncommitted) = match head {
+        Some(head) => (Some(object_id(head)?), 0),
+        None => {
+            // The commits can be shown without it.
+            let count = uncommitted::count(root).unwrap_or_else(|error| {
+                tracing::warn!(?error, "cannot compare the files with the last commit");
+                0
+            });
+            (self::head(root)?, count)
+        }
     };
-    let branch = line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let place = place(root)?;
+    let history = GitHistory {
+        branch: place.branch,
+        upstream: place.upstream,
+        remote: place.remote,
+        uncommitted,
+        ..GitHistory::default()
+    };
     let Some(head) = head else {
-        return Ok(GitHistory {
-            branch,
-            ..GitHistory::default()
-        });
+        return Ok(history);
     };
 
     let mut commits = log(root, &head, skip, COMMITS + 1)?;
     let more = commits.len() > COMMITS;
     commits.truncate(COMMITS);
     Ok(GitHistory {
-        upstream: upstream(root)?,
         head: Some(head),
-        branch,
         commits,
         more,
+        ..history
+    })
+}
+
+fn head(root: &Path) -> Result<Option<String>> {
+    line(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+}
+
+/// The branch of the user, and its server.
+struct Place {
+    /// Whether there is a commit.
+    head: bool,
+    branch: Option<String>,
+    upstream: Option<Upstream>,
+    /// The branch follows another one of this repository.
+    follows_local: bool,
+    /// The server of the branch, or else the usual or the only one.
+    remote: Option<String>,
+}
+
+fn place(root: &Path) -> Result<Place> {
+    let branch = line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let own = match &branch {
+        Some(branch) => {
+            let setting = format!("branch.{branch}.remote");
+            line(root, &["config", "--get", &setting])?
+        }
+        None => None,
+    };
+    let follows_local = own.as_deref() == Some(".");
+    let remotes = String::from_utf8_lossy(&git::output(root, &["remote"])?).into_owned();
+    let remotes: Vec<_> = remotes.lines().collect();
+    let remote = own.filter(|name| remotes.contains(&&**name)).or_else(|| {
+        let usual = remotes.iter().find(|name| **name == "origin");
+        let only = remotes.first().filter(|_| remotes.len() == 1);
+        usual.or(only).map(|name| (*name).to_owned())
+    });
+    Ok(Place {
+        head: head(root)?.is_some(),
+        upstream: upstream(root)?,
+        follows_local,
+        remote,
+        branch,
     })
 }
 
@@ -65,7 +125,7 @@ pub(super) fn commit(root: &Path, id: String) -> Result<CommitDetails> {
     }
     arguments.extend([&*id, "--"]);
     // With one byte more than fits, the end is cut at a whole line.
-    let patch = git::beginning(root, &arguments, PATCH_BYTES + 1)?;
+    let patch = git::beginning(git::command(root, &arguments), PATCH_BYTES + 1)?;
     let (patch, cut) = readable_patch(&String::from_utf8_lossy(&patch), PATCH_BYTES);
     Ok(CommitDetails {
         body: String::from_utf8_lossy(&body).trim().to_owned(),

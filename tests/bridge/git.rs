@@ -1,7 +1,7 @@
-//! The Git history, while the user works in a terminal beside the window.
+//! The Git history, while the user works in a terminal beside the window, and what Git does for them.
 
 use super::*;
-use ferrus::bridge::{CommitDetails, GitHistory};
+use ferrus::bridge::{ChangedFile, CommitDetails, GitAction, GitHistory, Uncommitted};
 
 fn git(project: &Project, arguments: &[&str]) {
     let settings = [
@@ -67,5 +67,116 @@ fn commits_from_a_terminal_appear_with_their_changes() {
     assert!(read.patch.contains("deleted file") && read.patch.ends_with("-.ferrus/\n"));
 
     assert!(commit(&mut bridge, "HEAD").is_err());
+    assert!(bridge.close());
+}
+
+fn uncommitted(bridge: &mut Bridge) -> Uncommitted {
+    match bridge.call(Action::ReadUncommitted).unwrap() {
+        Answer::Uncommitted { changes } => changes,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What Git has done, and whether it was stopped.
+fn done(answer: Result<Answer, String>) -> Result<(String, bool), String> {
+    match answer? {
+        Answer::GitDone { text, stopped } => Ok((text, stopped)),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn commit_files(files: Vec<ChangedFile>, message: &str) -> Action {
+    let message = message.into();
+    Action::CommitFiles { files, message }
+}
+
+#[test]
+fn chosen_files_are_committed_and_pushed() {
+    let project = Project::new();
+    let server = tempfile::tempdir().unwrap();
+    let address = server.path().to_str().unwrap();
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    git(&project, &["init", "--quiet", "--bare", address]);
+    for (name, value) in [("user.name", "Ada"), ("user.email", "ada@example.invalid")] {
+        git(&project, &["config", name, value]);
+    }
+    std::fs::write(project.root.join("chosen.rs"), "chosen\n").unwrap();
+    std::fs::write(project.root.join("left.rs"), "left\n").unwrap();
+
+    let mut bridge = Bridge::open(&project);
+    let changes = uncommitted(&mut bridge);
+    let all = changes.files.len();
+    assert_eq!(history(&mut bridge).unwrap().uncommitted, all);
+    let chosen = changes.files.into_iter();
+    let chosen: Vec<_> = chosen.filter(|file| file.path == "chosen.rs").collect();
+    assert_eq!(chosen.len(), 1);
+    let first = commit_files(chosen.clone(), "First");
+    let (text, stopped) = done(bridge.call(first)).unwrap();
+    assert!(text.starts_with("Committed 1 file as ") && !stopped);
+    bridge.until(|state| state.head.is_some() && state.git_work.is_none());
+    let left = uncommitted(&mut bridge).files;
+    assert_eq!(left.len(), all - 1);
+    assert!(left.iter().any(|file| file.path == "left.rs"));
+    // There is nothing of it to commit again.
+    assert!(done(bridge.call(commit_files(chosen, "Again"))).is_err());
+
+    let refusal = done(bridge.call(Action::Push)).unwrap_err();
+    assert!(refusal.contains("has no server"), "{refusal}");
+    git(&project, &["remote", "add", "origin", address]);
+    assert_eq!(
+        history(&mut bridge).unwrap().remote.as_deref(),
+        Some("origin")
+    );
+    done(bridge.call(Action::Push)).unwrap();
+    let there = history(&mut bridge).unwrap().upstream.unwrap();
+    assert_eq!((&*there.name, there.ahead), ("origin/main", 0));
+    for action in [Action::Fetch, Action::Pull] {
+        let (text, _) = done(bridge.call(action)).unwrap();
+        assert_eq!(text, "You have all commits of origin/main.");
+    }
+    assert!(bridge.close());
+}
+
+#[cfg(unix)]
+#[test]
+fn git_does_one_thing_at_a_time_and_can_be_stopped() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new();
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    for (name, value) in [
+        ("user.name", "Ada"),
+        ("user.email", "ada@example.invalid"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git(&project, &["config", name, value]);
+    }
+    let hooks = project.root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut bridge = Bridge::open(&project);
+    let files = uncommitted(&mut bridge).files;
+    let commit = bridge.send(commit_files(files, "First"));
+    bridge.until(|state| {
+        let work = state.git_work.as_ref();
+        work.is_some_and(|work| work.action == GitAction::Commit)
+    });
+    let refusal = done(bridge.call(Action::Fetch)).unwrap_err();
+    assert!(refusal.contains("still busy"), "{refusal}");
+    // The bridge answers other questions meanwhile.
+    assert_eq!(history(&mut bridge).unwrap().commits, []);
+    assert_eq!(bridge.call(Action::StopGit), Ok(Answer::Done));
+    let stopped = done(bridge.answer(commit)).unwrap();
+    assert_eq!(stopped, ("Git was stopped.".into(), true));
+    bridge.until(|state| state.git_work.is_none());
+    assert_eq!(bridge.state.head, None);
+
+    // Closing the bridge does not leave Git behind.
+    let files = uncommitted(&mut bridge).files;
+    bridge.send(commit_files(files, "First"));
+    bridge.until(|state| state.git_work.is_some());
     assert!(bridge.close());
 }

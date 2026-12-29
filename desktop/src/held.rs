@@ -53,6 +53,11 @@ impl<V: Unsaved> Held<V> {
         self.shown.take_if(|page| !is_unsaved(page, cx));
     }
 
+    /// All that are held, on the screen or not.
+    pub fn views(&self) -> impl Iterator<Item = &Entity<V>> {
+        self.shown.iter().chain(&self.kept).map(|(_, view, _)| view)
+    }
+
     /// The IDs of the pages with text that is not saved.
     pub fn unsaved<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a SharedString> {
         let pages = self.shown.iter().chain(&self.kept);

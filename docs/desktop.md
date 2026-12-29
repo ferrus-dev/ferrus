@@ -363,11 +363,39 @@ the branches and tags that are there. A click on one shows its whole message and
 folder inside of a repository is that of the whole repository.
 
 - Above the list is the branch, and how far it is from the branch of the server that it follows. This is what Git
-  learned when it asked the server last. The page does not ask. "not pushed" marks the commits that are missing
-  there.
+  learned when it asked the server last. "not pushed" marks the commits that are missing there.
 - A merge shows what it brought to its branch: the changes since its first parent.
-- The page only reads. A commit that you make in a terminal appears by itself. After a fetch or a push there,
-  press the button with the two arrows.
+- What you do in a terminal appears here when you come back to the window. The button with the two arrows reads
+  everything again.
+
+### Commit
+
+"Changes that are not committed" leads to the files that differ from the last commit, new ones included, with
+their changes beside them. All are chosen at first. Take out those that are not for this commit, write a message,
+and press "Commit".
+
+- The chosen files are committed as they are on the disk, whole. What you have staged in a terminal does not matter,
+  and stays staged when you leave it out here.
+- A file that has changed since the page showed it is not committed. The page shows it anew, and you decide again.
+- The hooks of the repository run as they do in a terminal. When one refuses, its words are shown.
+
+### Fetch, pull, and push
+
+Ferrus asks the server only when you press one of these buttons.
+
+- **Fetch** learns what is new there. Your files stay as they are.
+- **Pull** fetches, and brings your branch and files to where the server is. It does not merge: when both sides have
+  commits of their own it says so and changes nothing, and you merge or rebase in a terminal. Neither does it
+  touch a file that you have changed: when the server has another version of it, commit yours first.
+- **Push** sends the commits of the current branch, and of no other. A new branch gets a branch of the same name
+  on the server. Ferrus never forces a push.
+
+Git uses the sign-in that it has: an SSH key of your agent, or its credential helper. Ferrus never asks for a
+password. When the server does not accept you, fetch once in a terminal.
+
+Git does one thing at a time. "Stop" ends it, except while a pull is changing your files, which takes a moment. A
+commit or a pull has to wait while Ferrus integrates a task or runs the checks in your files. Tasks that run in
+their own worktrees are not disturbed.
 
 ## Usage
 

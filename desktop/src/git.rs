@@ -1,19 +1,23 @@
-//! The Git history of the project: its commits, which lead to what they changed.
+//! The repository of the project: its commits, what is not committed yet, and the way to its server.
 
 pub mod commit;
+pub mod uncommitted;
+mod work;
 
 use crate::{
     project::{Project, ask},
     theme::{COLUMN_WIDTH, Colors},
     ui,
 };
-use ferrus::bridge::{Answer, Command, Commit, GitHistory, GitName, GitNameKind, ProjectState};
+use ferrus::bridge::{
+    Answer, Command, Commit, GitAction, GitHistory, GitName, GitNameKind, ProjectState,
+};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, SharedString, Stateful, Subscription,
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::{
-    Icon, Sizable,
+    Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
 };
 use gpui_kit_assets::IconName;
@@ -29,7 +33,15 @@ const AHEAD: usize = 30;
 /// A commit was chosen, by its ID.
 pub struct OpenCommit(pub String);
 
+/// The files that are not committed yet are to be shown.
+pub struct OpenUncommitted;
+
+/// The user wants to pull. That changes files, and text of them may not be saved yet.
+pub struct AskToPull;
+
 impl EventEmitter<OpenCommit> for Git {}
+impl EventEmitter<OpenUncommitted> for Git {}
+impl EventEmitter<AskToPull> for Git {}
 
 pub struct Git {
     project: Entity<Project>,
@@ -37,13 +49,19 @@ pub struct Git {
     /// The state that the history was read in: a commit or another branch changes it.
     seen: Seen,
     older: Older,
+    /// The user has asked for it, and the state of the project does not have it yet.
+    asked: bool,
+    /// What Git has done last.
+    done: Option<SharedString>,
+    problem: Option<SharedString>,
     /// Where the user was in the list, for the way back from a commit.
     scroll: UniformListScrollHandle,
     _project: Subscription,
 }
 
-/// Whether there is a repository, its branch, and its commit.
-type Seen = (bool, Option<String>, Option<String>);
+/// Whether there is a repository, its branch, its commit, and how many tasks are complete: each of
+/// them has changed files.
+type Seen = (bool, Option<String>, Option<String>, usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Older {
@@ -54,7 +72,10 @@ enum Older {
 }
 
 fn seen(state: &ProjectState) -> Seen {
-    (state.git, state.branch.clone(), state.head.clone())
+    let tasks = state.tasks.iter();
+    let complete = tasks.filter(|task| task.status == "complete").count();
+    let (branch, head) = (state.branch.clone(), state.head.clone());
+    (state.git, branch, head, complete)
 }
 
 impl Git {
@@ -67,11 +88,16 @@ impl Git {
                 if this.history.is_some() && seen != this.seen {
                     this.read(window, cx);
                 }
+                // What Git is doing is a part of the page.
+                cx.notify();
             }),
             project,
             history: None,
             seen: Seen::default(),
             older: Older::Waiting,
+            asked: false,
+            done: None,
+            problem: None,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -91,6 +117,122 @@ impl Git {
                 _ => Err("ferrus did not return the history".into()),
             }));
         });
+    }
+
+    /// Say what Git has done. It stays until the page is opened anew, or Git does something else.
+    pub fn tell(&mut self, done: Option<SharedString>, cx: &mut Context<Self>) {
+        self.done = done;
+        cx.notify();
+    }
+
+    /// Have Git ask the server, or send it something.
+    pub fn synchronize(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked = true;
+        self.done = None;
+        self.problem = None;
+        ask(
+            &self.project,
+            command,
+            window,
+            cx,
+            |this, answer, window, cx| {
+                this.asked = false;
+                match answer {
+                    Ok(Answer::GitDone { text, .. }) => this.done = Some(text.into()),
+                    Ok(_) => this.problem = Some("ferrus did not say what it did".into()),
+                    Err(error) => this.problem = Some(error.into()),
+                }
+                this.read(window, cx);
+            },
+        );
+        cx.notify();
+    }
+
+    /// Nothing asks the server but these.
+    fn buttons(&self, history: &GitHistory, cx: &mut Context<Self>) -> Div {
+        let action = work::action(&self.project, cx);
+        let is_idle = !self.asked && action.is_none() && history.remote.is_some();
+        let (ahead, behind) = match &history.upstream {
+            Some(upstream) => (upstream.ahead, upstream.behind),
+            None => (0, 0),
+        };
+        let counted = |name: &str, count: usize| match count {
+            0 => name.to_owned(),
+            count => format!("{name} {count}"),
+        };
+        let is_new = history.upstream.is_none();
+        let push = match is_new {
+            true => "Push the branch".to_owned(),
+            false => counted("Push", ahead),
+        };
+        let can_push = history.branch.is_some() && history.head.is_some();
+        let fetch = ui::small_button("fetch", "Fetch")
+            .tooltip("Ask the server what is new. Your files stay as they are.")
+            .loading(action == Some(GitAction::Fetch))
+            .disabled(!is_idle)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.synchronize(Command::Fetch, window, cx);
+            }));
+        let pull = ui::small_button("pull", counted("Pull", behind))
+            .tooltip("Fetch, and bring your files to where the server is. Nothing is merged.")
+            .loading(action == Some(GitAction::Pull))
+            .disabled(!is_idle || is_new)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(AskToPull)));
+        let push = ui::small_button("push", push)
+            .tooltip("Send the commits of this branch to the server")
+            .loading(action == Some(GitAction::Push))
+            .disabled(!is_idle || !can_push)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.synchronize(Command::Push, window, cx);
+            }));
+        div()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .child(fetch)
+            .child(pull)
+            .child(push)
+    }
+
+    /// The way to what is not committed yet.
+    fn uncommitted(&self, count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = cx.colors();
+        let files = match count {
+            1 => "1 file".to_owned(),
+            count => format!("{count} files"),
+        };
+        div()
+            .id("uncommitted")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .h(px(44.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.panel)
+            .cursor_pointer()
+            .hover(|row| row.bg(colors.hover))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenUncommitted)))
+            .child(
+                Icon::new(IconName::Pencil)
+                    .xsmall()
+                    .text_color(colors.amber),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(colors.bright)
+                    .child("Changes that are not committed"),
+            )
+            .child(ui::mono(files, cx).text_color(colors.dim))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .text_color(colors.dim),
+            )
     }
 
     /// Go on with the list, once the user comes near its end.
@@ -186,7 +328,10 @@ fn place(history: &GitHistory) -> String {
         (None, _) => return "A single commit is checked out, and no branch.".into(),
     };
     let Some(upstream) = &history.upstream else {
-        return format!("{branch}, which follows no branch of a server.");
+        if let Some(remote) = &history.remote {
+            return format!("{branch}, which is not on {remote} yet.");
+        }
+        return format!("{branch}. The repository has no server.");
     };
     let commits = |count| match count {
         1 => "1 commit".to_owned(),
@@ -270,9 +415,19 @@ fn row(index: usize, commit: &Commit, cx: &App) -> Stateful<Div> {
 impl Render for Git {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors();
-        let place = self.history.as_ref().and_then(|history| {
-            let history = history.as_ref().ok()?;
-            Some(ui::hint(place(history), cx))
+        let history = self.history.as_ref();
+        let history = history.and_then(|history| history.as_ref().ok());
+        let place = history.map(|history| ui::hint(place(history), cx));
+        let buttons = history.map(|history| self.buttons(history, cx));
+        let uncommitted = history.map(|history| history.uncommitted);
+        let uncommitted = uncommitted.filter(|count| *count > 0);
+        let uncommitted = uncommitted.map(|count| self.uncommitted(count, cx));
+        let problem = self.problem.as_ref().map(|problem| {
+            let close = cx.listener(|this, _, _, cx| {
+                this.problem = None;
+                cx.notify();
+            });
+            work::problem(problem, close, cx)
         });
         let head = div()
             .flex()
@@ -286,6 +441,7 @@ impl Render for Git {
                     .child(ui::heading("Git", cx).text_size(px(17.)))
                     .children(place),
             )
+            .children(buttons)
             .child(
                 Button::new("read-history")
                     .icon(Icon::new(IconName::RefreshCw))
@@ -300,7 +456,11 @@ impl Render for Git {
             .flex()
             .flex_col()
             .gap_4()
-            .child(head);
+            .child(head)
+            .children(work::progress(&self.project, cx))
+            .children(self.done.clone().map(|done| work::done(done, cx)))
+            .children(problem)
+            .children(uncommitted);
         let column = match &self.history {
             None => column.child(ui::hint("Reading the history...", cx)),
             Some(Err(error)) => {
@@ -386,10 +546,9 @@ mod tests {
     #[test]
     fn the_branch_is_described_with_its_server() {
         let mut history = history(1, "a", false);
-        assert_eq!(
-            place(&history),
-            "main, which follows no branch of a server."
-        );
+        assert_eq!(place(&history), "main. The repository has no server.");
+        history.remote = Some("origin".into());
+        assert_eq!(place(&history), "main, which is not on origin yet.");
         let said = [
             ((0, 0), "main, the same as origin/main."),
             ((1, 0), "main, 1 commit ahead of origin/main."),

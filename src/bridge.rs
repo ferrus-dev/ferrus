@@ -134,6 +134,18 @@ pub enum Command {
     ReadCommit {
         id: String,
     },
+    ReadUncommitted,
+    /// Commit these files as they were listed, and no others. The answer comes when Git is done, as
+    /// those to the next three do. [`ProjectState::git_work`] tells how far it is.
+    CommitFiles {
+        files: Vec<ChangedFile>,
+        message: String,
+    },
+    Fetch,
+    Pull,
+    Push,
+    /// Have Git stop what it is doing.
+    StopGit,
     ReadComments {
         on: Subject,
     },
@@ -429,6 +441,15 @@ pub enum Answer {
     Commit {
         commit: CommitDetails,
     },
+    Uncommitted {
+        changes: Uncommitted,
+    },
+    /// What Git has done, in a sentence.
+    GitDone {
+        text: String,
+        /// The user has stopped it before it was done.
+        stopped: bool,
+    },
     Comments {
         comments: Vec<Comment>,
     },
@@ -502,6 +523,7 @@ pub struct ProjectState {
     pub branch: Option<String>,
     /// The commit that is checked out.
     pub head: Option<String>,
+    pub git_work: Option<GitWork>,
     pub queue_running: bool,
     /// The repository graph helps Nano to find code. Nothing depends on it.
     pub graph_enabled: bool,

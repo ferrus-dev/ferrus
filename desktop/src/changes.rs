@@ -88,6 +88,13 @@ impl Changes {
             || edit.is_some_and(|(edit, _)| edit.read(cx).is_changed(cx))
     }
 
+    /// The file that is edited here, when its text is not saved.
+    pub fn unsaved_file(&self, cx: &App) -> Option<SharedString> {
+        let (edit, _) = self.edit.as_ref()?;
+        let edit = edit.read(cx);
+        edit.is_changed(cx).then(|| edit.path().clone())
+    }
+
     fn shown(&self) -> &Patch {
         match self.side {
             Side::Submitted => &self.submitted,

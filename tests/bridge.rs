@@ -181,6 +181,11 @@ impl Bridge {
 
     fn call(&mut self, command: Action) -> Result<Answer, String> {
         let id = self.send(command);
+        self.answer(id)
+    }
+
+    /// Wait for the answer to a request that was sent.
+    fn answer(&mut self, id: u64) -> Result<Answer, String> {
         match self.wait(|event| matches!(event, Event::Reply { id: reply, .. } if *reply == id)) {
             Event::Reply { result, .. } => result,
             _ => unreachable!(),

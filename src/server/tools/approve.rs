@@ -696,6 +696,8 @@ mod lock;
 pub(crate) use lock::*;
 
 mod integration;
+#[cfg(feature = "bridge")]
+pub(crate) use integration::TemporaryIntegrationIndex;
 use integration::*;
 
 mod renewal;

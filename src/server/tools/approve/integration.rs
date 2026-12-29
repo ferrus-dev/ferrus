@@ -492,12 +492,12 @@ pub(super) async fn tree_without_paths(
 
 pub(super) static TEMPORARY_INTEGRATION_INDEX_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(super) struct TemporaryIntegrationIndex {
+pub(crate) struct TemporaryIntegrationIndex {
     pub(super) path: PathBuf,
 }
 
 impl TemporaryIntegrationIndex {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let sequence = TEMPORARY_INTEGRATION_INDEX_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -511,7 +511,7 @@ impl TemporaryIntegrationIndex {
         }
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }

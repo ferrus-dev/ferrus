@@ -1,4 +1,4 @@
-//! The Git history of a project.
+//! The Git history of a project, and what the user does with its repository.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,10 @@ pub struct GitHistory {
     /// `None` when a commit is checked out and not a branch.
     pub branch: Option<String>,
     pub upstream: Option<Upstream>,
+    /// The server to fetch from, such as `origin`. `None` when the repository has none.
+    pub remote: Option<String>,
+    /// How many files differ from the last commit. Only the first part of a list has it.
+    pub uncommitted: usize,
     pub commits: Vec<Commit>,
     /// There are older ones.
     pub more: bool,
@@ -67,4 +71,56 @@ pub struct CommitDetails {
     pub patch: String,
     /// The patch was longer than [`PATCH_BYTES`](super::PATCH_BYTES).
     pub cut: bool,
+}
+
+/// The files that differ from the last commit, those that Git does not know yet included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Uncommitted {
+    /// The folder of the project in its repository, such as `project/`. The paths begin at the top
+    /// of the repository.
+    pub folder: String,
+    pub files: Vec<ChangedFile>,
+    /// There are more files.
+    pub more: bool,
+    pub patch: String,
+    /// The patch was longer than [`PATCH_BYTES`](super::PATCH_BYTES).
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    /// The path in the last commit, when that was another one.
+    pub from: Option<String>,
+    pub kind: ChangeKind,
+    /// Tells whether the file is still as it was when it was listed.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Changed,
+    Deleted,
+    Renamed,
+}
+
+/// What Git is doing for the user. It does one thing at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWork {
+    pub action: GitAction,
+    /// The last line that Git said about it.
+    pub progress: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitAction {
+    Commit,
+    Fetch,
+    /// Fetch, and move the branch to where its server is. It never merges.
+    Pull,
+    /// Send the commits of the branch. A new branch gets its place on the server.
+    Push,
 }

@@ -65,6 +65,8 @@ pub(super) struct Code {
     watch: Watch,
     /// How many tasks were complete. Each changes files of the project.
     complete: usize,
+    /// The commit that was checked out. Another one can bring other files.
+    head: Option<String>,
 }
 
 impl Code {
@@ -83,6 +85,7 @@ impl Code {
             named: Arc::default(),
             watch: Watch::default(),
             complete: 0,
+            head: None,
         };
         for server in code.all() {
             code.start(server, Texts::new());
@@ -365,11 +368,13 @@ impl Code {
         }
     }
 
-    /// Have the project checked again once a task has changed it.
+    /// Have the project checked again once a task or another commit has changed it.
     pub(super) fn follow(&mut self, state: &ProjectState) {
         let tasks = state.tasks.iter();
         let complete = tasks.filter(|task| task.status == "complete").count();
-        if complete > self.complete {
+        let is_moved = self.head.is_some() && self.head != state.head;
+        self.head.clone_from(&state.head);
+        if complete > self.complete || is_moved {
             self.look_around();
             for session in self.sessions.values() {
                 session.check();

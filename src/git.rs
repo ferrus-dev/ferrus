@@ -7,7 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn command(root: &Path, arguments: &[&str]) -> Command {
+/// Git that writes to a pipe, and reads and complains to nobody.
+pub(crate) fn command(root: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -23,7 +24,12 @@ fn command(root: &Path, arguments: &[&str]) -> Command {
 
 /// Whether Git succeeded, and what it printed.
 pub(crate) fn run(root: &Path, arguments: &[&str], input: &[u8]) -> Result<(bool, Vec<u8>)> {
-    let mut child = command(root, arguments)
+    finish(command(root, arguments), input)
+}
+
+/// The same for a command that needs more than arguments.
+pub(crate) fn finish(mut command: Command, input: &[u8]) -> Result<(bool, Vec<u8>)> {
+    let mut child = command
         .stdin(Stdio::piped())
         .spawn()
         .context("Cannot run Git")?;
@@ -46,10 +52,10 @@ pub(crate) fn output(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
 
 /// Up to `limit` bytes of what Git prints. It is stopped when it prints more.
 #[cfg(feature = "bridge")]
-pub(crate) fn beginning(root: &Path, arguments: &[&str], limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn beginning(mut command: Command, limit: usize) -> Result<Vec<u8>> {
     use std::io::Read;
 
-    let mut child = command(root, arguments).spawn().context("Cannot run Git")?;
+    let mut child = command.spawn().context("Cannot run Git")?;
     let mut output = Vec::new();
     let read = match child.stdout.take() {
         Some(stdout) => stdout.take(limit as u64).read_to_end(&mut output),
@@ -62,10 +68,6 @@ pub(crate) fn beginning(root: &Path, arguments: &[&str], limit: usize) -> Result
     }
     let status = child.wait().context("Cannot run Git")?;
     read.context("Cannot run Git")?;
-    anyhow::ensure!(
-        !is_whole || status.success(),
-        "git {} failed",
-        arguments.join(" ")
-    );
+    anyhow::ensure!(!is_whole || status.success(), "{command:?} failed");
     Ok(output)
 }

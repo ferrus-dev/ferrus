@@ -10,6 +10,7 @@ use crate::{
     config::HqAgentConfig,
     lsp::Question,
     nano::agent::{Role, validate_config},
+    server::tools::approve::{CanonicalApprovalLock, acquire_canonical_approval_lock_at},
 };
 use agent_manager::NativeDefinition;
 use ferrus::bridge::{
@@ -17,8 +18,9 @@ use ferrus::bridge::{
     Request,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 mod changes;
 mod chats;
@@ -41,7 +43,7 @@ const TRANSCRIPT_TICK: Duration = Duration::from_millis(100);
 const STATE_TICK: Duration = Duration::from_secs(1);
 const SCHEDULE_TICK: Duration = Duration::from_secs(2);
 const END_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long saving a file waits for an integration or a run of the checks.
+/// How long saving a file or a commit waits for an integration or a run of the checks.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Bridge {
@@ -53,6 +55,9 @@ struct Bridge {
     queue_running: bool,
     projector: project::Projector,
     checks: checks::Checks,
+    git: git::Work,
+    /// The state is to be read before the next tick.
+    changed: Arc<Notify>,
     usage: usage::Usage,
     code: code::Code,
     suggestions: suggestions::Suggestions,
@@ -77,6 +82,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
     let mut requests = io::requests();
     let (display, mut messages) = mpsc::unbounded_channel();
     let (_, state_rx) = watch::channel(None);
+    let changed = Arc::new(Notify::new());
     let mut bridge = Bridge {
         ctx: HqContext::new(state_rx, Display(display), debug),
         code: code::Code::open(root.clone(), &registration.data_dir, output.clone()),
@@ -89,6 +95,8 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         queue_running: false,
         projector: project::Projector::default(),
         checks: checks::Checks::default(),
+        git: git::Work::default(),
+        changed: changed.clone(),
         usage: usage::Usage::default(),
         state: None,
         state_error: None,
@@ -112,11 +120,12 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
             Some(message) = messages.recv() => bridge.relay(message),
             _ = transcript_tick.tick() => bridge.follow_transcript(),
             _ = state_tick.tick() => bridge.refresh().await,
+            () = changed.notified() => bridge.refresh().await,
             _ = schedule_tick.tick() => bridge.schedule().await,
         }
     };
 
-    tokio::join!(bridge.checks.stop(), bridge.code.stop());
+    tokio::join!(bridge.checks.stop(), bridge.git.stop(), bridge.code.stop());
     bridge.ctx.shutdown_all_headless().await;
     bridge.ctx.finish_acceptances().await;
     drop(bridge);
@@ -226,6 +235,24 @@ impl Bridge {
                     let commit = read.await??;
                     Ok(Answer::Commit { commit })
                 });
+            }
+            Action::ReadUncommitted => {
+                let root = self.root.clone();
+                return self.spawn(id, async move {
+                    let read = tokio::task::spawn_blocking(move || git::uncommitted(&root));
+                    let changes = read.await??;
+                    Ok(Answer::Uncommitted { changes })
+                });
+            }
+            Action::CommitFiles { files, message } => {
+                return self.use_git(id, git::Order::Commit { files, message });
+            }
+            Action::Fetch => return self.use_git(id, git::Order::Fetch),
+            Action::Pull => return self.use_git(id, git::Order::Pull),
+            Action::Push => return self.use_git(id, git::Order::Push),
+            Action::StopGit => {
+                self.git.cancel();
+                Ok(Answer::Done)
             }
             Action::ReadComments { on } => comments::read(&on, &self.data_dir)
                 .await
@@ -465,6 +492,18 @@ impl Bridge {
         let output = self.output.clone();
         tokio::spawn(async move { output.reply(id, work.await) });
         None
+    }
+
+    /// The answer comes when Git is done.
+    fn use_git(&mut self, id: u64, order: git::Order) -> Option<Result<Answer>> {
+        let (output, changed) = (self.output.clone(), self.changed.clone());
+        let done = move |answer| {
+            output.reply(id, answer);
+            changed.notify_one();
+        };
+        let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
+        let started = self.git.start(order, root, data_dir, done);
+        started.err().map(Err)
     }
 
     async fn start_conversation(
@@ -803,6 +842,7 @@ impl Bridge {
             Ok(state) => {
                 let state = ProjectState {
                     check_run: self.checks.shown(),
+                    git_work: self.git.shown(),
                     language_servers: self.code.servers(),
                     suggestions: suggestions::state(&self.data_dir),
                     ..state
@@ -854,6 +894,20 @@ impl Bridge {
     }
 }
 
+/// Nobody else changes the files of the user while the result is held. When somebody does now, the
+/// error has `advice` after the reason.
+async fn working_files(data_dir: &Path, advice: &str) -> Result<CanonicalApprovalLock> {
+    let lock = data_dir.join("canonical-approval.lock");
+    let id = crate::project::allocate_run_id("edit", "user");
+    let lock = acquire_canonical_approval_lock_at(&lock, &id);
+    let lock = tokio::time::timeout(SAVE_TIMEOUT, lock).await;
+    lock.with_context(|| {
+        format!(
+            "Ferrus is working in your files: it integrates a task or runs the checks. {advice}"
+        )
+    })?
+}
+
 /// Save a file of the user. An integration changes the same files, and takes them back when its
 /// checks fail.
 async fn save_file(
@@ -863,12 +917,7 @@ async fn save_file(
     text: String,
     digest: String,
 ) -> Result<Answer> {
-    let lock = data_dir.join("canonical-approval.lock");
-    let id = crate::project::allocate_run_id("edit", "user");
-    let lock = crate::server::tools::approve::acquire_canonical_approval_lock_at(&lock, &id);
-    let _lock = tokio::time::timeout(SAVE_TIMEOUT, lock).await.context(
-        "Ferrus is working in your files: it integrates a task or runs the checks. Save again when that is done.",
-    )??;
+    let _files = working_files(&data_dir, "Save again when that is done.").await?;
     let digest = crate::nano::workspace::user::save(&root, &path, &text, &digest)?;
     Ok(Answer::File { text, digest })
 }

@@ -1,7 +1,10 @@
 //! A patch on the screen: its files, their lines, and the ways through them.
 
 use crate::{theme::Colors, ui};
-use gpui::{AnyElement, App, Div, Entity, Global, SharedString, div, prelude::*, px, uniform_list};
+use gpui::{
+    AnyElement, App, Div, Entity, Global, Hsla, SharedString, Stateful, div, prelude::*, px,
+    uniform_list,
+};
 use gpui_component::{
     Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -192,14 +195,29 @@ pub fn page(
     cx: &App,
 ) -> Div {
     let several = state.read(cx).files().len() > 1;
+    let list = several.then(|| list(state, marks, cx));
+    columns(bar, list, diff.into_any_element())
+}
+
+/// What is chosen in a list, beside the list and below the bar.
+pub fn columns(bar: Div, list: Option<Div>, content: AnyElement) -> Div {
+    let content = div().flex_1().min_w_0().h_full().child(content);
     div().size_full().flex().flex_col().child(bar).child(
         div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(several, |page| page.child(list(state, marks, cx)))
-            .child(div().flex_1().min_w_0().h_full().child(diff)),
+            .children(list)
+            .child(content),
     )
+}
+
+/// Show the beginning of a file, also when the user has folded it.
+pub fn go_to(state: &Entity<DiffState>, path: &str, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        state.set_file_collapsed(path, false, cx);
+        state.scroll_to_file(path, cx);
+    });
 }
 
 fn list(state: &Entity<DiffState>, marks: impl Fn(&str, &App) -> usize + 'static, cx: &App) -> Div {
@@ -225,12 +243,7 @@ fn list(state: &Entity<DiffState>, marks: impl Fn(&str, &App) -> usize + 'static
                             let count =
                                 (count > 0).then(|| ui::badge(count.to_string(), colors.amber, cx));
                             let row = file_row(index, &file, cx).children(count);
-                            row.on_click(move |_, _, cx| {
-                                state.update(cx, |state, cx| {
-                                    state.set_file_collapsed(file.path(), false, cx);
-                                    state.scroll_to_file(file.path(), cx);
-                                });
-                            })
+                            row.on_click(move |_, _, cx| go_to(&state, file.path(), cx))
                         })
                         .collect()
                 },
@@ -284,9 +297,8 @@ fn lines(additions: usize, deletions: usize, cx: &App) -> Div {
 }
 
 /// One changed file, to be clicked.
-pub fn file_row(index: usize, file: &DiffFile, cx: &App) -> gpui::Stateful<Div> {
+pub fn file_row(index: usize, file: &DiffFile, cx: &App) -> Stateful<Div> {
     let colors = cx.colors();
-    let (folder, name) = file.path().rsplit_once('/').unwrap_or(("", file.path()));
     let note = match file.status() {
         DiffFileStatus::Added => Some(("new", colors.green)),
         DiffFileStatus::Deleted => Some(("deleted", colors.danger)),
@@ -295,6 +307,19 @@ pub fn file_row(index: usize, file: &DiffFile, cx: &App) -> gpui::Stateful<Div> 
         _ if file.is_binary() => Some(("binary", colors.dim)),
         _ => None,
     };
+    path_row(index, file.path(), note, Some(file), cx)
+}
+
+/// A file that may not be in the patch, with a word about it.
+pub fn path_row(
+    index: usize,
+    path: &str,
+    note: Option<(&'static str, Hsla)>,
+    file: Option<&DiffFile>,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = cx.colors();
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     div()
         .id(("changed-file", index))
         .w_full()
@@ -327,7 +352,10 @@ pub fn file_row(index: usize, file: &DiffFile, cx: &App) -> gpui::Stateful<Div> 
                 }),
         )
         .children(note.map(|(text, color)| ui::badge(text, color, cx)))
-        .child(lines(file.additions(), file.deletions(), cx))
+        .children(
+            file.filter(|file| file.additions() + file.deletions() > 0)
+                .map(|file| lines(file.additions(), file.deletions(), cx)),
+        )
 }
 
 #[cfg(test)]

@@ -32,6 +32,12 @@ pub(crate) fn configure_headless_command(command: &mut StdCommand) {
     imp::configure_headless_command(command);
 }
 
+/// As above, and without a terminal to ask questions in.
+#[cfg(feature = "bridge")]
+pub(crate) fn configure_silent_command(command: &mut StdCommand) {
+    imp::configure_silent_command(command);
+}
+
 pub(crate) type HeadlessProcessGuard = imp::HeadlessProcessGuard;
 
 pub(crate) fn attach_headless_process(pid: u32) -> Result<HeadlessProcessGuard> {
