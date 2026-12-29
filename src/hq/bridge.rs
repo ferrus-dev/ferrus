@@ -31,6 +31,7 @@ mod git;
 mod io;
 mod models;
 mod project;
+mod proposal;
 mod provider;
 mod replies;
 mod servers;
@@ -246,6 +247,11 @@ impl Bridge {
             }
             Action::CommitFiles { files, message } => {
                 return self.use_git(id, git::Order::Commit { files, message });
+            }
+            Action::SuggestMessage { files, written } => {
+                let root = self.root.clone();
+                let suggested = async move { git::suggest_message(&root, files, &written).await };
+                return self.spawn(id, suggested);
             }
             Action::Fetch => return self.use_git(id, git::Order::Fetch),
             Action::Pull => return self.use_git(id, git::Order::Pull),

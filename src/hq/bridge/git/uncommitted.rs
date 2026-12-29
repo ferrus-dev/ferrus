@@ -17,7 +17,7 @@ use std::{
 
 /// The rest is neither listed nor committed.
 const FILES: usize = 5_000;
-const MESSAGE_BYTES: usize = 16 * 1024;
+pub(super) const MESSAGE_BYTES: usize = 16 * 1024;
 /// The runtime files of Ferrus, which a project ignores unless somebody has changed that.
 const OWN: &str = ".ferrus";
 /// Paths come from the input, and mean only themselves.
@@ -128,6 +128,22 @@ pub(in crate::hq::bridge) fn read(root: &Path) -> Result<Uncommitted> {
         patch,
         cut,
     })
+}
+
+/// What changed in some of the files, up to `limit` bytes.
+pub(super) fn patch_of(root: &Path, files: &[&ChangedFile], limit: usize) -> Result<String> {
+    if files.is_empty() {
+        return Ok(String::new());
+    }
+
+    let listing = Listing::of(root)?;
+    let mut command = listing.diff(&["--patch"]);
+    command.env("GIT_LITERAL_PATHSPECS", "1");
+    for file in files {
+        command.args(&file.from).arg(&file.path);
+    }
+    let patch = git::beginning(command, limit)?;
+    Ok(String::from_utf8_lossy(&patch).into_owned())
 }
 
 pub(super) fn count(root: &Path) -> Result<usize> {

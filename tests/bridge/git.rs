@@ -139,6 +139,62 @@ fn chosen_files_are_committed_and_pushed() {
     assert!(bridge.close());
 }
 
+#[test]
+fn the_model_proposes_a_message_for_the_chosen_files_and_commits_nothing() {
+    let project = Project::new();
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    git(&project, &["add", ".gitignore"]);
+    git(
+        &project,
+        &["commit", "--quiet", "--message", "chore: begin"],
+    );
+    std::fs::write(project.root.join("chosen.rs"), "fn chosen() {}\n").unwrap();
+    std::fs::write(project.root.join("left.rs"), "fn left() {}\n").unwrap();
+    let mut bridge = Bridge::open(&project);
+    let changes = uncommitted(&mut bridge);
+    let chosen = changes.files.iter().filter(|file| file.path == "chosen.rs");
+    let files: Vec<_> = chosen.cloned().collect();
+    let ask = |written: &str| Action::SuggestMessage {
+        files: files.clone(),
+        written: written.into(),
+    };
+    let refusal = bridge.call(ask("")).unwrap_err();
+    assert!(refusal.contains("Settings"), "{refusal}");
+
+    let long = "a word ".repeat(30).leak();
+    let (url, requests) = checks_tests::scripted(vec![
+        Ok("```\nfeat: add a function\n- It is empty\n```"),
+        Ok(long),
+        Ok("feat: add chosen"),
+        Err(401),
+    ]);
+    bridge.set_up(&setup(url));
+    let text = "feat: add a function\n\n- It is empty".to_owned();
+    assert_eq!(bridge.call(ask("")), Ok(Answer::Suggestion { text }));
+    let asked = requests.recv().unwrap();
+    assert!(asked["tools"].is_null());
+    let asked = asked["messages"].to_string();
+    for part in ["chore: begin", "new chosen.rs", "+fn chosen() {}"] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    assert!(!asked.contains("left.rs") && !asked.contains("begun this message"));
+
+    let text = "feat: add chosen".to_owned();
+    assert_eq!(bridge.call(ask("feat: ")), Ok(Answer::Suggestion { text }));
+    let asked = [(); 2].map(|()| requests.recv().unwrap()["messages"].to_string());
+    assert!(asked[0].contains("begun this message:\\nfeat:"));
+    assert!(asked[1].contains("was refused"));
+
+    let refusal = bridge.call(ask("")).unwrap_err();
+    assert!(refusal.contains("API key"), "{refusal}");
+    let files = Vec::new();
+    let written = String::new();
+    let nothing = Action::SuggestMessage { files, written };
+    assert!(bridge.call(nothing).is_err());
+    assert_eq!(history(&mut bridge).unwrap().commits.len(), 1);
+    assert!(bridge.close());
+}
+
 #[cfg(unix)]
 #[test]
 fn git_does_one_thing_at_a_time_and_can_be_stopped() {

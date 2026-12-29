@@ -1,6 +1,7 @@
 //! The Git history of the project, read on request, and what Git does for the user.
 
 mod branches;
+mod message;
 mod run;
 mod synchronize;
 mod uncommitted;
@@ -8,6 +9,7 @@ mod work;
 mod worktrees;
 
 pub(super) use branches::read as branches;
+pub(super) use message::suggest as suggest_message;
 pub(super) use uncommitted::read as uncommitted;
 pub(super) use work::{Order, Work};
 pub(super) use worktrees::{check_removal, read as worktrees};

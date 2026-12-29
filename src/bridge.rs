@@ -135,6 +135,12 @@ pub enum Command {
         id: String,
     },
     ReadUncommitted,
+    /// Have the Supervisor's model propose a message for a commit of these files. Nothing is committed.
+    SuggestMessage {
+        files: Vec<ChangedFile>,
+        /// What the user has already written.
+        written: String,
+    },
     /// Commit these files as they were listed, and no others. The answer comes when Git is done, as
     /// those to the next three do. [`ProjectState::git_work`] tells how far it is.
     CommitFiles {
@@ -513,7 +519,7 @@ pub enum Answer {
     Completions {
         items: Vec<Completion>,
     },
-    /// What follows at the cursor. Empty when there is nothing to say.
+    /// What follows at the cursor, empty when there is nothing to say, or the message for a commit.
     Suggestion {
         text: String,
     },

@@ -38,6 +38,8 @@ pub struct UncommittedView {
     /// The files that are not for the next commit. A file is chosen until the user says otherwise.
     left_out: HashSet<String>,
     message: Entity<TextareaState>,
+    /// The model of the Supervisor writes the message.
+    suggesting: bool,
     committing: bool,
     problem: Option<SharedString>,
     _events: [Subscription; 2],
@@ -61,6 +63,7 @@ impl UncommittedView {
             patch: Patch::reading(),
             left_out: HashSet::new(),
             message,
+            suggesting: false,
             committing: false,
             problem: None,
         }
@@ -146,6 +149,38 @@ impl UncommittedView {
         cx.notify();
     }
 
+    /// Nothing is committed. The text stays when there is no answer.
+    fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = Command::SuggestMessage {
+            files: self.chosen().cloned().collect(),
+            written: self.message.read(cx).value().to_string(),
+        };
+        self.suggesting = true;
+        self.problem = None;
+        ask(
+            &self.project,
+            command,
+            window,
+            cx,
+            |this, answer, window, cx| {
+                this.suggesting = false;
+                match answer {
+                    Ok(Answer::Suggestion { text }) => this
+                        .message
+                        .update(cx, |message, cx| message.set_value(text, window, cx)),
+                    Ok(_) => this.problem = Some("ferrus did not return a message".into()),
+                    Err(error) => this.problem = Some(error.into()),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// The message and the choice stay as they are.
+    fn is_busy(&self) -> bool {
+        self.committing || self.suggesting
+    }
+
     /// Why nothing can be committed now.
     fn obstacle(&self, cx: &App) -> Option<&'static str> {
         if self.chosen().next().is_none() {
@@ -165,10 +200,16 @@ impl UncommittedView {
             1 => "Commit 1 file".to_owned(),
             count => format!("Commit {count} files"),
         };
-        let obstacle = self.obstacle(cx).filter(|_| !self.committing);
+        let busy = self.is_busy();
+        let obstacle = self.obstacle(cx).filter(|_| !busy);
+        let suggest = ui::small_button("suggest-message", "Suggest")
+            .tooltip("The Supervisor's model writes the message from the chosen changes. If you have begun one, it goes on from there.")
+            .loading(self.suggesting)
+            .disabled(busy || count == 0)
+            .on_click(cx.listener(|this, _, window, cx| this.suggest(window, cx)));
         let commit = ui::main_button("commit", label)
             .loading(self.committing)
-            .disabled(self.committing || obstacle.is_some())
+            .disabled(busy || obstacle.is_some())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(AskToCommit)));
         let progress = work::progress(&self.project, cx).filter(|_| self.committing);
         let problem = self.problem.as_ref().map(|problem| {
@@ -185,7 +226,7 @@ impl UncommittedView {
             .gap_2()
             .px(px(18.))
             .py_3()
-            .child(Textarea::new(&self.message).disabled(self.committing))
+            .child(Textarea::new(&self.message).disabled(busy))
             .child(
                 div()
                     .flex()
@@ -194,6 +235,10 @@ impl UncommittedView {
                     .gap_3()
                     .children(progress.map(|progress| progress.flex_1().min_w_0()))
                     .children(obstacle.map(|obstacle| ui::hint(obstacle, cx)))
+                    .when(self.suggesting, |row| {
+                        row.child(ui::hint("The Supervisor's model reads the changes...", cx))
+                    })
+                    .child(suggest)
                     .child(commit),
             )
             .children(problem)
@@ -212,7 +257,7 @@ impl UncommittedView {
         let more = matches!(&self.changes, Some(Ok(changes)) if changes.more);
         let every = Checkbox::new("choose-all")
             .checked(chosen == all)
-            .disabled(self.committing)
+            .disabled(self.is_busy())
             .accessibility_label("Choose all files")
             .on_change(cx.listener(|this, all: &bool, _, cx| {
                 this.choose_all(*all);
@@ -272,7 +317,7 @@ impl UncommittedView {
             }));
         let choose = Checkbox::new(("choose", index))
             .checked(self.is_chosen(file))
-            .disabled(self.committing)
+            .disabled(self.is_busy())
             .accessibility_label(file.path.clone())
             .on_change(cx.listener(move |this, is_chosen: &bool, _, cx| {
                 match is_chosen {

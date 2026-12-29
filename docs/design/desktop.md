@@ -69,11 +69,15 @@ in [Desktop application](../desktop.md).
   tool that writes or runs anything: its one proposal is a report, with a task or without.
 - The checks are edited as the text of the `[checks]` table (`src/hq/bridge/checks.rs`). The bridge replaces
   the lines of that table and no others, so the rest of `ferrus.toml` keeps its comments and its order.
-- A suggestion for the checks is one request without tools, not a session: it has no journal, no budget, and
-  no draft. It asks for no reasoning, and asks again with the effort of the Supervisor when the server
-  refuses that. Its answer must be a valid table and goes back to the window, which saves nothing by itself.
-  The request has names of files and the beginning of known manifests and GitHub workflows, but no sources,
-  no other hidden files, and nothing that Git ignores.
+- A suggestion for the checks or for the message of a commit is one request without tools, not a session
+  (`src/hq/bridge/proposal.rs`): it has no journal, no budget, and no draft. It asks for no reasoning, and asks
+  again with the effort of the Supervisor when the server refuses that. An answer that cannot be used goes back
+  to the model once. The text goes to the window, which saves nothing by itself.
+  - For the checks the request has names of files and the beginning of known manifests and GitHub workflows, but
+    no sources, no other hidden files, and nothing that Git ignores. The answer must be a valid table.
+  - For a message it has the last messages and the changes of the chosen files, 32 KB at most. Each file gets the
+    same share of that, so a lock file does not push the others out. The contents of files that hold secrets
+    stay out.
 - `run_checks` runs the saved commands in the workspace of the user, on their command only. It holds the
   canonical approval lock, since an integration changes the same files and may take them back. The result is
   kept in memory, and moves no task.

@@ -381,6 +381,12 @@ folder inside of a repository is that of the whole repository.
 their changes beside them. All are chosen at first. Take out those that are not for this commit, write a message,
 and press "Commit".
 
+- "Suggest" has the model of the Supervisor write the message, in one short request with reasoning off. It gets the
+  names of the chosen files, what changed in them, and your last five messages, whose language and form it follows.
+  - If you have begun a message, it goes on from there: `fix(store):` is enough to say what you want.
+  - The message replaces the text in the field, and nothing is committed until you do it.
+  - Of many changes it gets the first lines of each file. Of files that hold secrets, such as `.env`, `*.pem`, and
+    `*.key`, it gets only the names.
 - The chosen files are committed as they are on the disk, whole. What you have staged in a terminal does not matter,
   and stays staged when you leave it out here.
 - A file that has changed since the page showed it is not committed. The page shows it anew, and you decide again.
