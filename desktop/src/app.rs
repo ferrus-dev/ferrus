@@ -47,6 +47,8 @@ const CODE: &str = "Input && mode == editor";
 pub fn prepare(cx: &mut App) {
     gpui_component::init(cx);
     theme::apply(cx.window_appearance(), cx);
+    #[cfg(target_os = "linux")]
+    cx.set_prompt_builder(crate::question::ask);
     // The keys of most editors.
     cx.bind_keys([
         KeyBinding::new("f12", GoToDefinition, None),
@@ -95,6 +97,8 @@ pub fn start(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(820.), px(560.))),
+        // Linux finds the icon of a window by the name of its `.desktop` file.
+        app_id: Some("dev.ferrus.Ferrus".into()),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("Ferrus".into()),
             traffic_light_position: Some(gpui::point(px(16.), px(18.))),
@@ -102,12 +106,19 @@ pub fn start(cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, |window, cx| {
         let desktop = cx.new(|cx| Desktop::new(window, cx));
         desktop.update(cx, |desktop, cx| desktop.reload(None, window, cx));
         cx.new(|cx| Root::new(desktop, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = opened.await {
+            // Without a window nothing could end the process.
+            eprintln!("Ferrus cannot open its window: {error:#}");
+            std::process::exit(1);
+        }
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.activate(true);
 }
 
@@ -611,7 +622,12 @@ impl Desktop {
     /// The bar over the page. With the sidebar hidden it starts after the navigation buttons.
     fn top_bar(&self, inset: f32, cx: &mut Context<Self>) -> TitleBar {
         let colors = cx.colors();
+        // On Linux the bar may draw the close button, which would otherwise remove the window without a question.
+        let close = cx.listener(|this, _, window, cx| {
+            this.may_close(window, cx);
+        });
         let bar = TitleBar::new()
+            .on_close_window(close)
             .h(px(TOP_BAR_HEIGHT))
             .pl(px(inset))
             .bg(colors.background);

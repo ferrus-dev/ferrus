@@ -1,17 +1,19 @@
 //! Small elements that several screens share.
 
 use crate::theme::Colors;
+use anyhow::Result;
 use ferrus::bridge::Level;
 use gpui::{
     Animation, AnimationExt, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    PathPromptOptions, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     notification::Notification,
 };
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 /// A small upper-case caption in the code font.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -222,6 +224,23 @@ pub fn notify(level: Level, text: impl Into<SharedString>, window: &mut Window, 
         Level::Info => Notification::info(text),
     };
     window.push_notification(note, cx);
+}
+
+/// The folder that the user chooses in the dialog of the system. A Linux desktop may have no such dialog.
+pub fn choose_folder(
+    button: &'static str,
+    cx: &App,
+) -> impl Future<Output = Result<Option<PathBuf>>> + use<> {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(button.into()),
+    });
+    async move {
+        let paths = chosen.await.unwrap_or(Ok(None))?;
+        Ok(paths.and_then(|paths| paths.into_iter().next()))
+    }
 }
 
 #[cfg(test)]

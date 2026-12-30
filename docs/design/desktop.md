@@ -285,3 +285,10 @@ in [Desktop application](../desktop.md).
 - Text from a model, a tool, or a skill is drawn as text or Markdown and never run or fetched.
 - `desktop/src/tour.rs` drives the real window without a display and saves pictures of it. Use it to
   look at a change; see [Development](../contributing/development.md#desktop).
+- Linux has no dialog for a question, and the one of GPUI cuts off long text, so `desktop/src/question.rs` draws
+  it. A Linux desktop may also have no dialog for folders: `ui::choose_folder` gives the reason, and the window
+  shows it.
+- On Wayland, and where the window manager draws no frame, `TitleBar` draws the buttons of the window. Its close
+  button goes through `Desktop::may_close`, as the others do.
+- `dev.ferrus.Ferrus` is the `app_id` of the window, and the name of the `.desktop` file that `install.sh` writes. A
+  Linux desktop finds the icon of the window by it.

@@ -1,8 +1,11 @@
 //! Adding a folder to the projects: what it lacks is found out here, and set up when the user agrees.
 
 use super::Desktop;
-use crate::locate::{Ferrus, is_set_up};
-use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Window};
+use crate::{
+    locate::{Ferrus, is_set_up},
+    ui,
+};
+use gpui::{AppContext, Context, PromptLevel, Window};
 use std::path::PathBuf;
 
 /// A folder to add to the projects.
@@ -44,19 +47,14 @@ fn setup_question(
 
 impl Desktop {
     pub(super) fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
-        });
+        let chosen = ui::choose_folder("Add", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            if let Some(directory) = paths.into_iter().next() {
-                let _ = this.update_in(cx, |this, window, cx| this.add(directory, window, cx));
-            }
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(directory)) => this.add(directory, window, cx),
+                Ok(None) => {}
+                Err(error) => ui::complain(format!("{error:#}"), window, cx),
+            });
         })
         .detach();
     }
