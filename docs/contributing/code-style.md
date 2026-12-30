@@ -8,6 +8,9 @@ The rules for Rust code in this repository, and the characters code and docs are
   explicitly, or model invariants so invalid states cannot be constructed. Clippy enforces this rule;
   do not replace these calls with panic-based equivalents or suppress the lints to bypass it.
 - Format with `cargo fmt`. Clippy runs with `-D warnings`.
+- Give a process that Ferrus starts an input of its own: `Stdio::null()`, or a pipe. `output()` of Tokio passes on
+  that of Ferrus, unlike the one of the standard library. In the bridge, Nano, and an MCP session that is the pipe
+  with the requests, and on Windows a process does not start while another one is reading its input.
 - Prefer explicit, boring solutions over clever ones in orchestration code.
 - Keep logs, errors, and state transitions understandable to a human operator.
 

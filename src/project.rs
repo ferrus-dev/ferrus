@@ -843,7 +843,12 @@ async fn read_default_branch() -> Option<String> {
 }
 
 async fn git_output<const N: usize>(args: [&str; N]) -> Option<String> {
-    let output = Command::new("git").args(args).output().await.ok()?;
+    let output = Command::new("git")
+        .stdin(std::process::Stdio::null())
+        .args(args)
+        .output()
+        .await
+        .ok()?;
     if !output.status.success() {
         return None;
     }

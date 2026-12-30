@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn converse(bridge: &mut Bridge) -> String {
+pub(super) fn converse(bridge: &mut Bridge) -> String {
     let start = Action::StartConversation {
         kind: ConversationKind::Work,
         spec: None,

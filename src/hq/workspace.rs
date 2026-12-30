@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::server::tools::approve::{self, Renewal};
+use std::process::Stdio;
 
 #[derive(Debug, Clone)]
 pub(super) struct ExecutorWorkspace {
@@ -65,6 +66,7 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
 
     let mut command = Command::new("git");
     command
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(&project_root)
         .args(["worktree", "add"]);
@@ -164,6 +166,7 @@ async fn cleanup_failed_executor_workspace(
     task_id: &str,
 ) -> Result<()> {
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(project_root)
         .args(["worktree", "remove", "--force"])
@@ -281,6 +284,7 @@ async fn capture_executor_workspace_baseline_tree(workspace_dir: &Path) -> Resul
 
 async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path) -> Result<()> {
     let diff = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(project_root)
         .args(["diff", "--binary", "HEAD", "--"])
@@ -305,6 +309,7 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
     }
 
     let mut apply = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(workspace_dir)
         .args(["apply", "--whitespace=nowarn"])
@@ -386,6 +391,7 @@ async fn copy_canonical_listed_files(
         .await
         .unwrap_or_else(|_| workspace_dir.to_path_buf());
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(project_root)
         .args(arguments)
@@ -583,6 +589,7 @@ async fn copy_canonical_ignored_agent_config_files(
 
 async fn git_path_is_ignored(project_root: &Path, relative: &Path) -> Result<bool> {
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(project_root)
         .args(["check-ignore", "--quiet", "--"])
@@ -629,6 +636,7 @@ async fn copy_canonical_file_if_present(
 
 pub(super) async fn git_is_work_tree(path: &Path) -> bool {
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -639,6 +647,7 @@ pub(super) async fn git_is_work_tree(path: &Path) -> bool {
 
 async fn git_has_head(path: &Path) -> bool {
     Command::new("git")
+        .stdin(Stdio::null())
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--verify", "HEAD"])

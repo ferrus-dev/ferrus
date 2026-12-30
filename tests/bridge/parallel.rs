@@ -1,5 +1,7 @@
 //! Several tasks: one after another, and at the same time.
 
+#[cfg(unix)]
+use super::chats_tests::converse;
 use super::{
     git_tests::git,
     restart_tests::{details, with_task},
@@ -73,6 +75,33 @@ fn the_next_task_starts_from_the_work_of_the_last_one() {
     all_end(&mut bridge, 2);
     let next = fs::read_to_string(project.root.join("next.txt")).unwrap();
     assert_eq!(next.trim(), "half");
+    assert!(bridge.close());
+}
+
+/// On Windows, a process does not start while its input is a pipe that another one is reading, as the bridge reads its
+/// requests. This `git` waits for the end of such a pipe on every system.
+#[cfg(unix)]
+#[test]
+fn git_does_not_wait_for_the_requests_of_the_window() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const GIT: &str = "#!/bin/sh\nif [ -p /dev/stdin ]; then cat > \"$0.$$\"; exec 0< \"$0.$$\"; fi\nPATH=${PATH#*:}\nexec git \"$@\"\n";
+    let project = Project::new();
+    let programs = project.root.join(".ferrus/bin");
+    fs::create_dir_all(&programs).unwrap();
+    fs::write(programs.join("git"), GIT).unwrap();
+    fs::set_permissions(programs.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(programs).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).unwrap();
+
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
+    bridge.set_up(&setup(serve_model()));
+    bridge.call(Action::InitGit).unwrap();
+    converse(&mut bridge);
+    add(&mut bridge, "# Make a file");
+    bridge.call(Action::SetQueue { running: true }).unwrap();
+    all_end(&mut bridge, 1);
     assert!(bridge.close());
 }
 
