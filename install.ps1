@@ -15,7 +15,7 @@ Components default to FERRUS_INSTALL_COMPONENTS, or all when unset.
   all      Install ferrus and ferrus-nano when available (default).
   ferrus   Install only ferrus; retain any existing ferrus-nano.
   nano     Install only ferrus-nano; fail if unavailable; retain existing ferrus.
-  desktop  Not available on Windows yet: only released for macOS on Apple Silicon.
+  desktop  Not available on Windows yet: only released for Linux and for macOS.
 
 The others download the same release archive. Selecting ferrus does not
 disable the Nano support compiled into the ferrus binary.
@@ -29,7 +29,7 @@ if ($Components -notin @("all", "ferrus", "nano", "desktop")) {
 }
 
 if ($Components -eq "desktop") {
-    throw "the desktop application is only released for macOS on Apple Silicon, not for Windows`nhint: docs/desktop.md in the repository says how to build it"
+    throw "the desktop application is only released for Linux and for macOS on Apple Silicon, not for Windows`nhint: docs/desktop.md in the repository says how to build it"
 }
 
 $Binaries = switch ($Components) {

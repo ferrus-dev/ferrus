@@ -11,8 +11,8 @@ use ferrus::bridge::{
     WorktreeKind, WorktreeStart, Worktrees,
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     Disableable, Icon, Sizable,
@@ -260,18 +260,15 @@ impl WorktreesView {
     }
 
     fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let chosen = ui::choose_folder("Choose", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
+            let chosen = chosen.await;
             let _ = this.update(cx, |this, cx| {
-                this.parent = paths.into_iter().next();
+                match chosen {
+                    Ok(Some(folder)) => this.parent = Some(folder),
+                    Ok(None) => {}
+                    Err(error) => this.problem = Some(format!("{error:#}").into()),
+                }
                 cx.notify();
             });
         })

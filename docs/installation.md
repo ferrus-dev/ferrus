@@ -51,17 +51,33 @@ and `nano` fails.
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
 ```
 
-This installs only `Ferrus.app`, on a Mac with Apple Silicon and macOS 11.0 or newer. It is not part of `all`.
+This installs only the desktop application. It is not part of `all`.
 
-- It goes to `/Applications`, or to `~/Applications` if you may not write there. `FERRUS_INSTALL_DIR` names
-  another folder.
+| Platform | What it needs | Where it goes |
+|---|---|---|
+| Linux, `x86_64` and `aarch64` | glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12, and [some libraries](#libraries-on-linux) | `~/.local/share/ferrus-desktop`, with an entry in the menu of applications |
+| macOS | Apple Silicon, macOS 11.0 or newer | `/Applications/Ferrus.app`, or `~/Applications` if you may not write there |
+
+- `FERRUS_INSTALL_DIR` names another folder to put it in.
 - It has a `ferrus` of its own, so it needs no other installation, and changes none.
 - To update it, quit it and run the same command.
-- It is not notarized by Apple. What the script downloads opens as it is. An archive that you download with a
-  browser is blocked until you allow the application in System Settings, under Privacy & Security.
+- On macOS it is not notarized by Apple. What the script downloads opens as it is. An archive that you download
+  with a browser is blocked until you allow the application in System Settings, under Privacy & Security.
 
-There is no release for Linux, Windows, or an Intel Mac. The application has not been run there; the
+There is no release for Windows or an Intel Mac. The application has not been run there; the
 [guide](desktop.md#build-from-source) says how to build it.
+
+#### Libraries on Linux
+
+Most desktops have all of these. The script says which shared libraries are missing.
+
+| For | On Debian and Ubuntu |
+|---|---|
+| The window, on Wayland or X11 | `libxkbcommon-x11-0`, `libfreetype6`, and a graphics driver with Vulkan or OpenGL, such as `mesa-vulkan-drivers` |
+| The dialog that chooses a folder | `xdg-desktop-portal`, and the part for your desktop, such as `xdg-desktop-portal-gtk` |
+| [The key of your providers](desktop.md#settings) | A keyring with the Secret Service, such as `gnome-keyring` or KWallet. Without one the key is in a file |
+
+To remove the application, delete its folder and `~/.local/share/applications/dev.ferrus.Ferrus.desktop`.
 
 ## Cargo
 

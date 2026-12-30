@@ -97,7 +97,14 @@ jobs:
         run: "cargo test --locked --features nano-openai,nano-mcp --lib --bin ferrus --test repository_graph_eval --test installers -- --skip nano::"
 
   desktop:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     defaults:
@@ -107,6 +114,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -119,6 +133,7 @@ jobs:
           workspaces: desktop
 
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: cargo fmt --check
 
       - name: Run clippy
@@ -203,6 +218,28 @@ jobs:
 
       - name: Build, package, and verify Ferrus.app
         run: bash .github/scripts/build-macos-desktop.sh
+
+  linux-desktop-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop
+
+      - name: Build, package, and verify the desktop application
+        run: bash .github/scripts/build-linux-desktop.sh
 
   smoke:
     strategy:

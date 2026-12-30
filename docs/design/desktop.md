@@ -231,11 +231,15 @@ in [Desktop application](../desktop.md).
   never writes `nano.toml`, which stays for the terminal.
 - The file is sealed with AES-256-GCM (`src/nano/vault.rs`), with a new nonce each time. Its place is part of what
   is sealed, so a copy in another project does not open. One key serves all projects of the computer. It is in the
-  Keychain on macOS, and in an owner-only file elsewhere. That protects backups and copies of the files, and not
-  against a program that runs as the user and may ask for the key.
-- `FERRUS_VAULT_KEY_FILE` names a key file to use instead. The tests set it, so that they never touch the Keychain
+  Keychain on macOS (`src/nano/vault/macos.rs`), in the Secret Service on Linux (`linux.rs`), and in an owner-only
+  file elsewhere. That protects backups and copies of the files, and not against a program that runs as the user and
+  may ask for the key.
+- On Linux the key stays where it was made: a `vault.key` is used as long as it is there, and `vault.keyring` says
+  that the keyring has it. Otherwise a session that cannot reach the keyring would make another key, which opens
+  nothing. Only a computer without a Secret Service gets a new `vault.key`.
+- `FERRUS_VAULT_KEY_FILE` names a key file to use instead. The tests set it, so that they never touch the keyring
   of whoever runs them. A unit test has a fixed key.
-- The Keychain may ask the user, so the bridge reads the key away from its loop. What runs on every tick asks only
+- The keyring may ask the user, so the bridge reads the key away from its loop. What runs on every tick asks only
   whether the key is there already.
 - Without `models.sealed` the bridge shows what `nano.toml` and `suggestions.toml` say, as one or two providers. It
   writes the file with the first change of the user, never before.
@@ -283,5 +287,12 @@ in [Desktop application](../desktop.md).
   open, and a text that is only a little longer than the excerpt is shown whole.
 - A button that cannot be used has its reason in view where it is not obvious. A tooltip alone is not found.
 - Text from a model, a tool, or a skill is drawn as text or Markdown and never run or fetched.
+- Linux has no dialog for a question, and the one of GPUI cuts off long text, so `desktop/src/question.rs` draws
+  it. A Linux desktop may also have no dialog for folders: `ui::choose_folder` gives the reason, and the window
+  shows it.
+- On Wayland, and where the window manager draws no frame, `TitleBar` draws the buttons of the window. Its close
+  button goes through `Desktop::may_close`, as the others do.
+- `dev.ferrus.Ferrus` is the `app_id` of the window, and the name of the `.desktop` file that `install.sh` writes. A
+  Linux desktop finds the icon of the window by it.
 - `desktop/src/tour.rs` drives the real window without a display and saves pictures of it. Use it to
   look at a change; see [Development](../contributing/development.md#desktop).

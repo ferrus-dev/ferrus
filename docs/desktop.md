@@ -6,7 +6,7 @@ specifications, and queue tasks that Nano implements. The application is experim
 
 ## Install
 
-On a Mac with Apple Silicon:
+On Linux, and on a Mac with Apple Silicon:
 
 ```sh
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
@@ -34,6 +34,10 @@ It is not notarized. The script signs it with your Apple Development certificate
    the root is missing: install "Worldwide Developer Relations - G3" from
    [Apple](https://www.apple.com/certificateauthority/).
 
+On Linux, `desktop/bundle-linux.sh` builds a folder in `desktop/target` with the same two programs, and
+`bin/ferrus-desktop` in it opens the window. The [development notes](contributing/development.md#desktop) list the
+libraries that a build needs.
+
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
 ```sh
@@ -44,9 +48,8 @@ cargo run --manifest-path desktop/Cargo.toml --release
 `ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your shell, and
 in the usual install directories. An older one, or one without the feature, is reported in the window.
 
-macOS on Apple Silicon is the platform the application is developed and tested on. GPUI also supports Linux and
-Windows; the application has not been run there. The [development notes](contributing/development.md#desktop)
-have the build requirements.
+The application is developed on macOS, and tested there and on Linux, with Wayland and X11. GPUI also supports
+Windows; the application has not been run there.
 
 ## Projects
 
@@ -488,11 +491,14 @@ Some numbers depend on the server and the settings:
 | Model server | An address, and a key if the server asks for one | Any OpenAI-compatible one, such as LM Studio or oMLX |
 
 - Providers belong to one project. Another project has its own.
-- Everything about them is stored encrypted: addresses, keys, and the lists of models. On macOS the key for that
-  is in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
-  "Allow" is for one time only. It asks again after an update, unless you
-  [build the application with a certificate](#build-from-source). On other systems it is in
-  `~/.ferrus/vault.key`, readable only by you.
+- Everything about them is stored encrypted: addresses, keys, and the lists of models. Where the key for that is
+  depends on the system:
+  - macOS: in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
+    "Allow" is for one time only. It asks again after an update, unless you
+    [build the application with a certificate](#build-from-source).
+  - Linux: in the keyring of your desktop, such as that of GNOME or KDE. If it is locked, the desktop asks for its
+    password. Without a keyring, or with a key from an earlier version, it is in the file below.
+  - Elsewhere: in `~/.ferrus/vault.key`, readable only by you.
 - The window shows that there is a key, never the key itself. A key is for one address: saving another address
   without a new key removes it.
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider

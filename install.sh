@@ -24,7 +24,8 @@ Components default to FERRUS_INSTALL_COMPONENTS, or all when unset.
   all      Install ferrus and ferrus-nano when available (default).
   ferrus   Install only ferrus; retain any existing ferrus-nano.
   nano     Install only ferrus-nano; fail if unavailable; retain existing ferrus.
-  desktop  Install only Ferrus.app, on a Mac with Apple Silicon.
+  desktop  Install only the desktop application, on Linux or a Mac with
+           Apple Silicon.
 
 The first three download the same release archive. Selecting ferrus does not
 disable the Nano support compiled into the ferrus binary. The desktop
@@ -87,16 +88,30 @@ detect_platform() {
         case "${os}-${arch}" in
             Darwin-arm64|Darwin-aarch64)
                 TARGET="aarch64-apple-darwin"
-                ARCHIVE="ferrus-desktop-${TARGET}.tar.gz"
-                CHECKSUM_FILE="${ARCHIVE}.sha256"
-                return
+                APP_NAME="Ferrus.app"
+                APP_ENTRY="$APP_NAME"
+                APP_BIN="Contents/MacOS"
+                APP_EXTRA="Contents/Info.plist"
+                ;;
+            Linux-x86_64|Linux-amd64|Linux-aarch64|Linux-arm64)
+                case "$arch" in
+                    x86_64|amd64) TARGET="x86_64-unknown-linux-gnu" ;;
+                    *) TARGET="aarch64-unknown-linux-gnu" ;;
+                esac
+                APP_NAME="ferrus-desktop"
+                APP_ENTRY="ferrus-desktop-${TARGET}"
+                APP_BIN="bin"
+                APP_EXTRA="ferrus.svg"
                 ;;
             *)
-                echo "error: the desktop application is only released for macOS on Apple Silicon, not for ${os} ${arch}" >&2
+                echo "error: the desktop application is only released for Linux and for macOS on Apple Silicon, not for ${os} ${arch}" >&2
                 echo "hint: docs/desktop.md in the repository says how to build it" >&2
                 exit 1
                 ;;
         esac
+        ARCHIVE="ferrus-desktop-${TARGET}.tar.gz"
+        CHECKSUM_FILE="${ARCHIVE}.sha256"
+        return
     fi
 
     case "$os" in
@@ -160,7 +175,7 @@ pick_install_dir() {
         return
     fi
 
-    if [ "$COMPONENTS" = "desktop" ] && [ -w /Applications ]; then
+    if [ "$COMPONENTS" = "desktop" ] && [ "$APP_NAME" = "Ferrus.app" ] && [ -w /Applications ]; then
         INSTALL_DIR="/Applications"
         return
     fi
@@ -175,16 +190,34 @@ pick_install_dir() {
         exit 1
     fi
 
-    if [ "$COMPONENTS" = "desktop" ]; then
+    if [ "$COMPONENTS" = "desktop" ] && [ "$APP_NAME" = "Ferrus.app" ]; then
         INSTALL_DIR="${HOME}/Applications"
+    elif [ "$COMPONENTS" = "desktop" ]; then
+        INSTALL_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
     else
         INSTALL_DIR="${HOME}/.local/bin"
     fi
 }
 
+app_is_open() {
+    [ -d "$APP/$APP_BIN" ] || return 1
+    if [ "$APP_NAME" = "Ferrus.app" ]; then
+        pgrep -f "^${APP}/${APP_BIN}/" >/dev/null 2>&1
+        return
+    fi
+
+    folder="$(cd "$APP/$APP_BIN" && pwd -P)"
+    for process in /proc/[0-9]*/exe; do
+        case "$(readlink "$process" 2>/dev/null)" in
+            "$folder"/*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 # The window and its ferrus have to be of one version, so a running one is not replaced.
 ensure_app_is_closed() {
-    if [ -e "$APP" ] && pgrep -f "^${APP}/Contents/MacOS/" >/dev/null 2>&1; then
+    if app_is_open; then
         echo "error: ${APP} is open. Quit it, and run this again." >&2
         exit 1
     fi
@@ -325,9 +358,9 @@ verify_archive_layout() {
 
 verify_app() {
     tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
-    for entry in Info.plist MacOS/ferrus-desktop MacOS/ferrus; do
-        if [ ! -f "$TMP_DIR/Ferrus.app/Contents/$entry" ]; then
-            echo "error: archive does not contain expected entry: Ferrus.app/Contents/$entry" >&2
+    for entry in "$APP_EXTRA" "$APP_BIN/ferrus-desktop" "$APP_BIN/ferrus"; do
+        if [ ! -f "$TMP_DIR/$APP_ENTRY/$entry" ]; then
+            echo "error: archive does not contain expected entry: $APP_ENTRY/$entry" >&2
             exit 1
         fi
     done
@@ -337,32 +370,71 @@ install_app() {
     mkdir -p "$INSTALL_DIR"
     # Copy it next to its place first, so that a failure leaves the installed one alone.
     STAGE="$(mktemp -d "$INSTALL_DIR/.ferrus-install.XXXXXX")"
-    cp -R "$TMP_DIR/Ferrus.app" "$STAGE/Ferrus.app"
+    cp -R "$TMP_DIR/$APP_ENTRY" "$STAGE/$APP_NAME"
     ensure_app_is_closed
     # The installed one is in the temporary folder for a moment, and must not be cleaned up with it.
     trap '' INT TERM
     if [ -e "$APP" ]; then
         echo "warning: overwriting existing installation at $APP" >&2
-        mv "$APP" "$STAGE/previous.app"
+        mv "$APP" "$STAGE/previous"
     fi
-    if ! mv "$STAGE/Ferrus.app" "$APP"; then
-        if [ -e "$STAGE/previous.app" ]; then
-            mv "$STAGE/previous.app" "$APP"
+    if ! mv "$STAGE/$APP_NAME" "$APP"; then
+        if [ -e "$STAGE/previous" ]; then
+            mv "$STAGE/previous" "$APP"
         fi
         echo "error: failed to install $APP" >&2
         exit 1
     fi
 }
 
+# The name of this file is the one that the window gives itself, so that the desktop shows its icon.
+add_to_menu() {
+    if [ -z "${XDG_DATA_HOME:-}" ] && [ -z "${HOME:-}" ]; then
+        return
+    fi
+
+    MENU="${XDG_DATA_HOME:-${HOME:-}/.local/share}/applications"
+    mkdir -p "$MENU"
+    folder="$(cd "$APP" && pwd)"
+    # A quoted command escapes these, and then each backslash once more. A percent sign starts a field.
+    command="$(printf '%s' "$folder/$APP_BIN/ferrus-desktop" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
+    icon="$(printf '%s' "$folder/$APP_EXTRA" | sed -e 's/\\/\\\\/g')"
+    cat > "$MENU/dev.ferrus.Ferrus.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Ferrus
+Comment=Work on a project with coding agents
+Exec="${command}"
+Icon=${icon}
+Terminal=false
+Categories=Development;
+StartupWMClass=dev.ferrus.Ferrus
+StartupNotify=true
+EOF
+}
+
+check_libraries() {
+    command -v ldd >/dev/null 2>&1 || return 0
+    missing="$(ldd "$APP/$APP_BIN/ferrus-desktop" 2>/dev/null | awk '/not found/ { print $1 }' | sort -u | tr '\n' ' ')"
+    if [ -n "$missing" ]; then
+        echo "warning: this system lacks libraries that the application needs: $missing" >&2
+        echo "hint: docs/installation.md in the repository names the packages" >&2
+    fi
+}
+
 print_app_success() {
-    echo "installed Ferrus.app to $APP"
-    installed_version="$("$APP/Contents/MacOS/ferrus" --version 2>/dev/null || true)"
+    echo "installed $APP_NAME to $APP"
+    installed_version="$("$APP/$APP_BIN/ferrus" --version 2>/dev/null || true)"
     if [ -n "$installed_version" ]; then
         echo "version: ${installed_version}"
     else
         echo "warning: failed to determine the installed version" >&2
     fi
-    echo "open it with: open \"$APP\""
+    if [ "$APP_NAME" = "Ferrus.app" ]; then
+        echo "open it with: open \"$APP\""
+    else
+        echo "open Ferrus from the menu of your applications, or run: \"$APP/$APP_BIN/ferrus-desktop\""
+    fi
 }
 
 install_binaries() {
@@ -411,7 +483,7 @@ main() {
     resolve_url
     pick_install_dir
     if [ "$COMPONENTS" = "desktop" ]; then
-        APP="${INSTALL_DIR}/Ferrus.app"
+        APP="${INSTALL_DIR}/${APP_NAME}"
         ensure_app_is_closed
     fi
 
@@ -427,6 +499,10 @@ main() {
     if [ "$COMPONENTS" = "desktop" ]; then
         verify_app
         install_app
+        if [ "$APP_NAME" != "Ferrus.app" ]; then
+            add_to_menu
+            check_libraries
+        fi
         print_app_success
         return
     fi

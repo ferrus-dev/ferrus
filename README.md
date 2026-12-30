@@ -53,7 +53,7 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 
 ## Desktop application
 
-On a Mac with Apple Silicon, Ferrus also comes as a window:
+On Linux, and on a Mac with Apple Silicon, Ferrus also comes as a window:
 
 ```sh
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
