@@ -69,11 +69,15 @@ in [Desktop application](../desktop.md).
   tool that writes or runs anything: its one proposal is a report, with a task or without.
 - The checks are edited as the text of the `[checks]` table (`src/hq/bridge/checks.rs`). The bridge replaces
   the lines of that table and no others, so the rest of `ferrus.toml` keeps its comments and its order.
-- A suggestion for the checks is one request without tools, not a session: it has no journal, no budget, and
-  no draft. It asks for no reasoning, and asks again with the effort of the Supervisor when the server
-  refuses that. Its answer must be a valid table and goes back to the window, which saves nothing by itself.
-  The request has names of files and the beginning of known manifests and GitHub workflows, but no sources,
-  no other hidden files, and nothing that Git ignores.
+- A suggestion for the checks or for the message of a commit is one request without tools, not a session
+  (`src/hq/bridge/proposal.rs`): it has no journal, no budget, and no draft. It asks for no reasoning, and asks
+  again with the effort of the Supervisor when the server refuses that. An answer that cannot be used goes back
+  to the model once. The text goes to the window, which saves nothing by itself.
+  - For the checks the request has names of files and the beginning of known manifests and GitHub workflows, but
+    no sources, no other hidden files, and nothing that Git ignores. The answer must be a valid table.
+  - For a message it has the last messages and the changes of the chosen files, 32 KB at most. Each file gets the
+    same share of that, so a lock file does not push the others out. The contents of files that hold secrets
+    stay out.
 - `run_checks` runs the saved commands in the workspace of the user, on their command only. It holds the
   canonical approval lock, since an integration changes the same files and may take them back. The result is
   kept in memory, and moves no task.
@@ -149,6 +153,50 @@ in [Desktop application](../desktop.md).
 - The changes "as they are now" are a diff from the tree the last run of the task started from, or from the
   base of the review, to a tree of the workspace. It is limited to the paths in the saved patch, computed on
   request, and stored nowhere.
+- The Git history is read on request (`src/hq/bridge/git.rs`), and is stored nowhere. A list goes on from the
+  commit it began with, so a new commit does not move it. The window names a commit by its whole ID, and the
+  bridge takes nothing else: Git would read other text as an option. The project state has the commit that is
+  checked out, which tells the window when to read again.
+- What Git does for the user (`src/hq/bridge/git/work.rs`) runs beside the loop of the bridge, one thing at a time,
+  and only after a command of the window. The project state has how far it is, and the reply comes at its end.
+- A commit, the end of a pull, and a switch to another branch hold the approval lock of the project. An
+  integration saves the index and puts it back, and takes its files back when the checks fail, so neither may
+  happen in the middle of it. A fetch and a push change no files and need no lock.
+- They also exclude a round of the scheduler, which copies the files of the project into the worktree of a task that
+  begins. That takes several commands of Git, and between them neither the files nor the commit may change.
+- Git takes ignored files for ones that nobody needs, and writes over them when another commit has them. So a pull and a
+  switch use `--no-overwrite-ignore`: `.env` is often ignored and has no other copy.
+- The window asks before a switch while a task is under way. The work of a task is merged by content into the files
+  that are there when it is accepted, whatever branch that is.
+- A new branch follows nothing (`--no-track`). One that follows the branch it began from would show its distance to
+  that one, and could not be pushed under its own name. A branch made for one of a server follows it.
+- A commit that is checked out without a branch is left only when a branch, a tag, or a server has it
+  (`src/hq/bridge/git/branches.rs`). Git would only print a warning that nobody sees.
+- A new worktree (`src/hq/bridge/git/worktrees.rs`) is not made inside of another one, where Git would list it among
+  the new files, nor where Ferrus keeps its data. When Git fails, the branch that was made for it is deleted.
+- A worktree is removed without `--force`. The bridge refuses the main one, the one the project is in, one with a
+  commit that nothing else has, and those of tasks: all that are in `worktrees/` of any project of the user,
+  since each worktree can be a project. One whose project has such folders stays too, or nothing would remove them,
+  and so does one with another worktree in it: when that is ignored, Git deletes it without a look.
+- The window has the bridge check a removal before it asks the user, and then ends the bridge of a project in that
+  folder and waits until it is gone (`desktop/src/app/worktrees.rs`). It looks for that project among the open ones,
+  not in the list of worktrees, which can be older.
+- The project state can be read without `ferrus.toml`, since the branch that is checked out may not have it.
+- The uncommitted files are compared through a copy of the index that also knows the new files
+  (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git would
+  read. The copy keeps the time of the index: with a later one Git misses a file that changed in the second of the
+  last commit and has the same size. The window sends each file back with the size and time it was listed with, and
+  the bridge refuses the commit when one is different: nobody commits what they have not seen.
+- A commit is `git commit --only` with the paths in its input, so the rest of the index stays. New files are added
+  to the index before it, and taken out again when it fails.
+- A pull is a fetch and `git merge --ff-only`. Whatever `pull.rebase` or `merge.autostash` say, it neither merges,
+  rebases, nor puts files aside. Stopping it waits until the files are whole. A push never forces, and does not
+  follow `push.default=matching`, which would send other branches.
+- Git runs in a session without a terminal (`configure_silent_command`), so that `ssh` cannot wait for an answer that
+  nobody can give, and is told to end before it is killed, so that it removes its locks. Its own words are shown
+  whole, without the credentials that an address can have.
+- Git writes every patch with the same options (`PATCH_OPTIONS` in `src/hq/bridge/changes.rs`), since the settings
+  of the user can change its form or start a program. It is stopped when a patch is longer than the window gets.
 - A conversation is archived with an empty file `archived` beside its journal, and deleted with its session
   directory. Its row in `runs` stays, and a run without a journal is not listed. The runs of tasks cannot
   be deleted this way: they are the record of their task.
@@ -206,8 +254,9 @@ in [Desktop application](../desktop.md).
 - `desktop/assets/logo.svg` is the logo. `icon.png` is the same picture at 824 of 1024 pixels, the grid of
   macOS icons. `desktop/bundle-macos.sh` makes the icon of `Ferrus.app` from it, and outside of the bundle
   the program sets it at startup. Change both together.
-- The changes of a task are drawn by the `Diff` of gpui-component, which draws only visible rows and
-  highlights in the background. A patch it cannot read is shown as plain text, never hidden.
+- Changes are drawn by `desktop/src/patch.rs`, those of a task as well as those of a commit. It uses the `Diff`
+  of gpui-component, which draws only visible rows and highlights in the background. A patch it cannot read is
+  shown as plain text, never hidden.
 - `desktop/src/comments.rs` has the cards and the buttons of all comments. In changes they are annotations of
   that `Diff`. In a file they stand beside the editor, which can mark lines and has no room between them.
   One comment is written at a time.

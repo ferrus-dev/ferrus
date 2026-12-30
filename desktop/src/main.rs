@@ -14,6 +14,7 @@ mod edit;
 mod files;
 mod fold;
 mod found;
+mod git;
 mod held;
 mod history;
 #[cfg(target_os = "macos")]
@@ -23,6 +24,7 @@ mod link;
 mod locate;
 mod milestones;
 mod models;
+mod patch;
 mod project;
 mod review;
 mod settings;

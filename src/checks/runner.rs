@@ -129,7 +129,7 @@ async fn run_command(
     };
     let Some((status, _, _)) = finished else {
         if let Some(family) = family {
-            family.end();
+            family.kill();
         }
         // It may have ended before what it left behind did.
         let _ = child.start_kill();
@@ -169,15 +169,15 @@ async fn stopped(stop: Option<&Cancellation>) {
     }
 }
 
-/// A command with everything it started.
-struct Family {
+/// A command with everything it started, when it leads a process group.
+pub(crate) struct Family {
     pid: u32,
     /// Windows ends all of them when it is closed. A command that is over already has none.
     _job: Option<HeadlessProcessGuard>,
 }
 
 impl Family {
-    fn of(child: &tokio::process::Child) -> Option<Self> {
+    pub(crate) fn of(child: &tokio::process::Child) -> Option<Self> {
         let pid = child.id()?;
         Some(Self {
             pid,
@@ -185,7 +185,13 @@ impl Family {
         })
     }
 
-    fn end(self) {
+    /// They may tidy up.
+    #[cfg(feature = "bridge")]
+    pub(crate) fn terminate(&self) {
+        platform::signal_process_group(self.pid, ShutdownSignal::Terminate);
+    }
+
+    pub(crate) fn kill(&self) {
         platform::signal_process_group(self.pid, ShutdownSignal::Kill);
     }
 }

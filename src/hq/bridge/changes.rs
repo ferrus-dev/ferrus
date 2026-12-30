@@ -12,6 +12,17 @@ use std::{
 /// Together with their names they fit an event.
 const FILES: usize = 50_000;
 
+/// How a patch is written, whatever the settings of the user say.
+pub(super) const PATCH_OPTIONS: [&str; 7] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "-M",
+    "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 /// Compare them with how they were before the work. Other work may have changed them as well.
 pub(super) async fn current(of: &Subject, root: PathBuf, data_dir: &Path) -> Result<Answer> {
     let (directory, base) = match of {
@@ -55,9 +66,7 @@ fn between(root: &Path, base: &str, paths: &[String]) -> Result<(String, bool)> 
 
     let now = crate::repository_graph::source::capture_worktree_tree(root)?;
     let mut arguments = vec!["--literal-pathspecs", "-c", "core.quotepath=false", "diff"];
-    arguments.extend(["--no-ext-diff", "--no-textconv", "--no-color", "-M"]);
-    // The settings of the user may say otherwise.
-    arguments.extend(["--no-relative", "--src-prefix=a/", "--dst-prefix=b/"]);
+    arguments.extend(PATCH_OPTIONS);
     arguments.extend([base, now.value(), "--"]);
     arguments.extend(paths.iter().map(String::as_str));
     let patch = git::output(root, &arguments)?;

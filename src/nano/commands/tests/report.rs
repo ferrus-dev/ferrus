@@ -351,3 +351,59 @@ fn text_is_cut_between_characters() {
         ("\u{44f}bc".into(), 4)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_output_of_an_old_command_can_be_read_without_running_it_again() {
+    use crate::nano::{
+        folding,
+        provider::{FinishReason, Message, ModelResponse},
+        tools::ToolCall,
+    };
+
+    let mut f = fixture("old-command", Limits::default());
+    let command = "echo ran >> runs; i=0; while [ $i -lt 100 ]; do echo line $i; i=$((i+1)); done";
+    let done = run(&mut f, "exec", json!({"command":command})).await;
+    let mut messages = vec![Message::User {
+        text: "The task".into(),
+    }];
+    for index in 0..7 {
+        let id = format!("provider-{index}");
+        messages.push(Message::Assistant {
+            response: ModelResponse {
+                finish: FinishReason::ToolCalls,
+                text: String::new(),
+                calls: vec![ToolCall {
+                    provider_call_id: id.clone(),
+                    name: "exec".into(),
+                    arguments: json!({"command":command}).to_string(),
+                }],
+                continuation: None,
+            },
+        });
+        messages.push(Message::Tool {
+            provider_call_id: id,
+            outcome: ToolOutcome::Success(done.clone()),
+        });
+    }
+
+    let mut sent = messages.clone();
+    folding::fold(&messages, folding::next(&messages, 0, 0, true), &mut sent).unwrap();
+    let Message::Tool {
+        outcome: ToolOutcome::Success(folded),
+        ..
+    } = &sent[2]
+    else {
+        panic!("{:?}", sent[2]);
+    };
+    assert_eq!(folded["kind"], "old_result");
+    let again = run(
+        &mut f,
+        "read_output",
+        json!({"handle":folded["stdout"]["handle"]}),
+    )
+    .await;
+    assert_eq!(again["text"], done["stdout"]["text"]);
+    let runs = std::fs::read_to_string(f.workspace.join("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+}

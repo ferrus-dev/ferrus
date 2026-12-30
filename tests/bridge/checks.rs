@@ -27,7 +27,7 @@ fn report(bridge: &mut Bridge, passed: bool) -> String {
 }
 
 /// A server that answers with these, in this order, and notes what it was asked.
-fn scripted(answers: Vec<Result<&'static str, u16>>) -> (String, mpsc::Receiver<Value>) {
+pub(super) fn scripted(answers: Vec<Result<&'static str, u16>>) -> (String, mpsc::Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let (asked, requests) = mpsc::channel();

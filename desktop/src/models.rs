@@ -16,7 +16,7 @@ use gpui_component::{
 pub const DEFAULT_LEVEL: &str = "default";
 /// Before a reasoning level, which says little alone.
 pub const REASONING: &str = "Reasoning: ";
-/// Between a model and its provider.
+/// Between a provider and its model.
 pub const ORIGIN_GAP: Pixels = px(6.);
 
 /// The models of each provider under its name.
@@ -69,11 +69,13 @@ impl SearchableListItem for Row {
 
     fn display_title(&self) -> Option<AnyElement> {
         let origin = self.origin.clone()?;
+        // Where both do not fit, the provider ends early.
         let title = div()
             .flex()
+            .min_w_0()
             .gap(ORIGIN_GAP)
-            .child(self.title.clone())
-            .child(div().opacity(0.6).child(origin));
+            .child(div().min_w_0().truncate().opacity(0.6).child(origin))
+            .child(div().flex_none().child(self.title.clone()));
         Some(title.into_any_element())
     }
 

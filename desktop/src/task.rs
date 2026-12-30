@@ -1,9 +1,10 @@
 //! One task: its text, the runs that worked on it, and what came out.
 
 use crate::{
-    changes::{self, Changes},
+    changes::Changes,
     fold::{self, Foldable, Folds},
     held::Unsaved,
+    patch,
     project::{Project, ask},
     theme::{COLUMN_WIDTH, Colors},
     ui,
@@ -209,7 +210,7 @@ impl TaskView {
             .enumerate()
             .map(|(index, file)| {
                 let path = file.path().clone();
-                changes::file_row(index, file, cx).on_click(cx.listener(move |_, _, _, cx| {
+                patch::file_row(index, file, cx).on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(OpenChanges(Some(path.clone())));
                 }))
             })
@@ -225,7 +226,7 @@ impl TaskView {
                 head.child(ui::badge(text, colors.amber, cx))
             })
             .when(!files.is_empty(), |head| {
-                head.child(changes::summary(&files, cx))
+                head.child(patch::summary(&files, cx))
             })
             .child(div().flex_1())
             .child(

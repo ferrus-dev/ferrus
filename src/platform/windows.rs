@@ -55,11 +55,19 @@ pub(crate) fn configure_headless_command(command: &mut StdCommand) {
     let _ = command;
 }
 
+#[cfg(feature = "bridge")]
+pub(crate) fn configure_silent_command(command: &mut StdCommand) {
+    configure_headless_command(command);
+}
+
 pub(crate) struct HeadlessProcessGuard(HANDLE);
 
 // SAFETY: the guard owns a Windows HANDLE and only closes it on drop.
 // Ownership can move across threads without violating handle semantics.
 unsafe impl Send for HeadlessProcessGuard {}
+
+// SAFETY: a shared guard gives no access to its handle.
+unsafe impl Sync for HeadlessProcessGuard {}
 
 impl Drop for HeadlessProcessGuard {
     fn drop(&mut self) {

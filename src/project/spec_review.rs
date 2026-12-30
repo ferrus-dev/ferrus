@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::git;
-use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "nano-openai")]
 const REVIEWED: &str = "spec_reviewed";
@@ -51,7 +50,7 @@ pub(crate) async fn keep_spec_base(
     tree: &str,
 ) -> Result<()> {
     let tasks = list_tasks_for_spec(spec_path).await?;
-    let (root, spec_path) = (root.to_path_buf(), spec_path.to_owned());
+    let (root, reference) = (root.to_path_buf(), base_ref(spec_path).await?);
     let (task_id, tree) = (task_id.to_owned(), tree.to_owned());
     tokio::task::spawn_blocking(move || {
         let is_first = delivered_patches(&root, &tasks)
@@ -59,7 +58,7 @@ pub(crate) async fn keep_spec_base(
             .all(|(other, _)| *other == task_id);
         // With earlier work this tree would hide it, and a review would not notice.
         if is_first {
-            git::output(&root, &["update-ref", &base_ref(&spec_path), &tree])?;
+            git::output(&root, &["update-ref", &reference.name, &tree])?;
         }
         Ok(())
     })
@@ -76,11 +75,13 @@ pub(crate) async fn spec_base(
     tasks: &[TaskRecord],
 ) -> Result<Option<String>> {
     let database_path = current_database_path().await?;
-    let (root, reference) = (root.to_path_buf(), base_ref(spec_path));
+    let (root, reference) = (root.to_path_buf(), base_ref(spec_path).await?);
     let tasks = tasks.to_vec();
     tokio::task::spawn_blocking(move || {
-        if let Some(tree) = tree_of(&root, &reference)? {
-            return Ok(Some(tree));
+        for name in [&reference.name, &reference.old] {
+            if let Some(tree) = tree_of(&root, name)? {
+                return Ok(Some(tree));
+            }
         }
 
         let delivered: Vec<_> = delivered_patches(&root, &tasks)
@@ -119,7 +120,6 @@ pub(crate) async fn existing_tree(root: &Path, tree: String) -> Result<Option<St
     tokio::task::spawn_blocking(move || tree_of(&root, &tree)).await?
 }
 
-#[cfg(feature = "nano-openai")]
 fn tree_of(root: &Path, revision: &str) -> Result<Option<String>> {
     let revision = format!("{revision}^{{tree}}");
     let arguments = [
@@ -166,12 +166,17 @@ fn first_baseline(connection: &Connection, delivered: &[String]) -> Result<Optio
 }
 
 pub(super) async fn forget_spec_base_best_effort(root: &Path, spec_path: &str) {
-    let (root, reference) = (root.to_path_buf(), base_ref(spec_path));
-    let forgotten = tokio::task::spawn_blocking(move || {
-        // Git succeeds when there is no such reference.
-        git::output(&root, &["update-ref", "-d", &reference])
-    });
-    if let Ok(Err(error)) = forgotten.await {
+    let forgotten = async {
+        let (root, reference) = (root.to_path_buf(), base_ref(spec_path).await?);
+        let forget = move || {
+            let kept = tree_of(&root, &reference.name)?;
+            let name = kept.map_or(&reference.old, |_| &reference.name);
+            // Git succeeds when there is no such reference.
+            git::output(&root, &["update-ref", "-d", name])
+        };
+        tokio::task::spawn_blocking(forget).await?
+    };
+    if let Err(error) = forgotten.await {
         warn!(
             ?error,
             spec_path, "failed to forget the project before a specification"
@@ -179,10 +184,10 @@ pub(super) async fn forget_spec_base_best_effort(root: &Path, spec_path: &str) {
     }
 }
 
-fn base_ref(spec_path: &str) -> String {
-    let digest = Sha256::digest(spec_path.replace('\\', "/").as_bytes());
-    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("refs/ferrus/specs/{name}")
+async fn base_ref(spec_path: &str) -> Result<Reference> {
+    let database_path = current_database_path().await?;
+    let data_dir = database_path.parent().unwrap_or(&database_path);
+    Ok(Reference::spec(data_dir, spec_path))
 }
 
 /// Why there is nothing to review for a specification, if there is not. It may still be worked on.

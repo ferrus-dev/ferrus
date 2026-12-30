@@ -64,6 +64,10 @@ is not needed. `FERRUS_BIN` selects a `ferrus` built with `--features bridge`.
 `install.sh` into a temporary folder. Its version is the one of `desktop/Cargo.toml`: keep it the same as in
 `Cargo.toml`.
 
+The bundle is signed with your Apple Development certificate, or ad hoc if there is none.
+`FERRUS_SIGN_IDENTITY` names another certificate, and `-` stands for ad hoc, as in a release: a certificate shows
+the name and email address of its owner to everybody who has the archive.
+
 Everybody who signs in with GitHub does so through one OAuth app, "Ferrus" of the organization `ferrus-dev`. Its
 client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the device flow needs no client secret.
 

@@ -69,11 +69,11 @@ natively. The states and transitions are in [Runtime state](design/runtime.md#ta
 | `src/legacy_state.rs` | Import of the legacy `STATE.json` |
 
 `desktop/src/` has the window: `app.rs` and `workspace.rs` for its frame, a file for each page, `usage.rs` for
-the statistics on two of them, `comments.rs` and `edit.rs` for the comments and the editor on the pages with
-changes and files, `assist.rs` and `assist/` for what a language server and a model for suggestions say in that
-editor, `indent.rs` for how it indents, `found.rs` for the places of a name, `settings.rs` and `settings/` for
-the settings, `chats.rs` for the conversations in the sidebar, `project.rs` and `link.rs` for the connection to
-the bridge, and `theme.rs` for the look.
+the statistics on two of them, `patch.rs` for changes of any origin, `comments.rs` and `edit.rs` for the
+comments and the editor on the pages with changes and files, `assist.rs` and `assist/` for what a language
+server and a model for suggestions say in that editor, `indent.rs` for how it indents, `found.rs` for the places
+of a name, `settings.rs` and `settings/` for the settings, `chats.rs` for the conversations in the sidebar,
+`project.rs` and `link.rs` for the connection to the bridge, and `theme.rs` for the look.
 
 `tests/` holds the integration tests and evaluation fixtures, `benches/` the graph benchmark,
 `examples/` the graph evaluation, and `scripts/` the repository checks.

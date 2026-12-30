@@ -61,6 +61,7 @@ pub(super) fn place(
     files: &[&str],
 ) -> (Vec<Comment>, Vec<Remark>) {
     let (mut placed, mut elsewhere) = (Vec::new(), Vec::new());
+    let now = crate::project::timestamp();
     for remark in remarks {
         let more = remark.end_line.unwrap_or_default();
         let more = more.saturating_sub(remark.line);
@@ -90,6 +91,7 @@ pub(super) fn place(
             quote: None,
             by: Author::Supervisor,
             note: remark.is_note(),
+            written_at: Some(now.clone()),
             sent: None,
         });
     }

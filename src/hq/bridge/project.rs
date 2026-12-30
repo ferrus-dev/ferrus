@@ -51,11 +51,12 @@ impl Projector {
     ) -> Result<ProjectState> {
         let tasks = runtime::list_tasks().await?;
         let runs = runtime::list_runs(RUNS).await?;
-        let (git, branch) = repository().await;
+        let Repository { git, branch, head } = repository().await;
         let settings = settings().await?;
         let mut state = ProjectState {
             git,
             branch,
+            head,
             queue_running,
             graph_enabled: settings.graph,
             has_checks: settings.checks,
@@ -227,9 +228,11 @@ struct Settings {
 }
 
 async fn settings() -> Result<Settings> {
-    let text = tokio::fs::read_to_string("ferrus.toml")
-        .await
-        .context("Cannot read ferrus.toml")?;
+    let text = match tokio::fs::read_to_string("ferrus.toml").await {
+        // The branch that is checked out may not have it. The user can still go to another one.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.context("Cannot read ferrus.toml")?,
+    };
     let graph = RepositoryGraphConfig::from_ferrus_toml(&text)?.enabled;
     // The queue refuses to start with other settings it cannot read, and says so.
     let config = Config::load().await.ok();
@@ -292,24 +295,43 @@ fn with_setting(
     Ok(document.to_string())
 }
 
-/// Whether the workspace is in a Git repository, and its branch once that has a commit.
-async fn repository() -> (bool, Option<String>) {
-    let Ok(output) = git(&["rev-parse", "--is-inside-work-tree", "--abbrev-ref", "HEAD"]).await
-    else {
-        return (false, None);
+#[derive(Default)]
+struct Repository {
+    /// Whether the workspace is in one.
+    git: bool,
+    /// Both are known once there is a commit.
+    branch: Option<String>,
+    head: Option<String>,
+}
+
+async fn repository() -> Repository {
+    let question = [
+        "rev-parse",
+        "--is-inside-work-tree",
+        "HEAD",
+        "--abbrev-ref",
+        "HEAD",
+    ];
+    let Ok(output) = git(&question).await else {
+        return Repository::default();
     };
     // Without a commit the command fails, after it has answered the first question.
     let text = String::from_utf8_lossy(&output.stdout);
     let mut lines = text.lines().map(str::trim);
-    let inside = lines.next() == Some("true");
-    let branch = lines
-        .next()
-        .filter(|name| output.status.success() && !name.is_empty() && *name != "HEAD");
-    (inside, branch.map(str::to_owned))
+    let git = lines.next() == Some("true");
+    let mut answer = || lines.next().filter(|_| output.status.success());
+    let (head, branch) = (answer(), answer());
+    Repository {
+        git,
+        branch: branch
+            .filter(|name| !name.is_empty() && *name != "HEAD")
+            .map(str::to_owned),
+        head: head.map(str::to_owned),
+    }
 }
 
 pub(super) async fn has_repository() -> bool {
-    repository().await.0
+    repository().await.git
 }
 
 /// An existing repository around the workspace is used as it is.

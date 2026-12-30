@@ -101,7 +101,11 @@ async fn executor_workspace_includes_uncommitted_canonical_changes() {
     );
     let baseline_tree = workspace.baseline_tree.as_deref().unwrap();
     let baseline_ref = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "refs/ferrus/baselines/t-001"])
+        .args([
+            "rev-parse",
+            "--verify",
+            "refs/ferrus/projects/runtime/baselines/t-001",
+        ])
         .output()
         .unwrap();
     assert!(baseline_ref.status.success());
@@ -300,7 +304,7 @@ async fn executor_workspace_starts_from_unborn_git_project() {
                 "show-ref",
                 "--verify",
                 "--quiet",
-                "refs/ferrus/baselines/t-unborn"
+                "refs/ferrus/projects/runtime/baselines/t-unborn"
             ])
             .status()
             .unwrap()
@@ -351,7 +355,11 @@ async fn executor_workspace_starts_from_unborn_git_project() {
     );
     assert!(
         std::process::Command::new("git")
-            .args(["update-ref", "-d", "refs/ferrus/baselines/t-unborn"])
+            .args([
+                "update-ref",
+                "-d",
+                "refs/ferrus/projects/runtime/baselines/t-unborn"
+            ])
             .status()
             .unwrap()
             .success()
@@ -372,7 +380,11 @@ async fn executor_workspace_starts_from_unborn_git_project() {
         "[mcp_servers.ferrus-executor]\ncommand = \"ferrus-updated\"\n"
     );
     let restored_ref = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "refs/ferrus/baselines/t-unborn"])
+        .args([
+            "rev-parse",
+            "--verify",
+            "refs/ferrus/projects/runtime/baselines/t-unborn",
+        ])
         .output()
         .unwrap();
     assert!(restored_ref.status.success());

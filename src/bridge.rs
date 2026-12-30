@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 mod code;
 mod comments;
 mod extensions;
+mod git;
 mod models;
 mod suggestions;
 
 pub use code::*;
 pub use comments::*;
 pub use extensions::*;
+pub use git::*;
 pub use models::*;
 pub use suggestions::*;
 
@@ -121,6 +123,61 @@ pub enum Command {
     ReadCurrentChanges {
         of: Subject,
     },
+    /// Commits of the current branch, the newest first.
+    ReadHistory {
+        /// To go on with a list, the commit it began with and how many it has.
+        #[serde(default)]
+        head: Option<String>,
+        #[serde(default)]
+        skip: usize,
+    },
+    ReadCommit {
+        id: String,
+    },
+    ReadUncommitted,
+    /// Have the Supervisor's model propose a message for a commit of these files. Nothing is committed.
+    SuggestMessage {
+        files: Vec<ChangedFile>,
+        /// What the user has already written.
+        written: String,
+    },
+    /// Commit these files as they were listed, and no others. The answer comes when Git is done, as
+    /// those to the next three do. [`ProjectState::git_work`] tells how far it is.
+    CommitFiles {
+        files: Vec<ChangedFile>,
+        message: String,
+    },
+    Fetch,
+    Pull,
+    Push,
+    ReadBranches,
+    /// Check out a branch. One of a server gets a branch here that follows it. The answer comes when
+    /// Git is done, as the next one does.
+    SwitchBranch {
+        to: GitName,
+    },
+    /// Make a branch and check it out. Without `from` it begins at the commit that is checked out.
+    CreateBranch {
+        name: String,
+        from: Option<GitName>,
+    },
+    ReadWorktrees,
+    /// Make a folder with a branch checked out in it. The answer comes when Git is done, as the next
+    /// one does.
+    CreateWorktree {
+        path: String,
+        start: WorktreeStart,
+    },
+    /// Whether the next one would do it. An error says why not.
+    CheckRemoval {
+        path: String,
+    },
+    /// Delete the folder. The branch stays.
+    RemoveWorktree {
+        path: String,
+    },
+    /// Have Git stop what it is doing.
+    StopGit,
     ReadComments {
         on: Subject,
     },
@@ -410,6 +467,27 @@ pub enum Answer {
     Review {
         review: ReviewDetails,
     },
+    History {
+        history: GitHistory,
+    },
+    Commit {
+        commit: CommitDetails,
+    },
+    Uncommitted {
+        changes: Uncommitted,
+    },
+    Branches {
+        branches: Branches,
+    },
+    Worktrees {
+        worktrees: Worktrees,
+    },
+    /// What Git has done, in a sentence.
+    GitDone {
+        text: String,
+        /// The user has stopped it before it was done.
+        stopped: bool,
+    },
     Comments {
         comments: Vec<Comment>,
     },
@@ -441,7 +519,7 @@ pub enum Answer {
     Completions {
         items: Vec<Completion>,
     },
-    /// What follows at the cursor. Empty when there is nothing to say.
+    /// What follows at the cursor, empty when there is nothing to say, or the message for a commit.
     Suggestion {
         text: String,
     },
@@ -481,6 +559,9 @@ pub struct ProjectState {
     /// Whether the workspace is in a Git repository. Tasks need one for their worktrees.
     pub git: bool,
     pub branch: Option<String>,
+    /// The commit that is checked out.
+    pub head: Option<String>,
+    pub git_work: Option<GitWork>,
     pub queue_running: bool,
     /// The repository graph helps Nano to find code. Nothing depends on it.
     pub graph_enabled: bool,

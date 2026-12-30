@@ -25,7 +25,14 @@ open desktop/target/Ferrus.app
 ```
 
 It contains the window and the `ferrus` it starts for each project, and does not touch an installed one.
-It is neither signed with a developer certificate nor notarized.
+It is not notarized. The script signs it with your Apple Development certificate if you have one, which spares you
+[a question of the Keychain](#settings) after each build:
+
+1. Add your Apple ID to the accounts in the settings of Xcode. A free one will do.
+2. Choose "Manage Certificates..." there, and add an "Apple Development" certificate.
+3. `security find-identity -v -p codesigning` lists it. If it does not, the certificate of Apple between yours and
+   the root is missing: install "Worldwide Developer Relations - G3" from
+   [Apple](https://www.apple.com/certificateauthority/).
 
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
@@ -235,7 +242,8 @@ number lead from one to the next. Two buttons below the changes send them, for a
   one session.
 
 Either task belongs to the specification of what you commented on, unless that one is archived. A sent
-comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one.
+comment stays at its lines, and leads to the task or the conversation. "Write again" makes it a new one. Comments
+and answers have the date and time when they were written.
 
 A comment sent to Nano shows how far its task is, and then the answer of Nano below it:
 
@@ -355,6 +363,91 @@ same milestone.
 - Closing the window stops the agents it started, after a question if any is working. Unfinished
   tasks stay in the queue.
 
+## Git
+
+**Git** in the sidebar has the commits of the current branch, the newest first, each with its author, date, and
+the branches and tags that are there. A click on one shows its whole message and what it changed. The history of a
+folder inside of a repository is that of the whole repository.
+
+- Above the list is the branch, and how far it is from the branch of the server that it follows. This is what Git
+  learned when it asked the server last. "not pushed" marks the commits that are missing there.
+- A merge shows what it brought to its branch: the changes since its first parent.
+- What you do in a terminal appears here when you come back to the window. The button with the two arrows reads
+  everything again.
+
+### Commit
+
+"Changes that are not committed" leads to the files that differ from the last commit, new ones included, with
+their changes beside them. All are chosen at first. Take out those that are not for this commit, write a message,
+and press "Commit".
+
+- "Suggest" has the model of the Supervisor write the message, in one short request with reasoning off. It gets the
+  names of the chosen files, what changed in them, and your last five messages, whose language and form it follows.
+  - If you have begun a message, it goes on from there: `fix(store):` is enough to say what you want.
+  - The message replaces the text in the field, and nothing is committed until you do it.
+  - Of many changes it gets the first lines of each file. Of files that hold secrets, such as `.env`, `*.pem`, and
+    `*.key`, it gets only the names.
+- The chosen files are committed as they are on the disk, whole. What you have staged in a terminal does not matter,
+  and stays staged when you leave it out here.
+- A file that has changed since the page showed it is not committed. The page shows it anew, and you decide again.
+- The hooks of the repository run as they do in a terminal. When one refuses, its words are shown.
+
+### Fetch, pull, and push
+
+Ferrus asks the server only when you press one of these buttons.
+
+- **Fetch** learns what is new there. Your files stay as they are.
+- **Pull** fetches, and brings your branch and files to where the server is. It does not merge: when both sides have
+  commits of their own it says so and changes nothing, and you merge or rebase in a terminal. Neither does it
+  touch a file that you have changed or that Git ignores, such as `.env`: when the server has another version of it,
+  commit yours or move it away first.
+- **Push** sends the commits of the current branch, and of no other. A new branch gets a branch of the same name
+  on the server. Ferrus never forces a push.
+
+Git uses the sign-in that it has: an SSH key of your agent, or its credential helper. Ferrus never asks for a
+password. When the server does not accept you, fetch once in a terminal.
+
+### Branches
+
+"Branches" lists those of the repository, the last changed first, and below them those of the server that you do
+not have yet. The list of the server is as old as the last fetch.
+
+- **Switch** checks a branch out. For one of the server it makes a branch here that follows it. A branch that
+  another worktree has checked out cannot be used here, and its row says where it is.
+- **Create and switch** makes a new branch. It begins where you are now, or at the branch whose "New from it" you
+  pressed. It follows nothing until you push it, which gives it a branch of its own name on the server.
+- Files that you have not committed come along. When the other branch has another version of one of them, or of a file
+  that Git ignores, Git says so and nothing changes.
+- When Nano has begun a task, the window asks first. The task goes on with the files it began with, and its changes come
+  to the branch that is checked out when it is done.
+- A branch without `ferrus.toml` can be looked at and changed, but Nano cannot work on tasks there.
+
+### Worktrees
+
+A worktree is another folder of the same repository, with another branch checked out. "Worktrees" lists them, and
+makes a new one, so that you can work on two branches at once.
+
+- **Create** takes the name of a branch. One that exists is checked out in the new folder, and one of the server
+  gets a branch here that follows it. Any other name makes a new branch, which begins where you are now or, when
+  Git knows it, at the main branch of the server. A branch can only be in one worktree.
+- The folder is beside the main one, as `<repository>-<branch>`, unless you choose another place. Files that Git
+  ignores, such as `.env`, are not in it.
+- **Open** has the folder as a project of its own in the sidebar, after the same question as
+  "Add a project". Its tasks, chats, and model servers are its own as well: add a server in its settings first.
+- **Remove** deletes the folder, also what Git ignores in it, and leaves the branch. The window asks first. A folder
+  with something that is not committed stays, and so does one whose project is at work or has text of yours
+  that is not saved. The window only knows the projects that are open in it: end a `ferrus` that runs there in a
+  terminal yourself.
+- **Forget** is for a folder that was deleted or moved in another way. Git takes it out of its list.
+- The folders in which Nano works on tasks are listed too, without buttons. Ferrus removes them itself.
+- A worktree that was locked in a terminal can be opened, and has to be unlocked there before it can go.
+
+### One thing at a time
+
+"Stop" ends what Git is doing, except while it is changing your files, which takes a moment. A commit, a pull, or
+another branch has to wait while Ferrus integrates a task, runs the checks in your files, or copies them for a new
+task. New tasks wait for Git as well. Tasks that run in their own worktrees are not disturbed.
+
 ## Usage
 
 The page of a task and the page of a specification show what Nano used: input and output tokens,
@@ -365,8 +458,8 @@ counts its tasks and the conversations that wrote, prepared, reviewed, and archi
 
 - What filled the requests: the descriptions of the tools, the instructions of Nano, the task, the answers
   of the model, its reasoning, and the results of each tool. Every request sends the whole history again,
-  so the same text counts many times. A server reports only the sum, and the window divides it by the
-  length of the text.
+  so the same text counts many times, until Nano takes [old results](ferrus-nano/ferrus-nano-compaction.md#old-results)
+  out. A server reports only the sum, and the window divides it by the length of the text.
 - Each run of the task, or each part of the work on the specification.
 
 Some numbers depend on the server and the settings:
@@ -393,8 +486,10 @@ Some numbers depend on the server and the settings:
 
 - Providers belong to one project. Another project has its own.
 - Everything about them is stored encrypted: addresses, keys, and the lists of models. On macOS the key for that
-  is in your Keychain, under "Ferrus". macOS asks before a new build of the application may read it; choose
-  "Always Allow". On other systems it is in `~/.ferrus/vault.key`, readable only by you.
+  is in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
+  "Allow" is for one time only. It asks again after an update, unless you
+  [build the application with a certificate](#build-from-source). On other systems it is in
+  `~/.ferrus/vault.key`, readable only by you.
 - The window shows that there is a key, never the key itself. A key is for one address: saving another address
   without a new key removes it.
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider

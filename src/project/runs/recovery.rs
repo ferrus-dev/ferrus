@@ -113,7 +113,8 @@ pub async fn pin_executor_baseline_tree(
     task_id: &str,
     baseline_tree: &str,
 ) -> Result<()> {
-    let baseline_ref = executor_baseline_ref(task_id);
+    let data_dir = current_project_data_dir().await?;
+    let baseline_ref = Reference::baseline(&data_dir, task_id).name;
     let output = Command::new("git")
         .arg("-C")
         .arg(project_root)
@@ -141,7 +142,8 @@ pub async fn remove_executor_baseline(
     data_dir: &Path,
     task_id: &str,
 ) -> Result<()> {
-    let baseline_ref = executor_baseline_ref(task_id);
+    let reference = Reference::baseline(data_dir, task_id);
+    let baseline_ref = reference.name;
     let exists = Command::new("git")
         .stdin(std::process::Stdio::null())
         .arg("-C")
@@ -175,6 +177,16 @@ pub async fn remove_executor_baseline(
         .join("worktrees")
         .join(BASELINE_WORKTREE_METADATA_DIR)
         .join(format!("{task_id}.txt"));
+    if let Ok(tree) = tokio::fs::read_to_string(&metadata_path).await {
+        // Git removes it only when it has this tree, and so belongs to this task.
+        let _ = Command::new("git")
+            .stdin(std::process::Stdio::null())
+            .arg("-C")
+            .arg(project_root)
+            .args(["update-ref", "-d", &reference.old, tree.trim()])
+            .output()
+            .await;
+    }
     match tokio::fs::remove_file(&metadata_path).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -189,10 +201,6 @@ pub async fn remove_executor_baseline(
     }
 
     Ok(())
-}
-
-pub(super) fn executor_baseline_ref(task_id: &str) -> String {
-    format!("{BASELINE_REF_PREFIX}/{task_id}")
 }
 
 pub async fn recover_orphaned_worktrees() -> Result<usize> {

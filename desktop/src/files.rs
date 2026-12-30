@@ -57,10 +57,13 @@ pub struct Files {
     left: BTreeMap<u64, Position>,
     /// The places of a name, below the file.
     found: Option<(Entity<FoundList>, Subscription)>,
-    /// The tasks and how far they were when the files were read: work changes files.
-    seen: Vec<(String, String)>,
+    /// How it was when the files were read.
+    seen: Work,
     _events: Vec<Subscription>,
 }
+
+/// What changes files: another commit, and the tasks with how far they are.
+type Work = (Option<String>, Vec<(String, String)>);
 
 impl Unsaved for EditFile {
     fn has_unsaved_text(&self, cx: &App) -> bool {
@@ -76,7 +79,7 @@ impl Files {
         let _events = vec![
             cx.observe(&comments, |_, _, cx| cx.notify()),
             cx.observe_in(&project, window, |this, _, window, cx| {
-                if this.paths.is_some() && this.tasks(cx) != this.seen {
+                if this.paths.is_some() && this.work(cx) != this.seen {
                     this.refresh(window, cx);
                 }
             }),
@@ -105,7 +108,7 @@ impl Files {
             number: 0,
             left: BTreeMap::new(),
             found: None,
-            seen: Vec::new(),
+            seen: Work::default(),
             _events,
         }
     }
@@ -180,17 +183,22 @@ impl Files {
         self.comments.read(cx).has_draft(cx) || self.files.unsaved(cx).next().is_some()
     }
 
-    fn tasks(&self, cx: &App) -> Vec<(String, String)> {
-        let state = self.project.read(cx).state.as_ref();
-        let tasks = state.iter().flat_map(|state| &state.tasks);
-        tasks
-            .map(|task| (task.id.clone(), task.status.clone()))
-            .collect()
+    pub fn unsaved_files<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a SharedString> {
+        self.files.unsaved(cx)
+    }
+
+    fn work(&self, cx: &App) -> Work {
+        let Some(state) = self.project.read(cx).state.as_ref() else {
+            return Work::default();
+        };
+        let tasks = state.tasks.iter();
+        let tasks = tasks.map(|task| (task.id.clone(), task.status.clone()));
+        (state.head.clone(), tasks.collect())
     }
 
     /// Read what may have changed since the page was shown.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.seen = self.tasks(cx);
+        self.seen = self.work(cx);
         let comments = self.comments.clone();
         let revision = comments.read(cx).revision();
         ask(

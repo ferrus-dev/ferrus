@@ -215,6 +215,11 @@ impl Replay {
                         == self.summary.as_ref(),
                     "Context projection does not match the compacted history"
                 );
+                ensure!(
+                    preparation.folded
+                        >= self.projection.as_ref().map_or(0, |before| before.folded),
+                    "A folded result came back"
+                );
                 self.projection = Some(preparation.clone());
             }
             SessionEvent::ContextComposed { composition } => {

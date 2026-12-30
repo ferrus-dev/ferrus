@@ -93,8 +93,12 @@ pub(super) async fn task_baseline_tree(
     task_id: &str,
     require_pinned: bool,
 ) -> Result<String> {
-    let baseline_ref = format!("refs/ferrus/baselines/{task_id}");
-    match resolve_tree(project_root, &baseline_ref).await {
+    let data_dir = crate::project::current_project_data_dir().await?;
+    let reference = crate::project::Reference::baseline(&data_dir, task_id);
+    if let Ok(tree) = resolve_tree(project_root, &reference.name).await {
+        return Ok(tree);
+    }
+    match resolve_tree(project_root, &reference.old).await {
         Ok(tree) => Ok(tree),
         Err(error) if require_pinned => {
             Err(error).context("Pinned task baseline tree is unavailable")
@@ -492,12 +496,12 @@ pub(super) async fn tree_without_paths(
 
 pub(super) static TEMPORARY_INTEGRATION_INDEX_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(super) struct TemporaryIntegrationIndex {
+pub(crate) struct TemporaryIntegrationIndex {
     pub(super) path: PathBuf,
 }
 
 impl TemporaryIntegrationIndex {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let sequence = TEMPORARY_INTEGRATION_INDEX_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -511,7 +515,7 @@ impl TemporaryIntegrationIndex {
         }
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }

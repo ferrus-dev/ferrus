@@ -11,7 +11,8 @@ The append-only journal retains original model responses and tool outcomes. A se
 `context_prepared` record stores host observations and the exact replacements used for the next
 request. Commit succeeds before inference starts. Pure replay can reconstruct that projection
 without querying a provider, filesystem, graph, or tool. User constraints, assistant messages,
-opaque provider continuations, failed tools, and non-retrieval results are never replaced.
+opaque provider continuations, failed tools, and non-retrieval results are never replaced here.
+[Old results](ferrus-nano-compaction.md#old-results) leave the requests by a rule of their own.
 
 Evidence handles bind project, task, run, workspace, repository snapshot and task baseline/overlay,
 and, where returned, memory revision and exact-pair cross-domain links. They retain source paths,

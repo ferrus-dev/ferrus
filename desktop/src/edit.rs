@@ -217,6 +217,10 @@ impl EditFile {
         }
     }
 
+    pub fn path(&self) -> &SharedString {
+        &self.path
+    }
+
     pub fn is_changed(&self, cx: &App) -> bool {
         let file = self.file.as_ref();
         file.is_some_and(|(text, _)| self.editor.read(cx).value() != *text)

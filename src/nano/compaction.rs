@@ -40,7 +40,8 @@ pub(crate) struct Projection {
     pub changed_from: Option<usize>,
 }
 
-fn retrievable(name: &str) -> bool {
+/// Whether the same call gives the same evidence again, and does nothing else.
+pub(super) fn retrievable(name: &str) -> bool {
     matches!(
         name,
         "read_file"

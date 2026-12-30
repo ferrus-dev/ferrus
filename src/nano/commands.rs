@@ -289,11 +289,11 @@ impl<B: ExecutionBackend> Commands<B> {
             backend: self.backend.kind().into(),
             completion: Completion::Unknown,
             stdout: OutputRef {
-                handle: format!("{id}-stdout"),
+                handle: output_handle(&id, "stdout"),
                 bytes: 0,
             },
             stderr: OutputRef {
-                handle: format!("{id}-stderr"),
+                handle: output_handle(&id, "stderr"),
                 bytes: 0,
             },
             output_complete: false,
@@ -504,6 +504,11 @@ pub(super) fn is_tool(name: &str) -> bool {
         name,
         "exec" | "read_process" | "stop_process" | "read_output"
     )
+}
+
+/// What `read_output` finds the whole output of a command by.
+pub(super) fn output_handle(process_id: &str, stream: &str) -> String {
+    format!("{process_id}-{stream}")
 }
 
 fn unknown_process() -> ToolError {

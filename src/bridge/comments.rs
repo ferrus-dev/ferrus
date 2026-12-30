@@ -31,6 +31,9 @@ pub struct Comment {
     /// A remark for the user to know, which is not sent.
     #[serde(default)]
     pub note: bool,
+    /// When it got this text. Comments from before this was kept have none, see [`Comment::time`].
+    #[serde(default)]
+    pub written_at: Option<String>,
     /// `None` until it is sent.
     pub sent: Option<Sent>,
 }
@@ -38,6 +41,17 @@ pub struct Comment {
 impl Comment {
     /// How many of its lines a comment on a file keeps.
     pub const QUOTED: usize = 40;
+
+    /// When it was written, as far as that is known.
+    pub fn time(&self) -> Option<String> {
+        // The window has always made the ID of a new comment from the time, in microseconds.
+        let from_id = || {
+            let micros = self.id.strip_prefix("c-")?.parse().ok()?;
+            let time = chrono::DateTime::from_timestamp_micros(micros)?;
+            Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        self.written_at.clone().or_else(from_id)
+    }
 
     /// Whether it waits to be sent.
     pub fn is_open(&self) -> bool {
@@ -110,6 +124,9 @@ pub struct CommentReply {
     pub text: Option<String>,
     /// Nano wrote one text about all comments of the task.
     pub is_shared: bool,
+    /// When Nano handed the work over.
+    #[serde(default)]
+    pub written_at: Option<String>,
     /// The files that the whole task changed. `None` when that is not known.
     pub changed: Option<Vec<String>>,
 }
@@ -162,6 +179,7 @@ mod tests {
             quote: Some("  one();\n  two();".into()),
             by: Author::User,
             note: false,
+            written_at: None,
             sent: None,
         };
         let place = |text: &str| comment.place_in(text);
@@ -177,5 +195,25 @@ mod tests {
         assert_eq!((comment.start, comment.end), (line(4), line(5)));
         assert!(!comment.follow("nothing"));
         assert_eq!(comment.start, line(4));
+    }
+
+    #[test]
+    fn an_older_comment_has_its_time_in_the_id() {
+        let read = |id: &str, more: &str| {
+            let line = r#"{"before":false,"number":1}"#;
+            let text = format!(
+                r#"{{"id":"{id}","path":"a.rs","start":{line},"end":{line},"text":"Why?","sent":null{more}}}"#
+            );
+            serde_json::from_str::<Comment>(&text).unwrap().time()
+        };
+        let time = |time: &str| Some(time.to_owned());
+        assert_eq!(read("c-1766910458000000", ""), time("2025-12-28T08:27:38Z"));
+        assert_eq!(read("r-1", ""), None);
+        assert_eq!(read("c-new", ""), None);
+        let known = r#","written_at":"2026-12-29T09:00:00Z""#;
+        assert_eq!(
+            read("c-1766910458000000", known),
+            time("2026-12-29T09:00:00Z")
+        );
     }
 }

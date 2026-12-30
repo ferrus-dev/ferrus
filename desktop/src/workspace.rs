@@ -5,6 +5,10 @@ use crate::{
     chats,
     comments::{Comments, DiscussComments, OpenDiscussion, OpenTaskChanges},
     files::Files,
+    git::{
+        Git, branches::BranchesView, commit::CommitView, uncommitted::UncommittedView,
+        worktrees::WorktreesView,
+    },
     held::Held,
     history::View,
     milestones::{OpenChecks, StartMilestones},
@@ -28,6 +32,8 @@ use gpui::{
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+mod git;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Tasks,
@@ -40,6 +46,11 @@ pub enum Page {
     Review,
     WriteSpec,
     Files,
+    Git,
+    Commit,
+    Uncommitted,
+    Branches,
+    Worktrees,
     Chat,
     Settings,
 }
@@ -55,6 +66,11 @@ pub struct Workspace {
     task: Held<TaskView>,
     review: Held<ReviewView>,
     pub files: Entity<Files>,
+    git: Entity<Git>,
+    commit: Option<Entity<CommitView>>,
+    uncommitted: Entity<UncommittedView>,
+    branches: Entity<BranchesView>,
+    worktrees: Entity<WorktreesView>,
     /// Whether the sidebar lists the archived conversations.
     pub archived_open: bool,
     /// The conversation whose menu is open.
@@ -70,6 +86,10 @@ impl Workspace {
         let write = cx.new(|cx| WriteSpec::new(project.clone(), window, cx));
         let chat = cx.new(|cx| Chat::new(project.clone(), window, cx));
         let files = cx.new(|cx| Files::new(project.clone(), window, cx));
+        let git = cx.new(|cx| Git::new(project.clone(), window, cx));
+        let uncommitted = cx.new(|cx| UncommittedView::new(project.clone(), window, cx));
+        let branches = cx.new(|cx| BranchesView::new(project.clone(), window, cx));
+        let worktrees = cx.new(|cx| WorktreesView::new(project.clone(), window, cx));
         let comments = files.read(cx).comments.clone();
         let mut _subscriptions = vec![
             cx.observe(&project, |_, _, cx| cx.notify()),
@@ -140,6 +160,14 @@ impl Workspace {
             cx.observe(&files, |_, _, cx| cx.notify()),
         ];
         _subscriptions.extend(Self::comment_events(&comments, window, cx));
+        _subscriptions.extend(Self::git_events(
+            &git,
+            &uncommitted,
+            &branches,
+            &worktrees,
+            window,
+            cx,
+        ));
         // The page a project opens with.
         specs.update(cx, |specs, cx| specs.read(window, cx));
         Self {
@@ -153,6 +181,11 @@ impl Workspace {
             task: Held::default(),
             review: Held::default(),
             files,
+            git,
+            commit: None,
+            uncommitted,
+            branches,
+            worktrees,
             archived_open: false,
             chat_menu: None,
             spec: None,
@@ -173,6 +206,16 @@ impl Workspace {
                 review.map_or(View::Specs, View::Review)
             }
             Page::Files => View::Files(self.files.read(cx).stay()),
+            Page::Git => View::Git,
+            Page::Commit => {
+                let commit = self.commit.as_ref();
+                commit.map_or(View::Git, |view| {
+                    View::Commit(view.read(cx).id().to_string())
+                })
+            }
+            Page::Uncommitted => View::Uncommitted,
+            Page::Branches => View::Branches,
+            Page::Worktrees => View::Worktrees,
             Page::Specs => View::Specs,
             Page::Spec => spec.map_or(View::Specs, View::Spec),
             Page::WriteSpec => View::WriteSpec,
@@ -208,6 +251,11 @@ impl Workspace {
                         .update(cx, |files, cx| files.return_to(&stay, window, cx));
                 }
             }
+            View::Git => self.open_git(window, cx),
+            View::Commit(id) => self.open_commit(id, window, cx),
+            View::Uncommitted => self.open_uncommitted(window, cx),
+            View::Branches => self.open_branches(window, cx),
+            View::Worktrees => self.open_worktrees(window, cx),
             View::Specs => self.open_specs(window, cx),
             View::Spec(path) => {
                 self.hold_spec(path, window, cx);
@@ -288,6 +336,7 @@ impl Workspace {
     /// Whether closing the project would lose text of the user.
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
         self.write.read(cx).is_changed(cx)
+            || self.uncommitted.read(cx).has_unsaved_text(cx)
             || self.files.read(cx).has_unsaved_text(cx)
             || self.task.unsaved(cx).next().is_some()
             || self.review.unsaved(cx).next().is_some()
@@ -601,6 +650,24 @@ impl Workspace {
                 crumbs.push(("changes".into(), None));
             }
             Page::Files => crumbs.push(("files".into(), None)),
+            Page::Git => crumbs.push(("git".into(), None)),
+            Page::Uncommitted => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                crumbs.push(("changes".into(), None));
+            }
+            Page::Branches => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                crumbs.push(("branches".into(), None));
+            }
+            Page::Worktrees => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                crumbs.push(("worktrees".into(), None));
+            }
+            Page::Commit => {
+                crumbs.push(("git".into(), Some(Page::Git)));
+                let commit = self.commit.as_ref();
+                crumbs.extend(commit.map(|view| (view.read(cx).short_id(), None)));
+            }
             Page::Review => {
                 crumbs.push(("specifications".into(), Some(Page::Specs)));
                 let review = self.review.view().and_then(|view| view.read(cx).spec());
@@ -676,6 +743,7 @@ impl Workspace {
                         .hover(|crumb| crumb.text_color(colors.bright))
                         .on_click(cx.listener(move |this, _, window, cx| match page {
                             Page::Specs => this.open_specs(window, cx),
+                            Page::Git => this.open_git(window, cx),
                             page => this.show(page, cx),
                         })),
                     _ => crumb,
@@ -782,6 +850,14 @@ impl Render for Workspace {
                 None => self.specs.clone().into_any_element(),
             },
             (None, Page::Files) => self.files.clone().into_any_element(),
+            (None, Page::Git) => self.git.clone().into_any_element(),
+            (None, Page::Uncommitted) => self.uncommitted.clone().into_any_element(),
+            (None, Page::Branches) => self.branches.clone().into_any_element(),
+            (None, Page::Worktrees) => self.worktrees.clone().into_any_element(),
+            (None, Page::Commit) => match &self.commit {
+                Some(view) => view.clone().into_any_element(),
+                None => self.git.clone().into_any_element(),
+            },
         }
     }
 }

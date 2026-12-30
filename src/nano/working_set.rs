@@ -25,6 +25,9 @@ pub(super) fn identity(value: &impl Serialize) -> Result<String> {
 pub(crate) struct Preparation {
     pub replacements: Vec<Replacement>,
     pub observations: Vec<Value>,
+    /// The message before which old results are folded, or zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folded: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<super::compaction::Projection>,
 }
@@ -34,6 +37,10 @@ pub(crate) struct Preparation {
 pub(crate) struct Replacement {
     pub message: usize,
     pub value: Value,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl Preparation {
@@ -86,6 +93,8 @@ impl Preparation {
             };
             *value = replacement.value.clone();
         }
+
+        super::folding::fold(messages, self.folded, &mut result)?;
 
         // Provider-neutral user content, explicitly identified as untrusted host
         // evidence. Never synthesize an assistant tool-call/result pair.

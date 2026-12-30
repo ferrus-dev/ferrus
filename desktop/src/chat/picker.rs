@@ -13,7 +13,7 @@ use gpui_component::{
 
 const TEXT: Pixels = px(12.);
 /// The arrow of the list, and the space around the text.
-const FRAME: Pixels = px(34.);
+const FRAME: Pixels = px(38.);
 const LONGEST: Pixels = px(360.);
 
 pub struct ModelPicker {

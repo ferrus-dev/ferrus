@@ -36,7 +36,6 @@ const LOCAL_PROJECT_TOML: &str = ".ferrus/project.toml";
 const CURRENT_TASK_ID: &str = "current";
 const CURRENT_TASK_PATH: &str = ".ferrus/TASK.md";
 const BASELINE_WORKTREE_METADATA_DIR: &str = ".baseline-trees";
-const BASELINE_REF_PREFIX: &str = "refs/ferrus/baselines";
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -477,6 +476,9 @@ impl DoctorReport {
         self.checks.iter().any(|check| !check.ok)
     }
 }
+
+mod references;
+pub(crate) use references::Reference;
 
 mod registry;
 pub use registry::*;

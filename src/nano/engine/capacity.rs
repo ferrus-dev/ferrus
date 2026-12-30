@@ -110,6 +110,12 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         Ok(Err(LimitKind::ContextTokens))
     }
 
+    /// The message before which old results are folded in the next request.
+    pub(super) fn next_fold(&self, messages: &[Message], at_once: bool) -> usize {
+        let summarized = self.summary.as_ref().map_or(0, |old| old.retained_from);
+        folding::next(messages, self.folded, summarized, at_once)
+    }
+
     /// Whether a quarter of what a request may have is free, so that the next summary is some turns away.
     fn leaves_room(
         &self,
@@ -402,15 +408,18 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         messages.push(Message::User { text: text.into() });
         let prefix = compaction::prefix_len(&messages)
             .map_err(|_| EndReason::Limit(LimitKind::ContextBytes))?;
+        let mut base = messages.clone();
+        folding::fold(&messages, self.next_fold(&messages, true), &mut base)
+            .map_err(|_| EndReason::Limit(LimitKind::ContextBytes))?;
         let mut projection = Projection::deterministic(
-            &messages,
+            &base,
             self.summary
                 .as_ref()
                 .map_or(prefix, |summary| summary.retained_from),
         );
         projection.summary = self.summary.clone();
         let projected = projection
-            .apply(&messages)
+            .apply(&base)
             .map_err(|_| EndReason::Limit(LimitKind::ContextBytes))?;
         let remaining = self.limits.tokens_left(&self.budget);
         let window = self
@@ -430,7 +439,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
             Ok(_) => Ok(()),
             Err(limit) => self
                 .plan_compaction(
-                    &messages,
+                    &base,
                     &messages,
                     Some(messages.len() - 1),
                     &descriptors,

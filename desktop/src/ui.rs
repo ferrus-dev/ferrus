@@ -138,9 +138,19 @@ pub fn status_color(status: &str, cx: &App) -> Hsla {
     }
 }
 
+/// The present time as Ferrus stores it.
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 /// A stored UTC time as the user's clock shows it.
 pub fn short_time(timestamp: &str) -> String {
     local_time(timestamp, "%d %b, %H:%M")
+}
+
+/// For what may be years old.
+pub fn long_time(timestamp: &str) -> String {
+    local_time(timestamp, "%d %b %Y, %H:%M")
 }
 
 pub fn short_date(timestamp: &str) -> String {

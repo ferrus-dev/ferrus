@@ -14,6 +14,14 @@ pub enum View {
     Review(String),
     /// The files of the project, and the one that is open.
     Files(Option<Stay>),
+    /// The commits of the project.
+    Git,
+    /// One of them, by its ID.
+    Commit(String),
+    /// The files that are not committed yet.
+    Uncommitted,
+    Branches,
+    Worktrees,
     Specs,
     Spec(String),
     /// A specification being written by hand.
@@ -88,9 +96,17 @@ impl History {
 
     /// A conversation is gone for good, and nothing leads to it any more.
     pub fn forget_chat(&mut self, project: &str, run_id: &str) {
-        let gone = |place: &Place| {
+        self.forget(|place| {
             place.project == project && matches!(&place.view, View::Chat(id) if id == run_id)
-        };
+        });
+    }
+
+    /// The same for a project.
+    pub fn forget_project(&mut self, project: &str) {
+        self.forget(|place| place.project == project);
+    }
+
+    fn forget(&mut self, gone: impl Fn(&Place) -> bool) {
         let (places, at) = (std::mem::take(&mut self.places), self.at);
         self.at = 0;
         for (index, place) in places.into_iter().enumerate() {

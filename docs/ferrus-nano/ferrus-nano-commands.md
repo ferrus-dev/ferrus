@@ -36,6 +36,8 @@ request to the model. Each request sends the whole history again, which makes ex
   repeated call, so it does not use the `no_progress` budget. The time limit of the command bounds it.
 - Of each stream, up to eight KiB are shown whole, as `text`. Longer output has a `head`, a `tail`, and
   `omitted` with the handle, offset, and length that `read_output` takes for the rest.
+- Later requests have only the handles of an [old result](ferrus-nano-compaction.md#old-results). The output
+  stays on disk for the whole session.
 - A wait that is cut short by the end of the session still records which command it was for.
 
 Supervisors drain stdout/stderr independently of the model loop. Stdin is EOF, both output streams are

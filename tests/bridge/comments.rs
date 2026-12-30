@@ -28,6 +28,7 @@ fn comment(id: &str, text: &str) -> Comment {
         quote: None,
         by: Author::User,
         note: false,
+        written_at: None,
         sent: None,
     }
 }
@@ -95,13 +96,17 @@ fn comments_become_a_task_that_the_executor_does() {
     assert!(task.ends_with(end), "{task}");
     assert_eq!(replies(&mut bridge, t_001()), []);
     bridge.until(|state| state.tasks.len() == 2 && state.tasks[1].status == "complete");
+    let read = replies(&mut bridge, t_001());
+    let written_at = read[0].written_at.clone();
+    assert!(written_at.as_ref().is_some_and(|time| time.ends_with('Z')));
     let reply = CommentReply {
         comment: "one".into(),
         text: Some("Says it whole.".into()),
         is_shared: false,
+        written_at,
         changed: Some(vec!["made.txt".into()]),
     };
-    assert_eq!(replies(&mut bridge, t_001()), [reply]);
+    assert_eq!(read, [reply]);
     let made = fs::read_to_string(project.root.join("made.txt")).unwrap();
     assert_eq!(made.trim(), "whole");
     let now = now(&mut bridge);

@@ -217,6 +217,7 @@ impl Comments {
             quote,
             by: Author::User,
             note: false,
+            written_at: None,
             sent: None,
         };
         self.write(comment, window, cx);
@@ -259,6 +260,7 @@ impl Comments {
             let comment = Comment {
                 text,
                 note: false,
+                written_at: Some(ui::now()),
                 sent: None,
                 ..draft.comment
             };
@@ -355,6 +357,7 @@ impl Comments {
         let CommentReply {
             text,
             is_shared,
+            written_at,
             changed,
             ..
         } = reply.clone();
@@ -400,7 +403,15 @@ impl Comments {
                 .pl_3()
                 .border_l_2()
                 .border_color(colors.accent)
-                .child(ui::caption(who, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(ui::caption(who, cx))
+                        .children(moment(written_at.as_deref(), cx)),
+                )
                 .child(text)
                 .children(changes),
         )
@@ -472,7 +483,8 @@ impl Comments {
                     .gap_2()
                     .child(ui::hint(place(comment.start, comment.end), cx))
                     .children(author)
-                    .child(state),
+                    .child(state)
+                    .children(moment(comment.time().as_deref(), cx)),
             )
             .child(
                 div()
@@ -561,6 +573,11 @@ fn place(start: Line, end: Line) -> String {
     } else {
         format!("Lines {} to {}", name(start), name(end))
     }
+}
+
+/// When something was written.
+fn moment(time: Option<&str>, cx: &App) -> Option<Div> {
+    time.map(|time| ui::hint(ui::short_time(time), cx))
 }
 
 fn frame(cx: &App) -> Div {
