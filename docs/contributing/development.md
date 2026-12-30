@@ -23,7 +23,6 @@ Before submitting a change, all of these pass:
 cargo fmt --check
 cargo clippy -- -D warnings
 cargo test
-python3 scripts/check_module_size.py
 ```
 
 ## Cargo features
@@ -61,15 +60,18 @@ FERRUS_BIN=../target/debug/ferrus cargo run
 - macOS: the Xcode command line tools. Shaders are compiled at startup, so the Metal Toolchain is not needed.
 - Linux: a C compiler, `pkg-config`, and the packages that `.github/scripts/linux-desktop.Dockerfile` names for
   Ubuntu.
+- Windows: the C++ build tools of Visual Studio with a Windows SDK, whose `fxc.exe` compiles the shaders of a release
+  build, and whose `rc.exe` puts in the icon.
 
 The `wayland` and `x11` features of `gpui_platform` are off by default. Without them the application starts on Linux
 and never shows a window.
 
 `desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`, and
-`desktop/bundle-linux.sh` a folder with the same. For a release, `.github/scripts/build-macos-desktop.sh` and
-`build-linux-desktop.sh` pack that into `dist/`, and install it from there with `install.sh` into a temporary folder.
-The one for Linux does so with Docker in Ubuntu 22.04, so that the result runs on every system with the same or a newer
-glibc. The version is the one of `desktop/Cargo.toml`: keep it the same as in `Cargo.toml`.
+`desktop/bundle-linux.sh` and `bundle-windows.ps1` a folder with the same. For a release,
+`.github/scripts/build-macos-desktop.sh`, `build-linux-desktop.sh`, and `build-windows-desktop.ps1` pack that into
+`dist/`, and install it from there with the install script into a temporary folder. The one for Linux does so with
+Docker in Ubuntu 22.04, so that the result runs on every system with the same or a newer glibc. The version is the one
+of `desktop/Cargo.toml`: keep it the same as in `Cargo.toml`.
 
 `Ferrus.app` is signed with your Apple Development certificate, or ad hoc if there is none.
 `FERRUS_SIGN_IDENTITY` names another certificate, and `-` stands for ad hoc, as in a release: a certificate shows
@@ -96,16 +98,18 @@ FERRUS_VAULT_KEY_FILE=/tmp/vault.key FERRUS_TOUR=/tmp/script FERRUS_SHOTS=/tmp c
 
 The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, with `--locked`:
 
-- Linux: formatting, the module size check, and Clippy with the default features, with none, and with
-  Nano; tests with the default features and with Nano.
+- Linux: formatting, and Clippy with the default features, with none, and with Nano; tests with the default
+  features and with Nano.
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
-- Linux: Clippy with `bridge`, and the tests of the bridge and of skills.
-- macOS and Linux: Clippy and tests of `desktop/`; its formatting on Linux.
+- Linux and Windows: Clippy with `bridge`, and the tests of the bridge, of skills, and of language servers.
+- Each OS: Clippy and tests of `desktop/`; its formatting on Linux.
 - The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
   opened.
 - The packaged application for Linux on `x86_64`: its installation, menu entry, libraries, and glibc. The window is
   opened on a virtual X11 display.
-- Windows: the core tests, and the Nano suites in a job of their own.
+- The packaged application for Windows: its installation, menu entry, and that it needs no C runtime. The window is
+  opened.
+- Windows: the core tests, and in a job of its own the suite of Nano.
 - The packaged Apple Silicon archive: its deployment target (macOS 11.0), its checksum, and a run of
   the binary. It runs on the runner's macOS; older versions are not exercised.
 - A smoke test of `ferrus init` and `ferrus doctor` on each OS.

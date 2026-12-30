@@ -259,7 +259,7 @@ fn a_language_server_speaks_of_the_text_in_the_editor() {
     crate_at(&project, "tools/one");
     init_git(&project);
     let path = with_server(&project);
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     let log = || fs::read_to_string(project.root.join(LOG)).unwrap_or_default();
 
     // Looking for it starts nothing, and neither does a text while it is off.
@@ -357,7 +357,7 @@ fn a_language_server_speaks_of_the_text_in_the_editor() {
     assert!(bridge.close());
     assert!(log().ends_with("shutdown\nexit\n"), "{}", log());
     let path = with_server(&project);
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     bridge.until(|state| !state.language_servers.is_empty());
     assert_eq!(state(&bridge), (true, ServerState::Idle));
     assert!(bridge.state.language_servers[0].choice.all_features);
@@ -375,7 +375,7 @@ fn a_name_leads_to_its_definition_and_its_uses() {
     crate_at(&project, "tools/one");
     fs::write(project.root.join("tools/one/src/lib.rs"), "one\n").unwrap();
     let path = with_server(&project);
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     let spot = |line, character| Spot { line, character };
     let path = || "src/lib.rs".to_owned();
     let at = spot(1, 2);
@@ -425,7 +425,7 @@ fn a_name_leads_to_its_definition_and_its_uses() {
 fn a_name_is_completed_together_with_its_import() {
     let project = Project::new();
     let path = with_server(&project);
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     let spot = |line, character| Spot { line, character };
     let complete = |bridge: &mut Bridge, at| {
         let path = "src/lib.rs".into();
@@ -477,7 +477,7 @@ fn a_server_of_the_user_comes_before_the_known_one() {
     let elsewhere = tempfile::tempdir().unwrap();
     let program = write_server(elsewhere.path(), "my-server");
     let command = format!("'{}' --stdio", program.display());
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     let save =
         |bridge: &mut Bridge, name: &str, command: &str, files: &str, replaces: Option<&str>| {
             let server = AddedServer {
@@ -540,7 +540,7 @@ fn a_server_of_the_user_comes_before_the_known_one() {
     assert!(!about.contains("null"), "{about}");
 
     assert!(bridge.close());
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     bridge.until(|state| added(state) == is("other", "txt"));
     assert_eq!(remove(&mut bridge, "other"), Ok(Answer::Done));
     bridge.until(|state| added(state).is_none());
@@ -565,7 +565,7 @@ fn a_server_of_the_user_comes_before_the_known_one() {
 fn a_language_server_that_keeps_ending_stays_off() {
     let project = Project::new();
     let path = with_server(&project);
-    let mut bridge = Bridge::open_with(&project, Some(&path));
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
     enable(&mut bridge, true);
     open(&mut bridge, "a.rs", 1, "CRASH");
     bridge.until(|state| matches!(state.language_servers[0].state, ServerState::Failed { .. }));

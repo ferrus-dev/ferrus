@@ -2,6 +2,9 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 #![cfg(feature = "nano-openai")]
 
+#[cfg(feature = "nano-mcp")]
+#[path = "fixtures/nano_mcp_peer.rs"]
+mod mcp_peer;
 #[path = "../src/nano/private.rs"]
 #[allow(dead_code, unused_imports)]
 mod private;
@@ -321,23 +324,8 @@ fn resume_refuses_an_interrupted_effect_before_contacting_provider() {
 fn standalone_uses_external_mcp_but_skips_managed_bindings() {
     let fixture = Fixture::new();
     let peers = fixture.root.parent().unwrap().join("mcp.toml");
-    let python = ["python3", "python"]
-        .into_iter()
-        .find(|python| {
-            Command::new(python)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-        })
-        .expect("Python 3 is required for the MCP fixture");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nano_mcp_peer.py");
-    let executable = if cfg!(windows) {
-        success(Command::new(python).args(["-c", "import sys; print(sys.executable)"]))
-    } else {
-        success(Command::new("which").arg(python))
-    };
     let mut file = private::file(&peers, true).unwrap();
-    writeln!(file, "[[servers]]\nid = 'external'\ncommand = {}\nargs = [{}]\nallow = ['echo']\n\n[[servers]]\nid = 'graph'\ncommand = {}\nargs = []\nallow = ['repository_graph_status']\ninherit_managed_binding = true", json!(executable.trim()), json!(script.to_str().unwrap()), json!(env!("CARGO_BIN_EXE_ferrus"))).unwrap();
+    writeln!(file, "[[servers]]\nid = 'external'\n{}allow = ['echo']\n\n[[servers]]\nid = 'graph'\ncommand = {}\nargs = []\nallow = ['repository_graph_status']\ninherit_managed_binding = true", mcp_peer::settings(&["normal"]), json!(env!("CARGO_BIN_EXE_ferrus"))).unwrap();
     let provider = Provider::new(vec![
         calls(&[("mcp_external_echo", json!({"text":"standalone peer"}))]),
         answer("External peer completed."),

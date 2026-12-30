@@ -35,8 +35,8 @@ fn two_worktrees_are_projects_that_do_not_disturb_each_other() {
 
     let mut near = Bridge::open(&main);
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().canonicalize().unwrap().join("side");
-    let path = path.to_str().unwrap().to_owned();
+    let path = real(folder.path()).join("side");
+    let path = path.to_str().unwrap().replace('\\', "/");
     let create = |path: &str| Action::CreateWorktree {
         path: path.into(),
         start: WorktreeStart::New {
@@ -77,7 +77,7 @@ fn two_worktrees_are_projects_that_do_not_disturb_each_other() {
     all_end(&mut near, 1);
     all_end(&mut far, 1);
     for (project, text) in [(&main, "near\n"), (&side, "far\n")] {
-        let written = fs::read_to_string(project.root.join("side.txt")).unwrap();
+        let written = text_of(project.root.join("side.txt"));
         assert_eq!(written, text);
     }
     assert!(far.close());

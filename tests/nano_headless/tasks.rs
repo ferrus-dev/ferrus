@@ -202,15 +202,11 @@ pub(super) fn run_headless_task(
     #[cfg(feature = "nano-mcp")]
     let mcp_setting = if external_mcp {
         let peer = fixture.data.join("mcp.toml");
-        let python = find_python();
-        let script =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nano_mcp_peer.py");
         private_config(
             &peer,
             &format!(
-                "[[servers]]\nid = 'local'\ncommand = {}\nargs = {}\nallow = ['echo']\n",
-                toml::Value::String(python.display().to_string()),
-                serde_json::to_string(&[script.display().to_string()]).unwrap(),
+                "[[servers]]\nid = 'local'\n{}allow = ['echo']\n",
+                mcp_peer::settings(&["normal"]),
             ),
         );
         format!(

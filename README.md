@@ -53,10 +53,16 @@ Type `/task` and describe what you want. The rest of the loop runs on its own:
 
 ## Desktop application
 
-On Linux, and on a Mac with Apple Silicon, Ferrus also comes as a window:
+Ferrus also comes as a window. On Linux, and on a Mac with Apple Silicon:
 
 ```sh
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
+```
+
+On Windows:
+
+```powershell
+& ([scriptblock]::Create((iwr https://ferrus.dev/cli/install.ps1 -useb).Content)) -Components desktop
 ```
 
 Open a project, talk to Nano about it, write specifications, queue their milestones as tasks, and comment on

@@ -19,7 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Windows takes much longer to start a process.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(windows) { 120 } else { 30 });
 
 struct Project {
     _dir: tempfile::TempDir,
@@ -30,7 +31,7 @@ struct Project {
 impl Project {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = real(dir.path());
         // What `ferrus init` writes.
         fs::write(root.join(".gitignore"), ".ferrus/\n").unwrap();
         register(&root, &root.join(".ferrus/data"), "bridge");
@@ -45,6 +46,44 @@ impl Project {
             root,
         }
     }
+}
+
+/// A folder without links, and in the form that Git lists it in. The long form of Windows is not for Git.
+fn real(folder: &Path) -> PathBuf {
+    let path = folder.canonicalize().unwrap();
+    match cfg!(windows) {
+        true => {
+            let path = path.to_str().unwrap();
+            path.trim_start_matches(r"\\?\").replace('\\', "/").into()
+        }
+        false => path,
+    }
+}
+
+/// What a file says. Git for Windows ends the lines in its own way, unless the user has set it up otherwise.
+fn text_of(path: PathBuf) -> String {
+    fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
+/// The command for a script of a POSIX shell. Windows has that shell with Git, but `cmd` would read the script first
+/// and take some of its signs for its own. So it only gets the name of a file.
+fn shell(script: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if !cfg!(windows) {
+        return script.to_owned();
+    }
+    let mut hasher = DefaultHasher::new();
+    script.hash(&mut hasher);
+    let folder = env!("CARGO_TARGET_TMPDIR").replace('\\', "/");
+    let path = format!("{folder}/{:x}.sh", hasher.finish());
+    if !Path::new(&path).exists() {
+        let mut new = tempfile::NamedTempFile::new_in(&folder).unwrap();
+        new.write_all(script.as_bytes()).unwrap();
+        // Another test may have been faster with the same one.
+        let _ = new.persist_noclobber(&path);
+    }
+    format!("sh {path}")
 }
 
 /// Have a folder as a project, with its data there.
@@ -73,11 +112,11 @@ struct Bridge {
 
 impl Bridge {
     fn open(project: &Project) -> Self {
-        Self::open_with(project, None)
+        Self::start(project, None)
     }
 
-    /// With another `PATH`.
-    fn open_with(project: &Project, path: Option<&std::ffi::OsStr>) -> Self {
+    /// With another variable in the environment, such as `PATH`.
+    fn start(project: &Project, variable: Option<(&str, &std::ffi::OsStr)>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ferrus"))
             .arg("bridge")
             .current_dir(&project.root)
@@ -88,7 +127,7 @@ impl Bridge {
                 project.root.join("settings/vault.key"),
             )
             .env("FERRUS_GITHUB_CLIENT_ID", "")
-            .envs(path.map(|path| ("PATH", path)))
+            .envs(variable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

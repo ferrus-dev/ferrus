@@ -5,6 +5,9 @@ use super::{
 use crate::nano::private;
 use std::io::Write;
 
+#[path = "../../tests/fixtures/nano_mcp_peer.rs"]
+mod peer;
+
 #[test]
 fn names_are_stable_bounded_and_isolated() {
     assert_eq!(provider_name("local", "echo"), "mcp_local_echo");
@@ -216,33 +219,17 @@ fn arguments_follow_pinned_schema() {
     ));
 }
 
-fn python() -> &'static str {
-    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        for executable in ["python3", "python", "python.exe"] {
-            let path = directory.join(executable);
-            if path.is_file() {
-                return Box::leak(
-                    path.canonicalize()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                        .into_boxed_str(),
-                );
-            }
-        }
-    }
-
-    panic!("Python 3 is required for the Nano MCP peer fixture");
-}
-
 async fn direct_peer(
     mode: &'static str,
     timeout_ms: u64,
     native: &[ToolDescriptor],
 ) -> Result<McpTools> {
-    let command = PathBuf::from(python());
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nano_mcp_peer.py");
-    let script: &'static str = Box::leak(script.to_string_lossy().into_owned().into_boxed_str());
+    let (command, args) = peer::command(&[mode]);
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let launch = Launch::Direct {
+        command: leak(command.display().to_string()),
+        args: args.into_iter().map(leak).collect(),
+    };
     let config = Config {
         servers: vec![ServerConfig {
             id: "local".into(),
@@ -267,10 +254,7 @@ async fn direct_peer(
             Path::new("/unused"),
             config,
             native,
-            Launch::Direct {
-                command: python(),
-                args: vec!["-u", script, mode],
-            },
+            launch,
             &Cancellation::default(),
         )
         .await;
@@ -327,7 +311,7 @@ fn stdio_frames_are_bounded_before_the_client_receives_them() {
 
 #[tokio::test]
 async fn peer_results_fail_closed_and_keep_native_names_reserved() {
-    // Python startup competes with Git/SQLite tests on loaded Windows CI
+    // The start of a process competes with Git/SQLite tests on loaded Windows CI
     // runners. Keep the connection budget separate from the short call
     // timeout exercised below.
     let startup_timeout_ms = 15_000;

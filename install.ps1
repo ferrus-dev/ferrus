@@ -15,10 +15,12 @@ Components default to FERRUS_INSTALL_COMPONENTS, or all when unset.
   all      Install ferrus and ferrus-nano when available (default).
   ferrus   Install only ferrus; retain any existing ferrus-nano.
   nano     Install only ferrus-nano; fail if unavailable; retain existing ferrus.
-  desktop  Not available on Windows yet: only released for Linux and for macOS.
+  desktop  Install only the desktop application.
 
-The others download the same release archive. Selecting ferrus does not
-disable the Nano support compiled into the ferrus binary.
+The first three download the same release archive. Selecting ferrus does not
+disable the Nano support compiled into the ferrus binary. The desktop
+application is not part of all. It has an archive of its own, brings the
+ferrus that it needs, and leaves installed binaries as they are.
 "@
     return
 }
@@ -26,10 +28,6 @@ disable the Nano support compiled into the ferrus binary.
 # Parameter validation does not validate a default supplied by the environment.
 if ($Components -notin @("all", "ferrus", "nano", "desktop")) {
     throw "invalid components: $Components (expected all, ferrus, nano, or desktop)"
-}
-
-if ($Components -eq "desktop") {
-    throw "the desktop application is only released for Linux and for macOS on Apple Silicon, not for Windows`nhint: docs/desktop.md in the repository says how to build it"
 }
 
 $Binaries = switch ($Components) {
@@ -90,6 +88,13 @@ function Resolve-Urls {
 function Get-InstallDir {
     if ($env:FERRUS_INSTALL_DIR) {
         return $env:FERRUS_INSTALL_DIR
+    }
+
+    if ($Components -eq "desktop") {
+        if (-not $env:LOCALAPPDATA) {
+            throw "LOCALAPPDATA is not set"
+        }
+        return (Join-Path $env:LOCALAPPDATA "Programs")
     }
 
     if ($env:LOCALAPPDATA) {
@@ -236,10 +241,99 @@ function Print-Success {
     }
 }
 
+# The window and its ferrus have to be of one version, so a running one is not replaced.
+function Assert-AppIsClosed {
+    foreach ($program in $AppPrograms) {
+        $path = Join-Path $App $program
+        if (-not (Test-Path $path -PathType Leaf)) {
+            continue
+        }
+
+        try {
+            # Windows lets nobody write to a program that runs.
+            [System.IO.File]::Open($path, "Open", "ReadWrite", "None").Dispose()
+        } catch [System.IO.IOException] {
+            throw "$App is open. Quit it, and run this again."
+        }
+    }
+}
+
+function Install-App {
+    Expand-Archive -Path (Join-Path $TempDir $Archive) -DestinationPath $TempDir -Force
+    $package = "ferrus-desktop-$Target"
+    foreach ($program in $AppPrograms) {
+        if (-not (Test-Path (Join-Path $TempDir "$package/$program") -PathType Leaf)) {
+            throw "archive does not contain expected entry: $package/$program"
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    # Copy it next to its place first, so that a failure leaves the installed one alone.
+    $stage = Join-Path $InstallDir (".ferrus-install-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $previous = Join-Path $stage "previous"
+    try {
+        Copy-Item (Join-Path $TempDir $package) (Join-Path $stage "Ferrus") -Recurse
+        Assert-AppIsClosed
+        if (Test-Path $App) {
+            Write-Warning "overwriting existing installation at $App"
+            Move-Item $App $previous
+        }
+        Move-Item (Join-Path $stage "Ferrus") $App
+    } finally {
+        if ((Test-Path $previous) -and -not (Test-Path $App)) {
+            Move-Item $previous $App
+        }
+        Remove-Item -Recurse -Force $stage
+    }
+}
+
+function Add-ToStartMenu {
+    if (-not $env:APPDATA) {
+        return
+    }
+
+    try {
+        $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+        New-Item -ItemType Directory -Force -Path $menu | Out-Null
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut((Join-Path $menu "Ferrus.lnk"))
+        $shortcut.TargetPath = Join-Path $App "ferrus-desktop.exe"
+        $shortcut.WorkingDirectory = $HOME
+        $shortcut.Description = "Work on a project with coding agents"
+        $shortcut.Save()
+    } catch {
+        # The application is installed all the same.
+        Write-Warning "there is no entry in the Start menu: $($_.Exception.Message)"
+    }
+}
+
+function Print-AppSuccess {
+    Write-Host "installed Ferrus to $App"
+    $installedVersion = ""
+    try {
+        $installedVersion = (& (Join-Path $App "ferrus.exe") --version 2>$null)
+    } catch {
+        $installedVersion = ""
+    }
+    if ($installedVersion) {
+        Write-Host "version: $installedVersion"
+    } else {
+        Write-Warning "failed to determine the installed version"
+    }
+    Write-Host "open Ferrus from the Start menu, or run: $(Join-Path $App 'ferrus-desktop.exe')"
+}
+
 $Target = Get-Target
-$Archive = "ferrus-$Target.zip"
+$Archive = if ($Components -eq "desktop") { "ferrus-desktop-$Target.zip" } else { "ferrus-$Target.zip" }
 $ChecksumFile = "$Archive.sha256"
-$InstallDir = Get-InstallDir
+# A shortcut needs the whole path.
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Get-InstallDir))
+$App = Join-Path $InstallDir "Ferrus"
+$AppPrograms = "ferrus-desktop.exe", "ferrus.exe"
+if ($Components -eq "desktop") {
+    Assert-AppIsClosed
+}
 
 $ReleaseUrl, $ChecksumUrl = Resolve-Urls
 
@@ -253,9 +347,15 @@ try {
     Download-Archive
     $HasChecksum = Download-Checksum
     Verify-Checksum
-    $Binaries = @(Verify-ArchiveLayout)
-    Install-Binaries
-    Print-Success
+    if ($Components -eq "desktop") {
+        Install-App
+        Add-ToStartMenu
+        Print-AppSuccess
+    } else {
+        $Binaries = @(Verify-ArchiveLayout)
+        Install-Binaries
+        Print-Success
+    }
 } finally {
     if (Test-Path $TempDir) {
         Remove-Item -Recurse -Force $TempDir

@@ -2,7 +2,7 @@
 
 use super::*;
 use ferrus::bridge::{
-    Branches, ChangedFile, CommitDetails, GitAction, GitHistory, GitName, GitNameKind, Uncommitted,
+    Branches, ChangedFile, CommitDetails, GitHistory, GitName, GitNameKind, Uncommitted,
 };
 
 pub(super) fn git(project: &Project, arguments: &[&str]) {
@@ -220,7 +220,7 @@ fn git_does_one_thing_at_a_time_and_can_be_stopped() {
     let commit = bridge.send(commit_files(files, "First"));
     bridge.until(|state| {
         let work = state.git_work.as_ref();
-        work.is_some_and(|work| work.action == GitAction::Commit)
+        work.is_some_and(|work| work.action == ferrus::bridge::GitAction::Commit)
     });
     let refusal = done(bridge.call(Action::Fetch)).unwrap_err();
     assert!(refusal.contains("still busy"), "{refusal}");

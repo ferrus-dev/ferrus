@@ -53,6 +53,10 @@ project before a specification (`src/project/references.rs`), and a submission i
 - Older versions left the project out. Such a name is still read, but only where the present one does not exist, so
   that a task from before an update can end.
 
+A snapshot of the files ignores the Git settings of the user, except one: `core.autocrlf=true`, the usual one on
+Windows. Git makes worktrees and merges into the project with it. A snapshot with other line ends than those would
+have a conflict in every line of a file that a task changes.
+
 ## Executor dispatch guard
 
 HQ respawns a headless Executor that exits without submitting. `limits.max_executor_dispatches`

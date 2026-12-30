@@ -54,17 +54,20 @@ impl Texts {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::{assist::Assist, locate::Ferrus, project::Project};
-    use ferrus::bridge::{Command, LanguageServer, ProjectState, Request, ServerChoice};
-    use gpui::{AppContext as _, TestAppContext};
-    use gpui_component::input::EditorState;
-    use std::time::{Duration, Instant};
 
     /// Two real editors with one file, and a `ferrus` that only writes down what it is told.
     #[cfg(unix)]
     #[gpui::test]
-    fn the_server_has_the_text_of_the_editor_that_stays(cx: &mut TestAppContext) {
-        use std::os::unix::fs::PermissionsExt;
+    fn the_server_has_the_text_of_the_editor_that_stays(cx: &mut gpui::TestAppContext) {
+        use crate::{assist::Assist, locate::Ferrus, project::Project};
+        use ferrus::bridge::{Command, LanguageServer, ProjectState, Request, ServerChoice};
+        use gpui::AppContext as _;
+        use gpui_component::input::EditorState;
+        use std::{
+            os::unix::fs::PermissionsExt,
+            time::{Duration, Instant},
+        };
+
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("ferrus");
         std::fs::write(&program, "#!/bin/sh\nexec cat > told\n").unwrap();

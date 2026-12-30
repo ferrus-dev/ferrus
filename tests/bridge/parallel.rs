@@ -1,6 +1,12 @@
 //! Several tasks: one after another, and at the same time.
 
-use super::{restart_tests::with_task, *};
+#[cfg(unix)]
+use super::chats_tests::converse;
+use super::{
+    git_tests::git,
+    restart_tests::{details, with_task},
+    *,
+};
 
 /// What the scripted Executor runs for the tasks of this file. It prints `half` when all is well.
 pub(super) fn command(task: &str) -> Option<&'static str> {
@@ -25,6 +31,8 @@ pub(super) fn command(task: &str) -> Option<&'static str> {
         Some(NEAR)
     } else if task.contains("# Write far") {
         Some(FAR)
+    } else if task.contains("# Change a line") {
+        Some("sed s/two/2/ lines.txt > new.txt && mv new.txt lines.txt && echo half")
     } else if task.contains("# Go on with the file") {
         Some("cp made.txt next.txt; cat next.txt")
     } else if task.contains("# Write left") {
@@ -61,12 +69,70 @@ fn the_next_task_starts_from_the_work_of_the_last_one() {
     // The checks in the project take a while, and the work is only accepted after them.
     let config = project.root.join("ferrus.toml");
     let settings = fs::read_to_string(&config).unwrap();
-    fs::write(&config, settings.replace("echo ok", "sleep 0.4")).unwrap();
+    fs::write(&config, settings.replace("echo ok", &shell("sleep 0.4"))).unwrap();
     add(&mut bridge, "# Go on with the file");
     bridge.call(Action::SetQueue { running: true }).unwrap();
     all_end(&mut bridge, 2);
     let next = fs::read_to_string(project.root.join("next.txt")).unwrap();
     assert_eq!(next.trim(), "half");
+    assert!(bridge.close());
+    for task in ["t-001", "t-002"] {
+        let worktree = project.root.join(".ferrus/data/worktrees").join(task);
+        assert!(!worktree.exists(), "{task} left its files");
+    }
+}
+
+/// On Windows, a process does not start while its input is a pipe that another one is reading, as the bridge reads its
+/// requests. This `git` waits for the end of such a pipe on every system.
+#[cfg(unix)]
+#[test]
+fn git_does_not_wait_for_the_requests_of_the_window() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const GIT: &str = "#!/bin/sh\nif [ -p /dev/stdin ]; then cat > \"$0.$$\"; exec 0< \"$0.$$\"; fi\nPATH=${PATH#*:}\nexec git \"$@\"\n";
+    let project = Project::new();
+    let programs = project.root.join(".ferrus/bin");
+    fs::create_dir_all(&programs).unwrap();
+    fs::write(programs.join("git"), GIT).unwrap();
+    fs::set_permissions(programs.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(programs).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).unwrap();
+
+    let mut bridge = Bridge::start(&project, Some(("PATH", &*path)));
+    bridge.set_up(&setup(serve_model()));
+    bridge.call(Action::InitGit).unwrap();
+    converse(&mut bridge);
+    add(&mut bridge, "# Make a file");
+    bridge.call(Action::SetQueue { running: true }).unwrap();
+    all_end(&mut bridge, 1);
+    assert!(bridge.close());
+}
+
+/// Git for Windows does so unless the user has chosen otherwise. The files in the project are as Nano writes them.
+#[test]
+fn only_one_line_changes_where_git_writes_crlf() {
+    let project = Project::new();
+    git(&project, &["init", "--quiet", "--initial-branch=main"]);
+    let lines = project.root.join("lines.txt");
+    fs::write(&lines, "one\ntwo\nthree\n").unwrap();
+    fs::write(project.root.join(".gitignore"), ".ferrus/\nsettings/\n").unwrap();
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "--quiet", "--message", "Begin"]);
+    let config = project.root.join(".ferrus/gitconfig");
+    fs::write(&config, "[core]\n\tautocrlf = true\n").unwrap();
+
+    let config = ("GIT_CONFIG_GLOBAL", config.as_os_str());
+    let mut bridge = Bridge::start(&project, Some(config));
+    bridge.set_up(&setup(serve_model()));
+    add(&mut bridge, "# Change a line");
+    bridge.call(Action::SetQueue { running: true }).unwrap();
+    all_end(&mut bridge, 1);
+    assert_eq!(text_of(lines), "one\n2\nthree\n");
+    assert_eq!(bridge.state.tasks[0].review_cycles, 0);
+    let patch = details(&mut bridge).patch.unwrap();
+    let added = patch.lines().filter(|line| line.starts_with('+')).count();
+    assert_eq!(added, 2, "{patch}");
     assert!(bridge.close());
 }
 
@@ -98,7 +164,7 @@ fn tasks_at_the_same_time_are_merged_by_the_one_that_ends_last() {
     bridge.call(Action::SetQueue { running: true }).unwrap();
     all_end(&mut bridge, 2);
 
-    let sides = fs::read_to_string(project.root.join("sides.txt")).unwrap();
+    let sides = text_of(project.root.join("sides.txt"));
     assert_eq!(sides, "left\nright\n");
     assert!(output.join("CACHEDIR.TAG").exists());
     let returned: Vec<_> = bridge

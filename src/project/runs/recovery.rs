@@ -116,6 +116,7 @@ pub async fn pin_executor_baseline_tree(
     let data_dir = current_project_data_dir().await?;
     let baseline_ref = Reference::baseline(&data_dir, task_id).name;
     let output = Command::new("git")
+        .stdin(std::process::Stdio::null())
         .arg("-C")
         .arg(project_root)
         .args(["update-ref", &baseline_ref, baseline_tree])
@@ -215,6 +216,7 @@ pub async fn recover_orphaned_worktrees() -> Result<usize> {
             .ok_or_else(|| anyhow::anyhow!("Invalid managed worktree path {}", worktree.display()))?
             .to_string();
         let output = Command::new("git")
+            .stdin(std::process::Stdio::null())
             .arg("-C")
             .arg(&project_root)
             .args(["worktree", "remove", "--force"])

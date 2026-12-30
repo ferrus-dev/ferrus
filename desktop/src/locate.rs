@@ -8,10 +8,8 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
 };
 
-const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Printed around the value: a login shell may greet the user on stdout.
 const MARK: &str = "__ferrus_path__";
 
@@ -89,8 +87,11 @@ impl Ferrus {
             bail!("{}", explain(&output));
         }
 
-        let projects = serde_json::from_slice(&output.stdout)
+        let mut projects: Vec<ferrus::bridge::Project> = serde_json::from_slice(&output.stdout)
             .context("This ferrus is older than the desktop application. Update it.")?;
+        for project in &mut projects {
+            project.workspace = plain(&project.workspace).to_owned();
+        }
         Ok(arrange(projects))
     }
 
@@ -132,6 +133,14 @@ impl Ferrus {
         }
         Ok(())
     }
+}
+
+/// A folder as people write it. Windows puts a prefix before the path when it resolves one.
+fn plain(path: &str) -> &str {
+    let rest = path.strip_prefix(r"\\?\");
+    // The folder of another computer is not that path without the prefix.
+    rest.filter(|rest| !rest.starts_with(r"UNC\"))
+        .unwrap_or(path)
 }
 
 fn arrange(mut projects: Vec<ferrus::bridge::Project>) -> Vec<ferrus::bridge::Project> {
@@ -207,7 +216,13 @@ fn login_path() -> Option<OsString> {
 
 #[cfg(unix)]
 fn shell_path(options: &[&str]) -> Option<OsString> {
-    use std::{io::Read, os::unix::ffi::OsStringExt};
+    use std::{
+        io::Read,
+        os::unix::ffi::OsStringExt,
+        time::{Duration, Instant},
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
 
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut child = Command::new(shell)
@@ -223,7 +238,7 @@ fn shell_path(options: &[&str]) -> Option<OsString> {
         let mut bytes = Vec::new();
         output.read_to_end(&mut bytes).map(|_| bytes)
     });
-    let deadline = Instant::now() + SHELL_TIMEOUT;
+    let deadline = Instant::now() + TIMEOUT;
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();
@@ -289,6 +304,14 @@ mod tests {
         assert_eq!(marked(output.as_bytes()), Some(&b"/a:/b"[..]));
         assert_eq!(marked(b"Welcome!"), None);
         assert_eq!(marked(format!("{MARK}{MARK}").as_bytes()), None);
+    }
+
+    #[test]
+    fn a_folder_is_shown_without_the_prefix_of_windows() {
+        assert_eq!(plain(r"\\?\C:\work\shop"), r"C:\work\shop");
+        let shared = r"\\?\UNC\server\shop";
+        assert_eq!(plain(shared), shared);
+        assert_eq!(plain("/work/shop"), "/work/shop");
     }
 
     #[test]

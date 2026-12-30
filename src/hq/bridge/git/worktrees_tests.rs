@@ -19,6 +19,15 @@ fn refusal(action: GitAction, result: Result<String>) -> String {
     answer(action, result).unwrap_err().to_string()
 }
 
+/// A path as Git lists it.
+fn listed(path: &Path) -> String {
+    let path = path.to_str().unwrap();
+    match cfg!(windows) {
+        true => path.trim_start_matches(r"\\?\").replace('\\', "/"),
+        false => path.to_owned(),
+    }
+}
+
 /// A repository with a commit, the data directory of its project among those of others, and a folder
 /// for its worktrees.
 struct Place {
@@ -44,8 +53,7 @@ impl Place {
     }
 
     fn path(&self, name: &str) -> String {
-        let folder = self.folder.path().canonicalize().unwrap();
-        folder.join(name).to_str().unwrap().to_owned()
+        listed(&self.folder.path().canonicalize().unwrap().join(name))
     }
 
     fn list(&self) -> Vec<Worktree> {
@@ -291,9 +299,8 @@ async fn some_worktrees_are_not_removed() {
         repository.git(&["worktree", "add", "--quiet", "--detach", path]);
     };
     let (locked, lost, gone) = (place.path("locked"), place.path("lost"), place.path("gone"));
-    let task = job.data_dir.canonicalize().unwrap().join("worktrees/t-007");
-    let task = task.to_str().unwrap();
-    for path in [&locked, &lost, &gone, task] {
+    let task = listed(&job.data_dir.canonicalize().unwrap().join("worktrees/t-007"));
+    for path in [&locked, &lost, &gone, &task] {
         add(path);
     }
     repository.git(&["worktree", "lock", &locked]);
@@ -306,7 +313,7 @@ async fn some_worktrees_are_not_removed() {
     let main = &place.list()[0].path;
     let cases = [
         (&**main, "has the repository itself"),
-        (task, "Nano works on t-007 in this folder"),
+        (&task, "Nano works on t-007 in this folder"),
         (&locked, "The worktree is locked."),
         (&lost, "is on no branch, and would be lost"),
         (&gone, "is on no branch, and would be lost"),

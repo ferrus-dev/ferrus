@@ -396,6 +396,7 @@ async fn tracked_workspace_patch(baseline: &str, tracked: &[String]) -> Result<S
     let mut patch = String::new();
     for batch in tracked_pathspec_batches(tracked) {
         let mut command = Command::new("git");
+        command.stdin(Stdio::null());
         command.args(["diff", "--binary"]).arg(baseline).arg("--");
         for path in batch {
             command.arg(path);
@@ -461,6 +462,7 @@ async fn baseline_untracked_path_patch(baseline: &str, path: &str) -> Result<Str
 
 async fn git_show_path(baseline: &str, path: &str) -> Result<Vec<u8>> {
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .arg("show")
         .arg(format!("{baseline}:{path}"))
         .output()
@@ -492,6 +494,7 @@ async fn no_index_patch(
     new_null: bool,
 ) -> Result<String> {
     let output = Command::new("git")
+        .stdin(Stdio::null())
         .args(["diff", "--no-index", "--binary", "--"])
         .arg(old)
         .arg(new)

@@ -3,6 +3,9 @@
 #![cfg(feature = "nano-openai")]
 
 // Reuse the native private-file implementation for host configuration fixtures.
+#[cfg(feature = "nano-mcp")]
+#[path = "fixtures/nano_mcp_peer.rs"]
+mod mcp_peer;
 #[path = "../src/nano/private.rs"]
 #[allow(dead_code, unused_imports)]
 mod private;
@@ -339,20 +342,6 @@ fn serve(
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len()).unwrap();
         }
     })
-}
-
-#[cfg(feature = "nano-mcp")]
-fn find_python() -> PathBuf {
-    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        for executable in ["python3", "python", "python.exe"] {
-            let path = directory.join(executable);
-            if path.is_file() {
-                return path.canonicalize().unwrap();
-            }
-        }
-    }
-
-    panic!("Python 3 is required for the Nano MCP peer integration fixture");
 }
 
 fn run_interactive_task(interactive: bool) {
