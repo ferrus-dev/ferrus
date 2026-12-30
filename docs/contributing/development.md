@@ -102,7 +102,7 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 - Linux: formatting, the module size check, and Clippy with the default features, with none, and with
   Nano; tests with the default features and with Nano.
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
-- Linux: Clippy with `bridge`, and the tests of the bridge and of skills.
+- Linux and Windows: Clippy with `bridge`, and the tests of the bridge, of skills, and of language servers.
 - Each OS: Clippy and tests of `desktop/`; its formatting on Linux.
 - The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
   opened.
@@ -110,7 +110,7 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
   opened on a virtual X11 display.
 - The packaged application for Windows: its installation, menu entry, and that it needs no C runtime. The window is
   opened.
-- Windows: the core tests, and in a job of their own the suites of Nano and of the bridge.
+- Windows: the core tests, and in a job of its own the suite of Nano.
 - The packaged Apple Silicon archive: its deployment target (macOS 11.0), its checksum, and a run of
   the binary. It runs on the runner's macOS; older versions are not exercised.
 - A smoke test of `ferrus init` and `ferrus doctor` on each OS.

@@ -81,17 +81,6 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: cargo test --locked --features nano-openai,nano-mcp
 
-      - name: Check the desktop bridge
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --locked --features bridge -- -D warnings
-
-      - name: Test the desktop bridge
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          cargo test --locked --features bridge --lib bridge::
-          cargo test --locked --features bridge --bin ferrus -- hq::bridge:: skills:: nano::mcp
-          cargo test --locked --features bridge --test bridge
-
       - name: Test core on Windows
         if: matrix.os == 'windows-latest'
         run: "cargo test --locked --features nano-openai,nano-mcp --lib --bin ferrus --test repository_graph_eval --test installers -- --skip nano::"
@@ -143,6 +132,47 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  # A job of its own, since those of the core and of Nano are long without it.
+  bridge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Python for the stdio peer fixture
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run clippy
+        run: cargo clippy --locked --features bridge -- -D warnings
+
+      - name: Test the bridge, skills, and language servers
+        run: "cargo test --locked --features bridge --lib --bin ferrus -- bridge:: skills:: lsp:: nano::mcp nano::vault"
+
+      # Also after a failure, so that one run says all that is wrong.
+      - name: Test the bridge as a process
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --features bridge --test bridge
+
   nano-windows:
     runs-on: windows-latest
 
@@ -174,20 +204,6 @@ jobs:
 
       - name: Test Nano headless and standalone integration
         run: cargo test --locked --features nano-openai,nano-mcp --test nano_headless --test nano_standalone
-
-      - name: Check the desktop bridge
-        run: cargo clippy --locked --features bridge -- -D warnings
-
-      - name: Test the desktop bridge
-        run: |
-          cargo test --locked --features bridge --lib bridge::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features bridge --bin ferrus -- hq::bridge:: skills:: lsp:: nano::vault
-
-      # Also after a failure: a run on Windows is long, and should say all that is wrong.
-      - name: Test the desktop bridge as a process
-        if: ${{ !cancelled() }}
-        run: cargo test --locked --features bridge --test bridge
 
   macos-release:
     runs-on: macos-latest
