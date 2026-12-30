@@ -194,8 +194,11 @@ GitHub Copilot, Anthropic, and OpenAI are reached with the same client. What dif
   is refused for good has the model picked again. The journal names the model `auto`, and the reasoning that goes
   back belongs to the model that was picked.
 - The longest answer of a model bounds `max_tokens`, if the list of the provider says it.
-- For Claude, `minimal` reasoning is sent as `low`, since it has no such level. Prompt caching is requested for
-  five minutes; the other APIs cache without being asked.
+- For Claude, `minimal` reasoning is sent as `low`, since it has no such level.
+- Claude has to be asked for prompt caching; the other APIs cache on their own. A request has three marks, each for
+  five minutes: after the system prompt, which stays when Nano shortens an old result; where the request before it
+  ended, since Claude looks for what it cached only 20 blocks back, and an answer with ten calls has more; and at
+  its end.
 - When a model refuses to answer, what it says is the answer, and its tool calls do not count.
 - `context_tokens` is not set from the list of models. Nano counts bytes as tokens, and would shorten the history
   far too early.

@@ -155,6 +155,58 @@ async fn claude_gets_its_thinking_back_only_behind_the_same_messages() {
     }
 }
 
+#[test]
+fn claude_caches_the_instructions_and_finds_the_end_of_the_last_request() {
+    let config = service(
+        "http://127.0.0.1:1/v1",
+        ProviderKind::Anthropic,
+        Api::Messages,
+    );
+    let client = ModelClient::new(config).unwrap();
+    let marked = |request: &ModelRequest| {
+        let body = client.body(request.clone()).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!(body["system"].to_string().contains("cache_control"));
+        assert!(body["cache_control"].is_object());
+        // The API takes four at most.
+        assert!(body.to_string().matches("cache_control").count() <= 4);
+        let messages = body["messages"].as_array().unwrap().iter().enumerate();
+        let marked = messages.filter(|(_, message)| message.to_string().contains("cache_control"));
+        marked.map(|(index, _)| index).collect::<Vec<_>>()
+    };
+    let mut request = request();
+    let text = "Answer in one word.".into();
+    request.messages.insert(0, Message::System { text });
+    assert!(marked(&request).is_empty());
+
+    let calls = |count: usize| ModelResponse {
+        finish: FinishReason::ToolCalls,
+        text: String::new(),
+        calls: (0..count)
+            .map(|index| ToolCall {
+                provider_call_id: format!("call-{index}"),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            })
+            .collect(),
+        continuation: None,
+    };
+    let result = |index: usize| Message::Tool {
+        provider_call_id: format!("call-{index}"),
+        outcome: ToolOutcome::Success(json!(index)),
+    };
+    // The question of the user, where the first request ended.
+    let response = calls(12);
+    request.messages.push(Message::Assistant { response });
+    request.messages.extend((0..12).map(result));
+    assert_eq!(marked(&request), [0]);
+    // The results, where the second one did.
+    let response = calls(1);
+    request.messages.push(Message::Assistant { response });
+    request.messages.push(result(0));
+    assert_eq!(marked(&request), [2]);
+}
+
 #[tokio::test]
 async fn a_refusal_is_an_answer() {
     let (url, server) = server(vec![Reply::stream(&claude(&[], "refusal"))]).await;

@@ -153,7 +153,9 @@ impl ModelClient {
             .max_tokens(output)
             .include_usage(self.settings.include_usage)
             .send_reasoning(true)
-            // Only Claude has to be asked for it.
+            // Only Claude has to be asked for it. The tools and the system prompt have a mark of their own, since
+            // the messages change when Nano shortens an old result.
+            .cache_system(svir::Cache::Short)
             .cache(svir::Cache::Short);
         if let Some(value) = self.settings.temperature {
             encoded = encoded.temperature(value as f32);
@@ -173,7 +175,19 @@ impl ModelClient {
             });
         }
 
+        let last_answer = request
+            .messages
+            .iter()
+            .rposition(|message| matches!(message, Message::Assistant { .. }));
         for (index, message) in request.messages.into_iter().enumerate() {
+            if Some(index) == last_answer
+                && let Some(end) = encoded.messages.last_mut()
+            {
+                // Here the request before this one ended. Claude looks for what it cached only 20 blocks back
+                // from a mark, and an answer with many calls has more of them.
+                end.cache = Some(svir::Cache::Short);
+            }
+
             if !matches!(message, Message::Assistant { .. }) {
                 prefix.add(&message)?;
             }
