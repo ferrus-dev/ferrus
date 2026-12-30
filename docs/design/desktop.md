@@ -231,12 +231,12 @@ in [Desktop application](../desktop.md).
   never writes `nano.toml`, which stays for the terminal.
 - The file is sealed with AES-256-GCM (`src/nano/vault.rs`), with a new nonce each time. Its place is part of what
   is sealed, so a copy in another project does not open. One key serves all projects of the computer. It is in the
-  Keychain on macOS (`src/nano/vault/macos.rs`), in the Secret Service on Linux (`linux.rs`), and in an owner-only
-  file elsewhere. That protects backups and copies of the files, and not against a program that runs as the user and
-  may ask for the key.
-- On Linux the key stays where it was made: a `vault.key` is used as long as it is there, and `vault.keyring` says
-  that the keyring has it. Otherwise a session that cannot reach the keyring would make another key, which opens
-  nothing. Only a computer without a Secret Service gets a new `vault.key`.
+  Keychain on macOS (`src/nano/vault/macos.rs`), in the Secret Service on Linux (`linux.rs`), in the Credential
+  Manager on Windows (`windows.rs`), and in an owner-only file elsewhere. That protects backups and copies of the
+  files, and not against a program that runs as the user and may ask for the key.
+- On Linux and Windows the key stays where it was made: a `vault.key` is used as long as it is there, and
+  `vault.keyring` says that the keyring has it. Otherwise a session that cannot reach the keyring would make another
+  key, which opens nothing. Only a session without a keyring gets a new `vault.key`.
 - `FERRUS_VAULT_KEY_FILE` names a key file to use instead. The tests set it, so that they never touch the keyring
   of whoever runs them. A unit test has a fixed key.
 - The keyring may ask the user, so the bridge reads the key away from its loop. What runs on every tick asks only

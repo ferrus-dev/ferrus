@@ -504,6 +504,7 @@ Some numbers depend on the server and the settings:
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider
   that does not answer says why, and keeps the list it had.
 - A provider whose model is in use cannot be removed until you choose another model.
+  - Windows: in the Credential Manager, or in the file below if it has a key from an earlier version.
 - Until you change something here, a project has the server of
   [`~/.ferrus/nano.toml`](ferrus-nano/ferrus-nano-provider.md), which the terminal uses. The first change gives the
   project settings of its own. That file stays as it is.

@@ -1,8 +1,8 @@
 //! Files that only Ferrus reads back: the providers of a project, with their addresses and keys.
 //!
 //! Each file is encrypted with one key of this computer, which the keyring of the system has: the Keychain on
-//! macOS, and the Secret Service on Linux. Where there is none, an owner-only file has the key. That protects a
-//! copy of the data in another place, but not from programs of the same user.
+//! macOS, the Secret Service on Linux, and the Credential Manager on Windows. Where there is none, an owner-only
+//! file has the key. That protects a copy of the data in another place, but not from programs of the same user.
 
 use super::private;
 use anyhow::{Context, Result, ensure};
@@ -16,9 +16,10 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[cfg_attr(target_os = "macos", path = "vault/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "vault/linux.rs")]
+#[cfg_attr(windows, path = "vault/windows.rs")]
 #[cfg_attr(test, allow(dead_code))]
 mod keyring;
 
@@ -27,7 +28,7 @@ mod keyring;
 const KEY_FILE_ENV: &str = "FERRUS_VAULT_KEY_FILE";
 /// Says that the keyring has the key. Without it, a session that cannot reach the keyring would make another
 /// key, which opens nothing that is there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const IN_KEYRING: &str = "vault.keyring";
 const MAGIC: &[u8] = b"ferrus sealed 1\n";
 const KEY_BYTES: usize = 32;
@@ -137,7 +138,7 @@ fn key(may_create: bool) -> Result<Key> {
 
 /// Where the key is.
 enum Place {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Keyring,
     File(PathBuf),
     /// No test asks the keyring of whoever runs it.
@@ -170,7 +171,7 @@ impl Place {
     #[cfg_attr(test, allow(dead_code))]
     fn in_folder(folder: &Path) -> Result<Self> {
         let file = folder.join("vault.key");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if !file.try_exists()? && (folder.join(IN_KEYRING).try_exists()? || keyring::is_there()) {
             return Ok(Self::Keyring);
         }
@@ -179,7 +180,7 @@ impl Place {
 
     fn name(&self) -> String {
         match self {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Keyring => keyring::NAME.into(),
             Self::File(path) => path.display().to_string(),
             #[cfg(test)]
@@ -189,7 +190,7 @@ impl Place {
 
     fn read(&self) -> Result<Option<Key>> {
         let bytes = match self {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Keyring => match keyring::read()? {
                 Some(bytes) => bytes,
                 None => return Ok(None),
@@ -220,7 +221,7 @@ impl Place {
             .fill(&mut key)
             .map_err(|_| anyhow::anyhow!("Cannot make a key"))?;
         match self {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Keyring => {
                 let folder = crate::project::global_dir()?;
                 std::fs::create_dir_all(&folder)?;
@@ -231,7 +232,7 @@ impl Place {
                     return Ok(other);
                 }
                 keyring::write(&key)?;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 std::fs::File::create(folder.join(IN_KEYRING))?;
             }
             Self::File(path) => {
@@ -295,7 +296,7 @@ mod tests {
         assert!(open(&two).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn the_key_stays_where_it_was_made() {
         let directory = tempfile::tempdir().unwrap();
