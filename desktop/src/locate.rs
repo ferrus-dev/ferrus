@@ -87,8 +87,11 @@ impl Ferrus {
             bail!("{}", explain(&output));
         }
 
-        let projects = serde_json::from_slice(&output.stdout)
+        let mut projects: Vec<ferrus::bridge::Project> = serde_json::from_slice(&output.stdout)
             .context("This ferrus is older than the desktop application. Update it.")?;
+        for project in &mut projects {
+            project.workspace = plain(&project.workspace).to_owned();
+        }
         Ok(arrange(projects))
     }
 
@@ -130,6 +133,14 @@ impl Ferrus {
         }
         Ok(())
     }
+}
+
+/// A folder as people write it. Windows puts a prefix before the path when it resolves one.
+fn plain(path: &str) -> &str {
+    let rest = path.strip_prefix(r"\\?\");
+    // The folder of another computer is not that path without the prefix.
+    rest.filter(|rest| !rest.starts_with(r"UNC\"))
+        .unwrap_or(path)
 }
 
 fn arrange(mut projects: Vec<ferrus::bridge::Project>) -> Vec<ferrus::bridge::Project> {
@@ -293,6 +304,14 @@ mod tests {
         assert_eq!(marked(output.as_bytes()), Some(&b"/a:/b"[..]));
         assert_eq!(marked(b"Welcome!"), None);
         assert_eq!(marked(format!("{MARK}{MARK}").as_bytes()), None);
+    }
+
+    #[test]
+    fn a_folder_is_shown_without_the_prefix_of_windows() {
+        assert_eq!(plain(r"\\?\C:\work\shop"), r"C:\work\shop");
+        let shared = r"\\?\UNC\server\shop";
+        assert_eq!(plain(shared), shared);
+        assert_eq!(plain("/work/shop"), "/work/shop");
     }
 
     #[test]

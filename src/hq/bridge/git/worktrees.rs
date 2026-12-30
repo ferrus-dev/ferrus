@@ -130,9 +130,17 @@ fn project_in(folder: &Path) -> Option<String> {
     Some(reference.project_id)
 }
 
-/// Without links. A folder that is gone keeps its name.
+/// Without links, and in one form on Windows, where Git writes a path in another one. A folder that is gone keeps
+/// its name in the folder that it was in.
 fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    let gone = || {
+        let (parent, name) = path.parent().zip(path.file_name())?;
+        Some(parent.canonicalize().ok()?.join(name))
+    };
+    path.canonicalize()
+        .ok()
+        .or_else(gone)
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// Make a folder with a branch checked out in it.

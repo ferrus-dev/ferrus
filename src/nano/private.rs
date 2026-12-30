@@ -171,7 +171,8 @@ mod imp {
         Storage::FileSystem::{
             CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
+            FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            OPEN_EXISTING,
         },
     };
 
@@ -391,12 +392,13 @@ mod imp {
         Ok(())
     }
 
+    /// As on Unix, it takes the place of a file that is there.
     pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
         if unsafe {
             MoveFileExW(
                 wide(from).as_ptr(),
                 wide(to).as_ptr(),
-                MOVEFILE_WRITE_THROUGH,
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
         } == 0
         {
