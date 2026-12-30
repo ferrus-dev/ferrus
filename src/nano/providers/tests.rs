@@ -283,6 +283,8 @@ mod limits_tests;
 mod provider_tests;
 #[path = "tests/recovery.rs"]
 mod recovery_tests;
+#[path = "tests/refusals.rs"]
+mod refusals_tests;
 #[path = "tests/review.rs"]
 mod review_tests;
 

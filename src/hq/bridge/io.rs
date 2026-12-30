@@ -1,5 +1,6 @@
 //! Bounded JSON-lines transport on stdio, and the wording of process diagnostics.
 
+use crate::nano::provider::{ProviderDiagnostic, ProviderErrorKind};
 use anyhow::{Context, Result, ensure};
 use ferrus::bridge::{Answer, EVENT_BYTES, Event, Level, REQUEST_BYTES, Request};
 use std::{
@@ -161,6 +162,32 @@ pub(super) fn diagnostic(code: &str) -> Option<String> {
         "decision_refused" => "Nano did not take the decision. Try again.".into(),
         code => format!("Nano reported {code}"),
     })
+}
+
+/// Why a request to a model failed, as far as its kind says. It follows "The model did not answer: ".
+pub(super) fn failure(kind: &ProviderErrorKind, diagnostic: Option<&ProviderDiagnostic>) -> String {
+    use ProviderErrorKind::*;
+    let status = match diagnostic {
+        Some(ProviderDiagnostic::Http { status }) => Some(status),
+        _ => None,
+    };
+    let words = match kind {
+        Transport if status.is_some() => "its server failed",
+        Transport => "its server cannot be reached",
+        Timeout => "its server took too long",
+        RateLimited => "its server is busy or a limit is reached",
+        Authentication => "its server did not accept the API key",
+        ResponseLimit => "its answer was too long",
+        TruncatedStream => "its answer broke off",
+        ContextOverflow => "the request is too long for it",
+        Unsupported if status.is_some() => "its server refused the request",
+        Unsupported if diagnostic.is_none() => "Nano cannot send it this request",
+        Protocol | Unsupported => "its server failed on the way, or its answer cannot be read",
+    };
+    match status {
+        Some(status) => format!("{words} (HTTP {status})"),
+        None => words.into(),
+    }
 }
 
 /// The last line an agent logged, and where the rest is.

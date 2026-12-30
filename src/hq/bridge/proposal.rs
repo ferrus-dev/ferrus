@@ -1,6 +1,7 @@
 //! A proposal for a text that the user can change: one short request to the model of the Supervisor, without
 //! tools. It is not a session, so it has no journal, and nothing is saved.
 
+use super::io;
 use crate::nano::{
     agent::{Role, config_path, load_config},
     provider::{
@@ -121,18 +122,11 @@ fn may_be_the_effort(error: &ProviderError) -> bool {
     )
 }
 
-fn words(error: &ProviderError) -> &'static str {
-    match error.kind {
-        ProviderErrorKind::Transport => "its server cannot be reached",
-        ProviderErrorKind::Timeout => "its server took too long",
-        ProviderErrorKind::RateLimited => "its server is busy, try again later",
-        ProviderErrorKind::Authentication => "its server did not accept the API key",
-        ProviderErrorKind::ResponseLimit => "its answer was too long",
-        ProviderErrorKind::TruncatedStream => "its answer broke off",
-        ProviderErrorKind::ContextOverflow => "the request is too long for it",
-        ProviderErrorKind::Protocol | ProviderErrorKind::Unsupported => {
-            "its server refused the request"
-        }
+fn words(error: &ProviderError) -> String {
+    let words = io::failure(&error.kind, error.diagnostic.as_ref());
+    match error.why() {
+        Some(why) => format!("{words}. {why}"),
+        None => words,
     }
 }
 

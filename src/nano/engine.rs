@@ -889,6 +889,10 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         self.budget.reserved_output_tokens = 0;
         self.budget.charge(&usage);
 
+        if let Some(why) = error.as_ref().and_then(ProviderError::why) {
+            self.journal.explain(why);
+        }
+
         let committed = self.commit(SessionEvent::ModelFailed {
             retryable,
             usage,
@@ -897,7 +901,7 @@ impl<P: Provider, T: Tools, H: Host, J: Journal> Engine<P, T, H, J> {
         });
         if committed && let Some(error) = error {
             tracing::warn!(kind = ?error.kind, retryable, diagnostic = ?error.diagnostic,
-                "Nano provider attempt failed");
+                detail = ?error.detail, "Nano provider attempt failed");
         }
 
         committed

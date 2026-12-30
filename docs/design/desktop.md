@@ -24,6 +24,9 @@ in [Desktop application](../desktop.md).
 - Project state is sent whole when it changes. A transcript is sent once and then only what is new.
 - A preview of streaming text may be dropped when the window falls behind. The journal is the
   conversation, as in HQ.
+- Why the model server refused a request is not in the journal, which has only the kind of the failure. The
+  session says it while it runs, the bridge keeps the last reason of each run in memory
+  (`src/hq/bridge/sessions.rs`), and the conversation shows it behind the record that it belongs to.
 - An answer too large for one line becomes an error answer, so nothing waits for it forever.
 - The patch of a task is for reading, not for applying: the bridge leaves out the contents of binary
   files and ends the patch at a whole line within `PATCH_BYTES`.

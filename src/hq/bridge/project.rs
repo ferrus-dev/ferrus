@@ -456,7 +456,7 @@ fn describe_failure(reason: &str) -> String {
             "The model server failed or refused a request. See that it works, and look at the log of the run."
         }
         "nano_provider_protocol" => {
-            "The model server sent an answer Nano does not understand. The log of the run says more."
+            "The model server refused a request, or sent an answer Nano does not understand. The run says more."
         }
         "nano_provider_truncated" => "The model server cut an answer short.",
         "nano_effect_unknown" => {

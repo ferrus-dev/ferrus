@@ -314,7 +314,11 @@ fn refusal(config: &Config, has_key: bool, error: &ProviderError) -> Problem {
         RateLimited => problem(config, has_key, StatusCode::TOO_MANY_REQUESTS),
         Authentication => problem(config, has_key, StatusCode::UNAUTHORIZED),
         ContextOverflow | Protocol | Unsupported => {
-            Problem::Refused(format!("{url} refused the request"))
+            let why = error.why().map(|why| format!(". {why}"));
+            Problem::Refused(format!(
+                "{url} refused the request{}",
+                why.unwrap_or_default()
+            ))
         }
     }
 }

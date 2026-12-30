@@ -87,3 +87,49 @@ fn the_run_of_a_task_is_not_a_conversation_to_delete() {
     assert!(session.exists());
     assert!(bridge.close());
 }
+
+#[test]
+fn a_conversation_says_why_the_server_refused_it() {
+    let project = Project::new();
+    let (url, _requests) = checks_tests::scripted(vec![Err(400)]);
+    let mut bridge = Bridge::open(&project);
+    bridge.set_up(&setup(url));
+    let start = Action::StartConversation {
+        kind: ConversationKind::Work,
+        spec: None,
+        milestones: Vec::new(),
+    };
+    let Ok(Answer::Conversation { run_id }) = bridge.call(start) else {
+        panic!("no conversation");
+    };
+    let message = Action::SendMessage {
+        run_id: run_id.clone(),
+        input_id: "1".into(),
+        text: "What is in ferrus.toml?".into(),
+    };
+    bridge.call(message).unwrap();
+    let why = |entry: &Entry| matches!(entry, Entry::Failure { text } if text.contains(checks_tests::REFUSAL));
+    // The session ends at once, and its last words still arrive.
+    let mut entries = Vec::new();
+    while !entries.iter().any(why) {
+        let event = bridge.wait(|event| matches!(event, Event::Transcript { .. }));
+        if let Event::Transcript { update } = event {
+            entries.extend(update.entries);
+        }
+    }
+    let kind = |entry: &Entry| matches!(entry, Entry::Failure { text } if text.ends_with("refused the request (HTTP 400)"));
+    assert!(entries.iter().any(kind), "{entries:?}");
+
+    // They are there as long as the project is open, and in no file.
+    let open = Action::OpenConversation {
+        run_id: run_id.clone(),
+    };
+    bridge.send(open);
+    bridge.wait(|event| {
+        matches!(event, Event::Transcript { update } if update.reset && update.entries.iter().any(why))
+    });
+    assert!(bridge.close());
+    let session = project.root.join(".ferrus/data/nano/sessions").join(run_id);
+    let journal = fs::read_to_string(session.join("events.jsonl")).unwrap();
+    assert!(journal.contains("model_failed") && !journal.contains(checks_tests::REFUSAL));
+}

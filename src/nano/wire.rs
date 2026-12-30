@@ -164,9 +164,18 @@ pub(crate) enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProgressDetail {
-    Model { turn: u64 },
-    Tool { name: String },
-    ModelFailed { error: Option<ProviderErrorKind> },
+    Model {
+        turn: u64,
+    },
+    Tool {
+        name: String,
+    },
+    ModelFailed {
+        error: Option<ProviderErrorKind>,
+        /// For the user who watches. Neither the journal nor a log has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
 }
 
 /// Coalesce previews while retaining the latest diagnostic until each frontend observes it.
@@ -176,6 +185,14 @@ pub(crate) struct ObservedEvents {
     pub notice: Option<String>,
     pub notice_sequence: u64,
     pub rejected_input: Option<String>,
+    pub failure: Option<Failure>,
+}
+
+/// Why a request failed, and the record that it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub sequence: u64,
+    pub why: String,
 }
 
 impl ObservedEvents {
@@ -189,11 +206,40 @@ impl ObservedEvents {
             self.notice_sequence = self.notice_sequence.saturating_add(1);
         }
 
+        if let Some(failure) = event.failure() {
+            self.failure = Some(failure);
+        }
+
         self.latest = Some(event);
     }
 }
 
 impl Event {
+    /// Say why the request failed, if the event is about one that did.
+    pub(crate) fn explain(&mut self, reason: Option<String>) {
+        if let Self::Progress {
+            detail: Some(ProgressDetail::ModelFailed { why, .. }),
+            ..
+        } = self
+        {
+            *why = reason;
+        }
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        match self {
+            Self::Progress {
+                sequence,
+                detail: Some(ProgressDetail::ModelFailed { why: Some(why), .. }),
+                ..
+            } => Some(Failure {
+                sequence: *sequence,
+                why: why.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn summary(&self) -> String {
         match self {
             Self::Ready => "ready".into(),
@@ -205,7 +251,9 @@ impl Event {
                 Some(ProgressDetail::Tool { name }) => {
                     format!("tool request: {}", tool_label(name))
                 }
-                Some(ProgressDetail::ModelFailed { error: Some(error) }) => {
+                Some(ProgressDetail::ModelFailed {
+                    error: Some(error), ..
+                }) => {
                     format!("model request failed: {error:?}")
                 }
                 _ => match phase {
@@ -347,6 +395,8 @@ struct Mailbox {
     latest: Option<Event>,
     notice: Option<Event>,
     rejection: Option<Event>,
+    /// The end of the session follows it at once, and does not replace it.
+    failure: Option<Event>,
     closed: bool,
 }
 
@@ -379,6 +429,10 @@ impl Output {
                 mailbox.rejection = Some(event);
             } else if matches!(event, Event::Error { .. }) {
                 mailbox.notice = Some(event);
+            } else if event.failure().is_some() {
+                // It is newer than what still waits here.
+                mailbox.latest = None;
+                mailbox.failure = Some(event);
             } else {
                 mailbox.latest = Some(event);
             }
@@ -407,6 +461,7 @@ impl Output {
                 while mailbox.latest.is_none()
                     && mailbox.notice.is_none()
                     && mailbox.rejection.is_none()
+                    && mailbox.failure.is_none()
                     && !mailbox.closed
                 {
                     mailbox = self
@@ -420,6 +475,7 @@ impl Output {
                     .rejection
                     .take()
                     .or_else(|| mailbox.notice.take())
+                    .or_else(|| mailbox.failure.take())
                     .or_else(|| mailbox.latest.take())
                 {
                     Some(event) => event,
@@ -446,12 +502,14 @@ pub(crate) struct ObservedJournal<J> {
     pub streaming: Preview,
     pub interactive: bool,
     pub preview_enabled: Arc<std::sync::atomic::AtomicBool>,
+    pub why: Option<String>,
 }
 
 impl<J: Journal> Journal for ObservedJournal<J> {
     fn append(&mut self, event: SessionEvent, budget: &Budget) -> Result<Record> {
         let record = self.journal.append(event, budget)?;
-        if let Some(event) = progress(&record) {
+        if let Some(mut event) = progress(&record) {
+            event.explain(self.why.take());
             self.output.publish(event);
         }
 
@@ -485,9 +543,13 @@ impl<J: Journal> Journal for ObservedJournal<J> {
     fn notice(&mut self, code: &str) {
         self.output.publish(Event::Error { code: code.into() });
     }
+
+    fn explain(&mut self, why: String) {
+        self.why = Some(why);
+    }
 }
 
-fn progress(record: &Record) -> Option<Event> {
+pub(crate) fn progress(record: &Record) -> Option<Event> {
     let (phase, detail) = match &record.event {
         SessionEvent::Started { .. } => (Phase::Started, None),
         SessionEvent::ModelStarted { turn } => {
@@ -497,6 +559,7 @@ fn progress(record: &Record) -> Option<Event> {
             Phase::ModelFailed,
             Some(ProgressDetail::ModelFailed {
                 error: error.clone(),
+                why: None,
             }),
         ),
         SessionEvent::ModelCompleted { response, .. }
@@ -755,6 +818,17 @@ mod tests {
         };
         output.publish(rejection.clone());
         output.publish(notice.clone());
+        let mut failure = Event::Progress {
+            sequence: 10000,
+            phase: Phase::ModelFailed,
+            detail: Some(ProgressDetail::ModelFailed {
+                error: Some(ProviderErrorKind::Unsupported),
+                why: None,
+            }),
+        };
+        failure.explain(Some("The server says: no".into()));
+        assert_eq!(failure.summary(), "model request failed: Unsupported");
+        output.publish(failure.clone());
         let end = Event::Ended {
             reason: EndReason::Submitted,
             durable: true,
@@ -781,6 +855,7 @@ mod tests {
         assert_eq!(read_event(&mut reader).unwrap(), Some(Event::Ready));
         assert_eq!(read_event(&mut reader).unwrap(), Some(rejection));
         assert_eq!(read_event(&mut reader).unwrap(), Some(notice));
+        assert_eq!(read_event(&mut reader).unwrap(), Some(failure));
         assert_eq!(read_event(&mut reader).unwrap(), Some(end));
         assert_eq!(read_event(&mut reader).unwrap(), None);
     }

@@ -402,6 +402,7 @@ async fn launch(
             streaming: super::wire::Preview::default(),
             interactive,
             preview_enabled,
+            why: None,
         };
         let end = if let Some((definition, decisions)) = definition {
             Box::pin(super::supervisor::serve(definition, limits, provider, native, journal, decisions, &stop)).await?

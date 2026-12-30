@@ -26,6 +26,9 @@ fn report(bridge: &mut Bridge, passed: bool) -> String {
     result(&bridge.state).unwrap().report
 }
 
+/// What the server of `scripted` says when it does not answer.
+pub(super) const REFUSAL: &str = "The fixture has no more words";
+
 /// A server that answers with these, in this order, and notes what it was asked.
 pub(super) fn scripted(answers: Vec<Result<&'static str, u16>>) -> (String, mpsc::Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -37,11 +40,15 @@ pub(super) fn scripted(answers: Vec<Result<&'static str, u16>>) -> (String, mpsc
             asked.send(request(&stream).1).unwrap();
             match answer {
                 Ok(text) => stream_answer(&mut stream, &json!({ "content": text })),
-                Err(status) => write!(
-                    stream,
-                    "HTTP/1.1 {status} No\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-                )
-                .unwrap(),
+                Err(status) => {
+                    let body = json!({ "error": { "message": REFUSAL } }).to_string();
+                    let length = body.len();
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} No\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                    )
+                    .unwrap();
+                }
             }
         }
     });
@@ -159,6 +166,7 @@ fn the_model_proposes_checks_without_thinking_and_saves_nothing() {
 
     let refusal = bridge.call(ask("")).unwrap_err();
     assert!(refusal.contains("API key"), "{refusal}");
+    assert!(refusal.contains(REFUSAL), "{refusal}");
     let after = fs::read_to_string(project.root.join("ferrus.toml")).unwrap();
     assert_eq!(after, before);
     assert!(bridge.close());

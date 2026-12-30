@@ -1,12 +1,15 @@
 //! Typed projection of a Nano journal for the conversation view.
 
-use super::{io::Output, provider::shown};
+use super::{
+    io::{self, Output},
+    provider::shown,
+};
 use crate::nano::{
     conversation::{Records, outcome_text},
     session::{EndReason, LimitKind, SessionEvent},
     supervisor::listed_comments,
     tools::{ToolCall, ToolError, ToolOutcome},
-    wire::{self, ObservedEvents},
+    wire::{self, Failure, ObservedEvents},
 };
 use anyhow::Result;
 use ferrus::bridge::{Activity, DraftOutcome, Entry, Event, ModelChoice, Origin, TranscriptUpdate};
@@ -27,6 +30,11 @@ pub(super) struct Shown {
     live: bool,
     rejected: Option<String>,
     seen_rejection: Option<String>,
+    /// Why the last request failed, until it is shown. The record says only what kind of failure it was.
+    failure: Option<Failure>,
+    seen_failure: Option<Failure>,
+    /// The last record that was read.
+    sequence: u64,
 }
 
 /// What the session does now, as its records tell.
@@ -74,7 +82,7 @@ impl Progress {
 }
 
 impl Shown {
-    pub(super) fn new(path: PathBuf, run_id: String) -> Self {
+    pub(super) fn new(path: PathBuf, run_id: String, failure: Option<Failure>) -> Self {
         Self {
             records: Records::new(path, run_id.clone()),
             run_id,
@@ -88,6 +96,9 @@ impl Shown {
             live: false,
             rejected: None,
             seen_rejection: None,
+            seen_failure: failure.clone(),
+            failure,
+            sequence: 0,
         }
     }
 
@@ -95,6 +106,11 @@ impl Shown {
         if observed.rejected_input != self.seen_rejection {
             self.seen_rejection.clone_from(&observed.rejected_input);
             self.rejected.clone_from(&observed.rejected_input);
+        }
+
+        if observed.failure != self.seen_failure {
+            self.seen_failure.clone_from(&observed.failure);
+            self.failure.clone_from(&observed.failure);
         }
 
         if let Some(wire::Event::Text { turn, text }) = &observed.latest {
@@ -116,6 +132,12 @@ impl Shown {
         let mut accepted = Vec::new();
         let (progress, model) = (&mut self.progress, &mut self.model);
         let tokens = &mut self.tokens;
+        let (failure, sequence) = (&mut self.failure, &mut self.sequence);
+        // What the model server said reaches the bridge before or after the record that it belongs to.
+        let mut why = |read: u64| {
+            let known = failure.take_if(|failure| failure.sequence <= read)?;
+            Some(Entry::Failure { text: known.why })
+        };
         let mut changed = self.reset;
         for _ in 0..BATCHES {
             let more = self.records.poll(|record| {
@@ -132,12 +154,18 @@ impl Shown {
                 }
 
                 entries.extend(progress.follow(&record.event));
+                *sequence = record.sequence;
+                entries.extend(why(record.sequence));
             })?;
             changed |= more;
             if !more {
                 break;
             }
         }
+
+        let late = why(*sequence);
+        changed |= late.is_some();
+        entries.extend(late);
 
         if !running && !matches!(self.progress.activity, Activity::Ended { .. }) {
             self.progress.activity = Activity::Ended {
@@ -206,7 +234,9 @@ fn ending(reason: &EndReason) -> String {
         EndReason::Limit(LimitKind::Elapsed) => "Reached the session time limit".into(),
         EndReason::Limit(kind) => format!("Reached the session limit: {kind:?}"),
         EndReason::ProviderFailed => "The model server failed".into(),
-        EndReason::ProviderProtocol => "The model server sent something Nano cannot read".into(),
+        EndReason::ProviderProtocol => {
+            "The model server refused a request, or sent something Nano cannot read".into()
+        }
         EndReason::ProviderTruncated => "The model reached its output limit".into(),
         reason => format!("{reason:?}"),
     }
@@ -233,10 +263,10 @@ fn entry_of(event: &SessionEvent) -> Option<Entry> {
             diagnostic,
             ..
         } => Entry::Failure {
-            text: match diagnostic {
-                Some(diagnostic) => format!("{error:?}: {diagnostic:?}"),
-                None => format!("{error:?}"),
-            },
+            text: format!(
+                "The model did not answer: {}",
+                io::failure(error, diagnostic.as_ref())
+            ),
         },
         SessionEvent::ToolIntent { call_id, call, .. } if let Some(proposal) = proposal(call) => {
             Entry::Draft {
@@ -404,6 +434,7 @@ mod tests {
     use super::*;
     use crate::nano::{
         journal::{FileJournal, Journal, Quotas},
+        provider::{ProviderDiagnostic, ProviderErrorKind, Usage},
         session::{Budget, Limits, SessionIdentity},
     };
 
@@ -438,7 +469,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let mut journal = journal(&root);
         let path = root.join("nano/sessions/run-1/events.jsonl");
-        let mut shown = Shown::new(path, "run-1".into());
+        let mut shown = Shown::new(path, "run-1".into(), None);
 
         let first = shown.poll(true, true).unwrap().unwrap();
         assert!(first.reset && first.live && first.entries.is_empty());
@@ -465,12 +496,78 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_of_a_failure_stands_behind_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut journal = journal(&root);
+        let path = root.join("nano/sessions/run-1/events.jsonl");
+        let mut budget = Budget::default();
+        let mut fail = || {
+            let usage = Usage {
+                input_tokens: 10,
+                output_tokens: 10,
+                ..Usage::default()
+            };
+            budget.model_turns += 1;
+            (budget.reserved_input_tokens, budget.reserved_output_tokens) = (10, 10);
+            let turn = budget.model_turns;
+            let started = SessionEvent::ModelStarted { turn };
+            journal.append(started, &budget).unwrap();
+            (budget.reserved_input_tokens, budget.reserved_output_tokens) = (0, 0);
+            budget.charge(&usage);
+            let failed = SessionEvent::ModelFailed {
+                retryable: true,
+                usage,
+                error: Some(ProviderErrorKind::RateLimited),
+                diagnostic: Some(ProviderDiagnostic::Http { status: 429 }),
+            };
+            journal.append(failed, &budget).unwrap().sequence
+        };
+        let texts = |update: Option<TranscriptUpdate>| -> Vec<String> {
+            let entries = update.map_or(Vec::new(), |update| update.entries);
+            let text = |entry| match entry {
+                Entry::Failure { text } => text,
+                other => panic!("{other:?}"),
+            };
+            entries.into_iter().map(text).collect()
+        };
+        let (output, _) = Output::spawn();
+        let observed = |sequence, why: &str| ObservedEvents {
+            failure: Some(Failure {
+                sequence,
+                why: why.into(),
+            }),
+            ..ObservedEvents::default()
+        };
+        let kind = "The model did not answer: its server is busy or a limit is reached (HTTP 429)";
+        let mut shown = Shown::new(path.clone(), "run-1".into(), None);
+
+        // It is there before the record is read, or after.
+        let first = fail();
+        shown.observe(&observed(first, "one"), &output);
+        assert_eq!(texts(shown.poll(true, true).unwrap()), [kind, "one"]);
+        let second = fail();
+        assert_eq!(texts(shown.poll(true, true).unwrap()), [kind]);
+        let last = observed(second, "two");
+        shown.observe(&last, &output);
+        assert_eq!(texts(shown.poll(true, true).unwrap()), ["two"]);
+        shown.observe(&last, &output);
+        assert!(shown.poll(true, true).unwrap().is_none());
+
+        // Opened again, the conversation has it in its place.
+        fail();
+        let mut shown = Shown::new(path, "run-1".into(), last.failure);
+        let whole = texts(shown.poll(true, true).unwrap());
+        assert_eq!(whole, [kind, kind, "two", kind]);
+    }
+
+    #[test]
     fn a_process_that_died_without_an_ending_is_shown_as_interrupted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let _journal = journal(&root);
         let path = root.join("nano/sessions/run-1/events.jsonl");
-        let mut shown = Shown::new(path, "run-1".into());
+        let mut shown = Shown::new(path, "run-1".into(), None);
         let update = shown.poll(false, false).unwrap().unwrap();
         assert!(!update.live);
         assert!(matches!(update.activity, Activity::Ended { .. }));
