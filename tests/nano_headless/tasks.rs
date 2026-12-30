@@ -94,6 +94,10 @@ pub(super) fn run_rejected_provider(
 
     assert_eq!(ended["event"]["durable"], true);
     assert!(!events.iter().any(|event| event["event"]["type"] == "error"));
+    // Whoever watches the session is told what the server said. Nothing keeps it.
+    let why = "The server says: secret-server-detail: invalid tool schema";
+    let told = |event: &&Value| event["event"]["detail"]["why"] == why;
+    assert!(events.iter().any(|event| told(&event)), "{events:?}");
     let stderr = child.stderr();
     assert!(
         stderr.contains(if status_code == 400 {

@@ -5,7 +5,7 @@ pub(super) mod history;
 pub(crate) mod transport;
 
 use crate::{
-    bridge::ProviderKind,
+    bridge::{ProviderKind, Secret},
     nano::{
         config::{Api, Config, Others},
         provider::*,
@@ -35,6 +35,8 @@ pub(crate) struct ModelClient {
     others: Option<Others>,
     /// There are no settings for the one that was chosen.
     is_lost: bool,
+    /// To take it out of what the server says.
+    key: Option<Secret>,
 }
 
 impl ModelClient {
@@ -84,11 +86,15 @@ impl ModelClient {
             .include_usage(settings.include_usage)
             // Transport retains per-read timeouts; Engine owns the total deadline.
             .no_idle_timeout();
+        if let Some(window) = settings.context_tokens {
+            builder = builder.context_tokens(window);
+        }
         if kind != ProviderKind::Server {
             // These services add to their answers at any time.
             builder = builder.lenient();
         }
 
+        let mut secret = None;
         if let Some(header) = authorization {
             let key = header
                 .to_str()
@@ -96,6 +102,7 @@ impl ModelClient {
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .ok_or_else(|| anyhow::anyhow!("Invalid provider credential"))?;
             builder = builder.api_key(key);
+            secret = Some(Secret(key.into()));
         }
 
         Ok(Self {
@@ -112,6 +119,7 @@ impl ModelClient {
             sessions,
             others: config.access.others.clone(),
             is_lost: false,
+            key: secret,
         })
     }
 
@@ -135,7 +143,16 @@ impl ModelClient {
         self.model = picked.model;
         self.api = picked.api;
         self.turn = picked.turn;
+        self.key = picked.key;
         Ok(())
+    }
+
+    fn refused(&self, error: svir::Error) -> ProviderError {
+        let mut error = map_error(error);
+        if let Some(Secret(key)) = &self.key {
+            error.said = error.said.map(|said| said.without(key));
+        }
+        error
     }
 
     /// The request, and the digest of its messages.
@@ -153,7 +170,9 @@ impl ModelClient {
             .max_tokens(output)
             .include_usage(self.settings.include_usage)
             .send_reasoning(true)
-            // Only Claude has to be asked for it.
+            // Only Claude has to be asked for it. The tools and the system prompt have a mark of their own, since
+            // the messages change when Nano shortens an old result.
+            .cache_system(svir::Cache::Short)
             .cache(svir::Cache::Short);
         if let Some(value) = self.settings.temperature {
             encoded = encoded.temperature(value as f32);
@@ -173,7 +192,19 @@ impl ModelClient {
             });
         }
 
+        let last_answer = request
+            .messages
+            .iter()
+            .rposition(|message| matches!(message, Message::Assistant { .. }));
         for (index, message) in request.messages.into_iter().enumerate() {
+            if Some(index) == last_answer
+                && let Some(end) = encoded.messages.last_mut()
+            {
+                // Here the request before this one ended. Claude looks for what it cached only 20 blocks back
+                // from a mark, and an answer with many calls has more of them.
+                end.cache = Some(svir::Cache::Short);
+            }
+
             if !matches!(message, Message::Assistant { .. }) {
                 prefix.add(&message)?;
             }
@@ -283,13 +314,11 @@ impl Provider for ModelClient {
         self.turn.set(history::is_from_user(&request.messages));
         let (request, prefix) = self.request(request)?;
         self.prefix = prefix;
-        // Same encoder as the client; Engine retains projection/reservations.
-        if self.settings.context_tokens.is_some() {
-            self.encode(&request, self.settings.context_tokens)?;
-        }
-
-        let stream = self.client.stream(request).await.map_err(map_error);
-        if stream.as_ref().is_err_and(|error| !error.retryable)
+        let stream = self.client.stream(request).await;
+        let stream = stream.map_err(|error| self.refused(error));
+        if let Err(error) = &stream
+            && !error.retryable
+            && error.diagnostic.is_some()
             && let Some(auto) = &mut self.auto
         {
             // The token may have ended early.
@@ -309,7 +338,8 @@ impl Provider for ModelClient {
                 return Ok(None);
             };
             let event = event.map_err(|error| {
-                map_error(error).with_diagnostic(ProviderDiagnostic::EventStream)
+                self.refused(error)
+                    .with_diagnostic(ProviderDiagnostic::EventStream)
             })?;
             if let Some(event) = event_to_provider(event, &self.origin(), &self.prefix)? {
                 if !matches!(event, ProviderEvent::Completed { .. }) {
@@ -429,6 +459,14 @@ pub(super) fn map_error(error: svir::Error) -> ProviderError {
         _ => ProviderErrorKind::Unsupported,
     };
     let mut out = failure(kind);
+    // The server knows better than its status: a limit of the spending does not pass with the next request.
+    out.retryable = error.is_retryable();
+    out.said = error
+        .server_message()
+        .and_then(|text| Said::new(text, error.request_id()));
+    if error.status().is_none() {
+        out.detail = error.detail().map(str::to_owned);
+    }
     out.retry_after_ms = error
         .retry_after()
         .map_or(0, |delay| delay.as_millis().min(30_000) as u64);

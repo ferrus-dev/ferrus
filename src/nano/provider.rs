@@ -108,6 +108,58 @@ pub(crate) struct ProviderError {
     pub kind: ProviderErrorKind,
     pub retry_after_ms: u64,
     pub diagnostic: Option<ProviderDiagnostic>,
+    /// What the client found wrong. It has nothing from the server in it, so it may be logged.
+    pub detail: Option<String>,
+    pub said: Option<Said>,
+}
+
+/// What the server said when it refused a request. It may repeat the request, so it is shown to the user and
+/// never logged or stored.
+#[derive(Clone)]
+pub(crate) struct Said {
+    text: String,
+    request: Option<String>,
+}
+
+impl std::fmt::Debug for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Said")
+    }
+}
+
+impl Said {
+    /// A proxy answers with a page, which says nothing to a reader.
+    pub(crate) fn new(text: &str, request: Option<&str>) -> Option<Self> {
+        let text = text.trim();
+        (!text.is_empty() && !text.starts_with('<')).then(|| Self {
+            text: text.into(),
+            request: request.map(str::to_owned),
+        })
+    }
+
+    /// Some servers repeat the key that they refuse.
+    pub(crate) fn without(mut self, key: &str) -> Self {
+        if !key.is_empty() {
+            self.text = self.text.replace(key, "[API key]");
+        }
+        self
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const CHARS: usize = 1000;
+        let words: Vec<_> = self.text.split_whitespace().collect();
+        let mut text = words.join(" ");
+        text.retain(|character| !character.is_control());
+        let shown: String = text.chars().take(CHARS).collect();
+        let cut = if shown.len() < text.len() { "..." } else { "" };
+        write!(f, "The server says: {shown}{cut}")?;
+        match &self.request {
+            Some(id) => write!(f, " (request {id})"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Closed, non-secret transport evidence. Never store response bodies or headers.
@@ -140,7 +192,15 @@ impl ProviderError {
             retryable,
             retry_after_ms: 0,
             diagnostic: None,
+            detail: None,
+            said: None,
         }
+    }
+
+    /// What the user is told beside the kind of the error.
+    pub(crate) fn why(&self) -> Option<String> {
+        let said = self.said.as_ref().map(Said::to_string);
+        said.or_else(|| self.detail.clone())
     }
 
     pub(crate) fn with_diagnostic(mut self, diagnostic: ProviderDiagnostic) -> Self {

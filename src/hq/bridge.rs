@@ -17,7 +17,6 @@ use ferrus::bridge::{
     self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
     Request,
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
@@ -35,6 +34,7 @@ mod proposal;
 mod provider;
 mod replies;
 mod servers;
+mod sessions;
 mod specs;
 mod suggestions;
 mod transcript;
@@ -65,8 +65,7 @@ struct Bridge {
     sign_in: models::SignIn,
     state: Option<ProjectState>,
     state_error: Option<String>,
-    /// The last diagnostic already passed on, by run.
-    notices: HashMap<String, u64>,
+    sessions: sessions::Sessions,
 }
 
 pub(crate) async fn run(debug: bool) -> Result<()> {
@@ -101,7 +100,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
         usage: usage::Usage::default(),
         state: None,
         state_error: None,
-        notices: HashMap::new(),
+        sessions: sessions::Sessions::default(),
     };
     bridge.use_nano();
     bridge.unlock_ahead();
@@ -662,7 +661,8 @@ impl Bridge {
 
     fn open_conversation(&mut self, run_id: String) -> Result<Answer> {
         let path = project::journal(&self.data_dir, &run_id)?;
-        self.shown = Some(transcript::Shown::new(path, run_id.clone()));
+        let failure = self.sessions.failure(&run_id).cloned();
+        self.shown = Some(transcript::Shown::new(path, run_id.clone(), failure));
         self.follow_transcript();
         Ok(Answer::Conversation { run_id })
     }
@@ -821,25 +821,14 @@ impl Bridge {
     }
 
     fn follow_transcript(&mut self) {
-        for handle in self.ctx.headless.values_mut() {
-            let (Some(run_id), Some(events)) = (&handle.run_id, &mut handle.native_events) else {
-                continue;
-            };
-            if !matches!(events.has_changed(), Ok(true)) {
-                continue;
+        for news in self.sessions.news(self.ctx.headless.values()) {
+            if let Some(text) = news.notice.as_deref().and_then(io::diagnostic) {
+                self.output.notice(Level::Error, text);
             }
 
-            let observed = events.borrow_and_update().clone();
-            let seen = self.notices.entry(run_id.clone()).or_default();
-            if observed.notice_sequence > *seen {
-                *seen = observed.notice_sequence;
-                if let Some(text) = observed.notice.as_deref().and_then(io::diagnostic) {
-                    self.output.notice(Level::Error, text);
-                }
-            }
-
-            if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run_id == *run_id) {
-                shown.observe(&observed, &self.output);
+            let shown = self.shown.as_mut();
+            if let Some(shown) = shown.filter(|shown| shown.run_id == news.run_id) {
+                shown.observe(&news.observed, &self.output);
             }
         }
 

@@ -166,15 +166,19 @@ The first points are about Chat Completions, and the rest about every API.
 - 429, transient 5xx/transport errors, timeout, and incomplete streams use the engine's
   existing retry budget. Backoff starts at 500 ms and is capped at 30 seconds, including
   numeric `Retry-After`. Waiting is cancellable and counts toward `session_minutes`.
+  The server decides with `x-should-retry`, whatever the status: a spending limit is a 429 that does not pass.
   Failed requests consume their reserved input/output budget as estimates; completed
   provider usage remains separate. No adapter-local retries can duplicate effects.
 - Started records contain the validated model, API identity, base URL, and effective
   provider settings. For a provider of a project its ID stands in place of the base URL.
   Model failure records contain typed error codes and optional non-secret transport diagnostics: HTTP status, unexpected content type, or SSE failure.
   The same evidence is logged to stderr and captured in HQ's scoped agent log, without
-  response bodies, headers, or credentials. For HTTP 400/422, check the server's request
-  validation diagnostics, including the selected model and tool schemas. Existing
-  version-1 journals without these optional fields remain readable.
+  response bodies, headers, or credentials. The log also has what the client found wrong in its own fixed words.
+  Existing version-1 journals without these optional fields remain readable.
+- What the server said, with its request ID, goes only to whoever watches the session: as `why` of the event
+  `model_failed` on stdout, and from there to HQ, the terminal, or the desktop application. It may repeat the
+  request, so nothing stores or logs it. The API key is taken out of it first. A session that is opened after its
+  process and its HQ have ended shows the typed evidence alone.
 
 ## Services
 
@@ -194,8 +198,11 @@ GitHub Copilot, Anthropic, and OpenAI are reached with the same client. What dif
   is refused for good has the model picked again. The journal names the model `auto`, and the reasoning that goes
   back belongs to the model that was picked.
 - The longest answer of a model bounds `max_tokens`, if the list of the provider says it.
-- For Claude, `minimal` reasoning is sent as `low`, since it has no such level. Prompt caching is requested for
-  five minutes; the other APIs cache without being asked.
+- For Claude, `minimal` reasoning is sent as `low`, since it has no such level.
+- Claude has to be asked for prompt caching; the other APIs cache on their own. A request has three marks, each for
+  five minutes: after the system prompt, which stays when Nano shortens an old result; where the request before it
+  ended, since Claude looks for what it cached only 20 blocks back, and an answer with ten calls has more; and at
+  its end.
 - When a model refuses to answer, what it says is the answer, and its tool calls do not count.
 - `context_tokens` is not set from the list of models. Nano counts bytes as tokens, and would shorten the history
   far too early.

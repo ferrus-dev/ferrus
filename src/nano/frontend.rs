@@ -44,6 +44,7 @@ pub(crate) struct DisplayJournal {
     commands: Option<mpsc::Receiver<SessionCommand>>,
     streaming: wire::Preview,
     interactive: bool,
+    why: Option<String>,
 }
 
 impl Journal for DisplayJournal {
@@ -52,6 +53,13 @@ impl Journal for DisplayJournal {
         if self.interactive {
             self.snapshot.apply(&record);
             self.snapshots.send_replace(Some(self.snapshot.clone()));
+        }
+
+        if let Some(why) = self.why.take()
+            && let Some(mut event) = wire::progress(&record)
+        {
+            event.explain(Some(why));
+            self.events.send_modify(|state| state.observe(event));
         }
 
         Ok(record)
@@ -76,6 +84,12 @@ impl Journal for DisplayJournal {
 
         if let Some(event) = self.streaming.update(turn, text) {
             self.events.send_modify(|state| state.observe(event));
+        }
+    }
+
+    fn explain(&mut self, why: String) {
+        if self.interactive {
+            self.why = Some(why);
         }
     }
 }
@@ -111,6 +125,7 @@ pub(crate) fn session(
             commands: interactive.then_some(commands),
             streaming: wire::Preview::default(),
             interactive,
+            why: None,
         },
         Frontend {
             view,

@@ -86,7 +86,11 @@ fn milestones_are_started_with_the_tasks_the_user_approves() {
     let queued = |id: &str| DraftOutcome::Queued { task_id: id.into() };
     assert!(matches!(&outcomes[0], DraftOutcome::Failed { text } if text.contains("m1.0")));
     assert_eq!(outcomes[1..], [queued("t-001"), queued("t-002")]);
-    bridge.until(|state| state.tasks.len() == 2);
+    // A task is written first, and what it is for a moment later.
+    bridge.until(|state| {
+        let tasks = state.tasks.iter();
+        tasks.filter(|task| task.milestone_id.is_some()).count() == 2
+    });
     let origins: Vec<_> = bridge
         .state
         .tasks

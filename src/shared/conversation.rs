@@ -18,6 +18,8 @@ pub(crate) struct Conversation {
     pub(crate) scroll: Scroll,
     pub(crate) notices: Vec<String>,
     seen_notice: u64,
+    /// The record of the last failure whose reason was shown.
+    seen_failure: u64,
     pub(crate) rejected_input: Option<String>,
 }
 
@@ -42,6 +44,7 @@ impl Conversation {
             scroll: Scroll::default(),
             notices: Vec::new(),
             seen_notice: 0,
+            seen_failure: 0,
             rejected_input: None,
         }
     }
@@ -89,13 +92,20 @@ impl Conversation {
                 if let Some(code) = state.notice {
                     self.notices
                         .push(format!("Nano diagnostic: {}", display_text(&code, 128)));
-                    if self.notices.len() > 64 {
-                        self.notices.remove(0);
-                    }
-
                     changed = true;
                 }
             }
+
+            if let Some(failure) = state.failure
+                && failure.sequence > self.seen_failure
+            {
+                self.seen_failure = failure.sequence;
+                self.notices.push(display_text(&failure.why, 4096));
+                changed = true;
+            }
+
+            let extra = self.notices.len().saturating_sub(64);
+            self.notices.drain(..extra);
 
             if events.has_changed().is_err() {
                 self.events = None;

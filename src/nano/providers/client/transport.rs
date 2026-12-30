@@ -5,7 +5,7 @@ use crate::{bridge::ProviderKind, nano::config::Access};
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
 use reqwest::{
-    Client,
+    Client, Response,
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue},
 };
 use std::{
@@ -151,8 +151,8 @@ impl Backend for Transport {
                 Some((key.as_str().to_owned(), value.to_str().ok()?.to_owned()))
             })
             .collect();
-        if response.status().is_success() {
-            if !response
+        if response.status().is_success()
+            && !response
                 .headers()
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
@@ -162,62 +162,58 @@ impl Backend for Transport {
                         .next()
                         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
                 })
-            {
-                return Err(Error::new(ErrorKind::Unsupported).with_source(UnexpectedContentType));
-            }
-
-            let body = stream::try_unfold(response, |mut response| async move {
-                Ok(response
-                    .chunk()
-                    .await
-                    .map_err(transport_error)?
-                    .map(|chunk| (chunk, response)))
-            });
-            return Ok(HttpResponse::new(status, headers, Box::pin(body)));
+        {
+            return Err(Error::new(ErrorKind::Unsupported)
+                .with_detail("the answer is not an event stream")
+                .with_source(UnexpectedContentType));
         }
 
-        // Keep bounded validation-error reads and immediate handling of other
-        // HTTP failures, even if the server never finishes its error body.
+        if !matches!(status, 400 | 413 | 422) {
+            return Ok(HttpResponse::new(status, headers, chunks(response)));
+        }
+
         let mut bytes = Vec::new();
-        if matches!(status, 400 | 413 | 422) {
-            while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-                if chunk.len() > self.event_bytes.saturating_sub(bytes.len()) {
-                    return Err(Error::new(ErrorKind::ResponseLimit).with_status(status));
-                }
-
-                bytes.extend_from_slice(&chunk);
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() > self.event_bytes.saturating_sub(bytes.len()) {
+                return Err(Error::new(ErrorKind::ResponseLimit).with_status(status));
             }
 
-            // svir inspects a bounded prefix of an error body. Preserve Nano's
-            // explicit overflow codes even when a long message precedes them.
-            let code = serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|value| value.pointer("/error/code")?.as_str().map(str::to_owned));
-            if matches!(
-                code.as_deref(),
-                Some("context_length_exceeded" | "context_window_exceeded")
-            ) {
-                let mut error = Error::new(ErrorKind::ContextOverflow).with_status(status);
-                if let Some(delay) = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
-                    error = error.with_retry_after(Duration::from_secs(delay.min(30)));
-                }
-
-                return Err(error);
-            }
+            bytes.extend_from_slice(&chunk);
         }
 
-        let body: BoxBody = Box::pin(stream::iter([Ok(bytes::Bytes::from(bytes))]));
+        let body: BoxBody = Box::pin(stream::iter([Ok(bytes::Bytes::from(shortened(bytes)))]));
         Ok(HttpResponse::new(status, headers, body))
     }
 }
 
+/// The body as it comes. Of an error svir waits for it only a moment, unless it needs all of it.
+fn chunks(response: Response) -> BoxBody {
+    Box::pin(stream::try_unfold(response, |mut response| async move {
+        let chunk = response.chunk().await.map_err(transport_error)?;
+        Ok(chunk.map(|chunk| (chunk, response)))
+    }))
+}
+
+/// svir reads the first 64 KiB of an error. A server that repeats the prompt in its message may have the code
+/// that says what is wrong behind it.
+fn shortened(bytes: Vec<u8>) -> Vec<u8> {
+    const WHOLE: usize = 64 * 1024;
+    const MESSAGE_CHARS: usize = 8 * 1024;
+    if bytes.len() <= WHOLE {
+        return bytes;
+    }
+
+    let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return bytes;
+    };
+    if let Some(serde_json::Value::String(message)) = body.pointer_mut("/error/message") {
+        *message = message.chars().take(MESSAGE_CHARS).collect();
+    }
+    serde_json::to_vec(&body).unwrap_or(bytes)
+}
+
 fn transport_error(error: reqwest::Error) -> Error {
-    // Never forward raw URLs, credentials, response bodies, or headers.
+    // Never forward raw URLs, credentials, or headers.
     Error::new(if error.is_timeout() {
         ErrorKind::Timeout
     } else {

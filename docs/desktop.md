@@ -350,6 +350,9 @@ without a language server.
 
 ### Failed tasks and conditions
 
+When a model server refuses a request, the conversation or the run shows what the server said. Ferrus stores
+no such text, so after the project was closed only the kind of the failure is left.
+
 A failed task says why it failed. "Start again" queues it once more, and turns the queue on: Nano goes on
 from the files it left, with the report if it came back, and with fresh limits. Clear the
 cause first, for example a limit in Settings. A task cannot start again while another one works on the

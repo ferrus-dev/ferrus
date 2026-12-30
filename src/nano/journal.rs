@@ -56,6 +56,9 @@ pub(crate) trait Journal {
 
     /// Tell a watching frontend something the session goes on despite. Never recorded.
     fn notice(&mut self, _: &str) {}
+
+    /// Tell a watching frontend why the request failed whose record comes next. Never recorded.
+    fn explain(&mut self, _: String) {}
 }
 
 #[derive(Debug, Serialize, Deserialize)]
