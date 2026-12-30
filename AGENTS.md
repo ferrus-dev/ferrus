@@ -13,7 +13,7 @@ follow it as written:
 | Task | Read |
 |---|---|
 | Building, linting, running tests, Cargo features, CI, dependencies | `docs/contributing/development.md` |
-| Rust rules, layout, the 1000-line limit, characters | `docs/contributing/code-style.md` |
+| Rust rules, layout, characters | `docs/contributing/code-style.md` |
 | README, Markdown docs, where a fact belongs | `docs/contributing/documentation.md` |
 | Pull requests | `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md` |
 | Finding where code lives; the path of a task | `docs/architecture.md` |
@@ -43,7 +43,6 @@ When a rule changes, edit it in `docs/`, not here. This file holds only what app
 cargo fmt --check
 cargo clippy -- -D warnings
 cargo test
-python3 scripts/check_module_size.py
 ```
 
 For work on Nano, also run Clippy and the tests with `--features nano-openai,nano-mcp`.

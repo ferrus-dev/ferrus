@@ -22,9 +22,8 @@ The rules for Rust code in this repository, and the characters code and docs are
   closely related statements together when they form one operation; avoid adding blank lines inside
   compact expressions or between every statement.
 - Keep related `mod` and `pub mod` declarations together without blank lines, like `use` imports.
-- Keep Rust source files at or below 1000 lines, including tests. Split larger modules by
-  responsibility into focused submodules, preserving visibility and behavior. Do not use `include!` or
-  arbitrary numbered chunks to work around the limit. `scripts/check_module_size.py` checks it.
+- Split a file by responsibility, not by the number of its lines. One long file is better than two that only make
+  sense together.
 
 ## Characters
 

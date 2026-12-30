@@ -23,7 +23,6 @@ Before submitting a change, all of these pass:
 cargo fmt --check
 cargo clippy -- -D warnings
 cargo test
-python3 scripts/check_module_size.py
 ```
 
 ## Cargo features
@@ -99,8 +98,8 @@ FERRUS_VAULT_KEY_FILE=/tmp/vault.key FERRUS_TOUR=/tmp/script FERRUS_SHOTS=/tmp c
 
 The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, with `--locked`:
 
-- Linux: formatting, the module size check, and Clippy with the default features, with none, and with
-  Nano; tests with the default features and with Nano.
+- Linux: formatting, and Clippy with the default features, with none, and with Nano; tests with the default
+  features and with Nano.
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
 - Linux and Windows: Clippy with `bridge`, and the tests of the bridge, of skills, and of language servers.
 - Each OS: Clippy and tests of `desktop/`; its formatting on Linux.

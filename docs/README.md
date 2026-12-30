@@ -22,7 +22,7 @@
 - [Contributing](../CONTRIBUTING.md): what to contribute, the CLA, pull requests, issues.
 - [Development](contributing/development.md): build, lint, and test commands, Cargo features, what
   CI runs, dependencies.
-- [Code style](contributing/code-style.md): lints, layout, module size, characters.
+- [Code style](contributing/code-style.md): lints, layout, characters.
 - [Documentation](contributing/documentation.md): where each kind of documentation lives.
 - [Architecture](architecture.md): the binaries, the path of a task, where the code lives.
 - [Design](design/README.md): the rules each part of Ferrus keeps, one file per topic.
