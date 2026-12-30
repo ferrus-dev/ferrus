@@ -1,9 +1,8 @@
 //! Files that only Ferrus reads back: the providers of a project, with their addresses and keys.
 //!
-//! Each file is encrypted with one key of this computer. On macOS the Keychain has the key. It gives it
-//! to the program that made it, and asks the user before any other one gets it, such as a command that a
-//! model runs. Other systems have an owner-only file, which protects a copy of the data, but not from
-//! programs of the same user.
+//! Each file is encrypted with one key of this computer, which the keyring of the system has: the Keychain on
+//! macOS, and the Secret Service on Linux. Where there is none, an owner-only file has the key. That protects a
+//! copy of the data in another place, but not from programs of the same user.
 
 use super::private;
 use anyhow::{Context, Result, ensure};
@@ -17,9 +16,19 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-/// An owner-only file that has the key in place of the Keychain. For tests, and for a computer
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "macos", path = "vault/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "vault/linux.rs")]
+#[cfg_attr(test, allow(dead_code))]
+mod keyring;
+
+/// An owner-only file that has the key in place of the keyring. For tests, and for a computer
 /// without a user who can answer it.
 const KEY_FILE_ENV: &str = "FERRUS_VAULT_KEY_FILE";
+/// Says that the keyring has the key. Without it, a session that cannot reach the keyring would make another
+/// key, which opens nothing that is there.
+#[cfg(target_os = "linux")]
+const IN_KEYRING: &str = "vault.keyring";
 const MAGIC: &[u8] = b"ferrus sealed 1\n";
 const KEY_BYTES: usize = 32;
 const FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -128,10 +137,10 @@ fn key(may_create: bool) -> Result<Key> {
 
 /// Where the key is.
 enum Place {
-    #[cfg(target_os = "macos")]
-    Keychain,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Keyring,
     File(PathBuf),
-    /// No test asks the Keychain of whoever runs it.
+    /// No test asks the keyring of whoever runs it.
     #[cfg(test)]
     Fixed,
 }
@@ -150,16 +159,28 @@ impl Place {
                 return Ok(Self::File(path));
             }
             #[cfg(target_os = "macos")]
-            return Ok(Self::Keychain);
+            return Ok(Self::Keyring);
             #[cfg(not(target_os = "macos"))]
-            Ok(Self::File(crate::project::global_dir()?.join("vault.key")))
+            Self::in_folder(&crate::project::global_dir()?)
         }
+    }
+
+    /// The key stays where it was made.
+    #[cfg(not(target_os = "macos"))]
+    #[cfg_attr(test, allow(dead_code))]
+    fn in_folder(folder: &Path) -> Result<Self> {
+        let file = folder.join("vault.key");
+        #[cfg(target_os = "linux")]
+        if !file.try_exists()? && (folder.join(IN_KEYRING).try_exists()? || keyring::is_there()) {
+            return Ok(Self::Keyring);
+        }
+        Ok(Self::File(file))
     }
 
     fn name(&self) -> String {
         match self {
-            #[cfg(target_os = "macos")]
-            Self::Keychain => "the Keychain".into(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Keyring => keyring::NAME.into(),
             Self::File(path) => path.display().to_string(),
             #[cfg(test)]
             Self::Fixed => "the test".into(),
@@ -168,8 +189,8 @@ impl Place {
 
     fn read(&self) -> Result<Option<Key>> {
         let bytes = match self {
-            #[cfg(target_os = "macos")]
-            Self::Keychain => match keychain::read()? {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Keyring => match keyring::read()? {
                 Some(bytes) => bytes,
                 None => return Ok(None),
             },
@@ -199,17 +220,19 @@ impl Place {
             .fill(&mut key)
             .map_err(|_| anyhow::anyhow!("Cannot make a key"))?;
         match self {
-            #[cfg(target_os = "macos")]
-            Self::Keychain => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Keyring => {
                 let folder = crate::project::global_dir()?;
                 std::fs::create_dir_all(&folder)?;
-                // The Keychain replaces a key that is there already, and with it every file would be lost.
+                // The keyring replaces a key that is there already, and with it every file would be lost.
                 let lock = std::fs::File::create(folder.join("vault.lock"))?;
                 lock.lock()?;
                 if let Some(other) = self.read()? {
                     return Ok(other);
                 }
-                keychain::write(&key)?;
+                keyring::write(&key)?;
+                #[cfg(target_os = "linux")]
+                std::fs::File::create(folder.join(IN_KEYRING))?;
             }
             Self::File(path) => {
                 if let Some(folder) = path.parent() {
@@ -228,35 +251,6 @@ impl Place {
             Self::Fixed => {}
         }
         Ok(key)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod keychain {
-    use anyhow::Result;
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-
-    const SERVICE: &str = "Ferrus";
-    const ACCOUNT: &str = "Key of the project settings";
-    const NOT_FOUND: i32 = -25300;
-
-    pub(super) fn read() -> Result<Option<Vec<u8>>> {
-        match get_generic_password(SERVICE, ACCOUNT) {
-            Ok(key) => Ok(Some(key)),
-            Err(error) if error.code() == NOT_FOUND => Ok(None),
-            Err(error) => Err(problem(error)),
-        }
-    }
-
-    pub(super) fn write(key: &[u8]) -> Result<()> {
-        set_generic_password(SERVICE, ACCOUNT, key).map_err(problem)
-    }
-
-    fn problem(error: security_framework::base::Error) -> anyhow::Error {
-        let why = error
-            .message()
-            .unwrap_or_else(|| format!("error {}", error.code()));
-        anyhow::anyhow!("The Keychain did not give Ferrus its key: {why}")
     }
 }
 
@@ -299,6 +293,19 @@ mod tests {
         private::read_only_file(&one).unwrap();
         std::fs::copy(&one, &two).unwrap();
         assert!(open(&two).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_key_stays_where_it_was_made() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = || Place::in_folder(directory.path()).unwrap();
+        // A session that cannot reach the keyring must not make another key.
+        std::fs::write(directory.path().join(IN_KEYRING), "").unwrap();
+        assert!(matches!(place(), Place::Keyring));
+        // A key from before there was a keyring opens what is there.
+        std::fs::write(directory.path().join("vault.key"), "").unwrap();
+        assert!(matches!(place(), Place::File(_)));
     }
 
     #[test]

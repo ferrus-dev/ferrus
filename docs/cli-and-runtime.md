@@ -257,7 +257,8 @@ Ferrus deliberately separates repository-local artifacts from machine-local runt
 | `~/.ferrus/projects/<project-id>/skills-trash/` | Copies of replaced and removed skills. |
 | `~/.ferrus/nano.toml` | The model server of Nano in the terminal, and in projects without `models.sealed`. |
 | `~/.ferrus/suggestions.toml` | The model for suggestions from older desktop builds. Read by projects without `models.sealed`. |
-| `~/.ferrus/vault.key` | The key of every `models.sealed`. On macOS it is in the Keychain instead. |
+| `~/.ferrus/vault.key` | The key of every `models.sealed`, where [no keyring](desktop.md#settings) has it. |
+| `~/.ferrus/vault.keyring` | On Linux, says that the keyring of the desktop has that key. Empty. |
 | `.ferrus/hq.log` | HQ tracing output. |
 | `~/.ferrus/projects/<project-id>/archive/` | Archived completed specification artifacts. |
 

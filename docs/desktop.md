@@ -488,11 +488,14 @@ Some numbers depend on the server and the settings:
 | Model server | An address, and a key if the server asks for one | Any OpenAI-compatible one, such as LM Studio or oMLX |
 
 - Providers belong to one project. Another project has its own.
-- Everything about them is stored encrypted: addresses, keys, and the lists of models. On macOS the key for that
-  is in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
-  "Allow" is for one time only. It asks again after an update, unless you
-  [build the application with a certificate](#build-from-source). On other systems it is in
-  `~/.ferrus/vault.key`, readable only by you.
+- Everything about them is stored encrypted: addresses, keys, and the lists of models. Where the key for that is
+  depends on the system:
+  - macOS: in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
+    "Allow" is for one time only. It asks again after an update, unless you
+    [build the application with a certificate](#build-from-source).
+  - Linux: in the keyring of your desktop, such as that of GNOME or KDE. If it is locked, the desktop asks for its
+    password. Without a keyring, or with a key from an earlier version, it is in the file below.
+  - Elsewhere: in `~/.ferrus/vault.key`, readable only by you.
 - The window shows that there is a key, never the key itself. A key is for one address: saving another address
   without a new key removes it.
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider

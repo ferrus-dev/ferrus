@@ -36,7 +36,7 @@ update-check = ["dep:semver", "dep:ureq"]
 nano-openai = ["dep:reqwest", "dep:svir", "dep:bytes"]
 nano-mcp = ["neva/client", "neva/http-client", "neva/client-tls", "dep:jsonschema"]
 # `ferrus bridge`, the backend of the desktop application in `desktop/`.
-bridge = ["nano-openai", "nano-mcp", "dep:zip", "dep:security-framework"]
+bridge = ["nano-openai", "nano-mcp", "dep:zip", "dep:security-framework", "dep:oo7"]
 
 [lints.clippy]
 unwrap_used = "deny"
@@ -81,6 +81,9 @@ unicode-normalization = "0.1.26"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7.0", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7 = { version = "0.7.3", default-features = false, features = ["native_crypto", "tokio"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
