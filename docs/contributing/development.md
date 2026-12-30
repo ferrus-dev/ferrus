@@ -56,15 +56,22 @@ cargo test
 FERRUS_BIN=../target/debug/ferrus cargo run
 ```
 
-On macOS it needs the Xcode command line tools. Shaders are compiled at startup, so the Metal Toolchain
-is not needed. `FERRUS_BIN` selects a `ferrus` built with `--features bridge`.
+`FERRUS_BIN` selects a `ferrus` built with `--features bridge`. What a build needs:
 
-`desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`.
-`.github/scripts/build-macos-desktop.sh` packs that into `dist/` for a release, and installs it from there with
-`install.sh` into a temporary folder. Its version is the one of `desktop/Cargo.toml`: keep it the same as in
-`Cargo.toml`.
+- macOS: the Xcode command line tools. Shaders are compiled at startup, so the Metal Toolchain is not needed.
+- Linux: a C compiler, `pkg-config`, and the packages that `.github/scripts/linux-desktop.Dockerfile` names for
+  Ubuntu.
 
-The bundle is signed with your Apple Development certificate, or ad hoc if there is none.
+The `wayland` and `x11` features of `gpui_platform` are off by default. Without them the application starts on Linux
+and never shows a window.
+
+`desktop/bundle-macos.sh` builds `desktop/target/Ferrus.app` from release builds of the window and of `ferrus`, and
+`desktop/bundle-linux.sh` a folder with the same. For a release, `.github/scripts/build-macos-desktop.sh` and
+`build-linux-desktop.sh` pack that into `dist/`, and install it from there with `install.sh` into a temporary folder.
+The one for Linux does so with Docker in Ubuntu 22.04, so that the result runs on every system with the same or a newer
+glibc. The version is the one of `desktop/Cargo.toml`: keep it the same as in `Cargo.toml`.
+
+`Ferrus.app` is signed with your Apple Development certificate, or ad hoc if there is none.
 `FERRUS_SIGN_IDENTITY` names another certificate, and `-` stands for ad hoc, as in a release: a certificate shows
 the name and email address of its owner to everybody who has the archive.
 
@@ -76,7 +83,7 @@ client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the 
   running it. An empty value turns the sign-in off, as the tests do.
 - `cargo test --features bridge github_knows_ferrus -- --ignored` asks github.com whether the app is set up.
 
-`tour` is an ignored test that opens the real window without a display, follows a script, and saves
+On macOS, `tour` is an ignored test that opens the real window without a display, follows a script, and saves
 pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out, and
 `FERRUS_VAULT_KEY_FILE` to a file in it to keep out your Keychain, which does not go by `HOME`:
 
@@ -93,16 +100,18 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
   Nano; tests with the default features and with Nano.
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
 - Linux: Clippy with `bridge`, and the tests of the bridge and of skills.
-- macOS: formatting, Clippy, and tests of `desktop/`.
+- macOS and Linux: Clippy and tests of `desktop/`; its formatting on Linux.
 - The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
   opened.
+- The packaged application for Linux on `x86_64`: its installation, menu entry, libraries, and glibc. The window is
+  opened on a virtual X11 display.
 - Windows: the core tests, and the Nano suites in a job of their own.
 - The packaged Apple Silicon archive: its deployment target (macOS 11.0), its checksum, and a run of
   the binary. It runs on the runner's macOS; older versions are not exercised.
 - A smoke test of `ferrus init` and `ferrus doctor` on each OS.
 
 The `Publish` workflow runs when a GitHub release is published: it publishes the crate, and builds the
-release archives, the one with `Ferrus.app` included.
+release archives, those of the desktop application included.
 
 ## Dependencies
 

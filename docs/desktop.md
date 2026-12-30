@@ -6,7 +6,7 @@ specifications, and queue tasks that Nano implements. The application is experim
 
 ## Install
 
-On a Mac with Apple Silicon:
+On Linux, and on a Mac with Apple Silicon:
 
 ```sh
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
@@ -34,6 +34,10 @@ It is not notarized. The script signs it with your Apple Development certificate
    the root is missing: install "Worldwide Developer Relations - G3" from
    [Apple](https://www.apple.com/certificateauthority/).
 
+On Linux, `desktop/bundle-linux.sh` builds a folder in `desktop/target` with the same two programs, and
+`bin/ferrus-desktop` in it opens the window. The [development notes](contributing/development.md#desktop) list the
+libraries that a build needs.
+
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
 ```sh
@@ -44,9 +48,8 @@ cargo run --manifest-path desktop/Cargo.toml --release
 `ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your shell, and
 in the usual install directories. An older one, or one without the feature, is reported in the window.
 
-macOS on Apple Silicon is the platform the application is developed and tested on. GPUI also supports Linux and
-Windows; the application has not been run there. The [development notes](contributing/development.md#desktop)
-have the build requirements.
+The application is developed on macOS, and tested there and on Linux, with Wayland and X11. GPUI also supports
+Windows; the application has not been run there.
 
 ## Projects
 

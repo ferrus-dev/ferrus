@@ -16,27 +16,10 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C desktop/target -czf "dist/${archive}" Ferr
   shasum -a 256 "$archive" > "${archive}.sha256"
 )
 
-# Install what was packaged, the way a user does.
 smoke_root="$(mktemp -d)"
 trap 'rm -rf "$smoke_root"' EXIT
-mkdir -p "$smoke_root/bin" "$smoke_root/home" "$smoke_root/apps"
-cat > "$smoke_root/bin/curl" <<'SH'
-#!/bin/sh
-set -eu
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o) output="$2"; shift 2 ;;
-    -w) shift 2 ;;
-    -*) shift ;;
-    *) url="$1"; shift ;;
-  esac
-done
-cp "$PACKAGES/${url##*/}" "$output"
-printf 200
-SH
-chmod +x "$smoke_root/bin/curl"
-env PATH="$smoke_root/bin:$PATH" PACKAGES="$PWD/dist" HOME="$smoke_root/home" \
-  FERRUS_INSTALL_DIR="$smoke_root/apps" sh install.sh --components desktop
+mkdir -p "$smoke_root/home"
+bash .github/scripts/install-from-dist.sh "$smoke_root/home" "$smoke_root/apps"
 
 app="$smoke_root/apps/Ferrus.app"
 codesign --verify --deep --strict "$app"
