@@ -8,10 +8,8 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
 };
 
-const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Printed around the value: a login shell may greet the user on stdout.
 const MARK: &str = "__ferrus_path__";
 
@@ -207,7 +205,13 @@ fn login_path() -> Option<OsString> {
 
 #[cfg(unix)]
 fn shell_path(options: &[&str]) -> Option<OsString> {
-    use std::{io::Read, os::unix::ffi::OsStringExt};
+    use std::{
+        io::Read,
+        os::unix::ffi::OsStringExt,
+        time::{Duration, Instant},
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
 
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut child = Command::new(shell)
@@ -223,7 +227,7 @@ fn shell_path(options: &[&str]) -> Option<OsString> {
         let mut bytes = Vec::new();
         output.read_to_end(&mut bytes).map(|_| bytes)
     });
-    let deadline = Instant::now() + SHELL_TIMEOUT;
+    let deadline = Instant::now() + TIMEOUT;
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();
