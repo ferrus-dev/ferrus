@@ -19,18 +19,11 @@ fn mcp_discovery_keeps_the_claim_alive_and_observes_cancel() {
 
     let marker = fixture.data.join("listing-started");
     let peer = fixture.data.join("mcp.toml");
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nano_mcp_peer.py");
     private_config(
         &peer,
         &format!(
-            "[[servers]]\nid = 'local'\ncommand = {}\nargs = {}\nallow = ['echo']\ntimeout_ms = 120000\n",
-            toml::Value::String(find_python().display().to_string()),
-            serde_json::to_string(&[
-                script.display().to_string(),
-                "stall-list".into(),
-                marker.display().to_string(),
-            ])
-            .unwrap(),
+            "[[servers]]\nid = 'local'\n{}allow = ['echo']\ntimeout_ms = 120000\n",
+            mcp_peer::settings(&["stall-list", marker.to_str().unwrap()]),
         ),
     );
     let settings = fixture.data.join("provider.toml");

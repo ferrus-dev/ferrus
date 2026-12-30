@@ -63,12 +63,6 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --locked --no-default-features --features nano-openai,nano-mcp -- -D warnings
 
-      - name: Set up Python for the stdio peer fixture
-        if: matrix.os != 'windows-latest'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Check Nano stdio MCP integration
         if: matrix.os != 'windows-latest'
         run: cargo clippy --locked --features nano-openai,nano-mcp -- -D warnings
@@ -153,11 +147,6 @@ jobs:
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Set up Python for the stdio peer fixture
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Run clippy
         run: cargo clippy --locked --features bridge -- -D warnings
 
@@ -183,11 +172,6 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Set up Python for the stdio peer fixture
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
       - name: Check Nano stdio MCP integration
         run: cargo clippy --locked --features nano-openai,nano-mcp -- -D warnings

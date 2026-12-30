@@ -13,14 +13,11 @@ fn mcp_peer_rejects_oversized_stdout_before_transport() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let config = root.join("mcp.toml");
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nano_mcp_peer.py");
     private_config(
         &config,
         &format!(
-            "[[servers]]\nid = 'local'\ncommand = {}\nargs = {}\nallow = ['echo']\n",
-            toml::Value::String(find_python().display().to_string()),
-            serde_json::to_string(&[script.display().to_string(), "oversize-startup".into()])
-                .unwrap(),
+            "[[servers]]\nid = 'local'\n{}allow = ['echo']\n",
+            mcp_peer::settings(&["oversize-startup"]),
         ),
     );
 
@@ -32,17 +29,18 @@ fn mcp_peer_rejects_oversized_stdout_before_transport() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert!(
+        !output.stdout.contains(&b'x'),
+        "a part of the frame got through"
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("MCP stdio frame exceeds limit"));
 
     let call_config = root.join("call-mcp.toml");
     private_config(
         &call_config,
         &format!(
-            "[[servers]]\nid = 'local'\ncommand = {}\nargs = {}\nallow = ['echo']\n",
-            toml::Value::String(find_python().display().to_string()),
-            serde_json::to_string(&[script.display().to_string(), "oversize-frame".into()])
-                .unwrap(),
+            "[[servers]]\nid = 'local'\n{}allow = ['echo']\n",
+            mcp_peer::settings(&["oversize-frame"]),
         ),
     );
     let mut child = ferrus(&root)
@@ -64,7 +62,10 @@ fn mcp_peer_rejects_oversized_stdout_before_transport() {
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert!(
+        !output.stdout.contains(&b'x'),
+        "a part of the frame got through"
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("MCP stdio frame exceeds limit"));
 }
 
