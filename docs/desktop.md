@@ -12,6 +12,12 @@ On Linux, and on a Mac with Apple Silicon:
 curl -fsSL https://ferrus.dev/cli/install.sh | sh -s -- --components desktop
 ```
 
+On Windows:
+
+```powershell
+& ([scriptblock]::Create((iwr https://ferrus.dev/cli/install.ps1 -useb).Content)) -Components desktop
+```
+
 [Installation](installation.md#desktop-application) says where it goes and how to update it. Then add a
 [project](#projects), and choose a model in its [settings](#settings).
 
@@ -35,8 +41,8 @@ It is not notarized. The script signs it with your Apple Development certificate
    [Apple](https://www.apple.com/certificateauthority/).
 
 On Linux, `desktop/bundle-linux.sh` builds a folder in `desktop/target` with the same two programs, and
-`bin/ferrus-desktop` in it opens the window. The [development notes](contributing/development.md#desktop) list the
-libraries that a build needs.
+`bin/ferrus-desktop` in it opens the window. On Windows, `desktop/bundle-windows.ps1` does the same, with
+`ferrus-desktop.exe`. The [development notes](contributing/development.md#desktop) say what a build needs.
 
 Without the bundle, the window needs a `ferrus` built with the `bridge` feature:
 
@@ -48,8 +54,8 @@ cargo run --manifest-path desktop/Cargo.toml --release
 `ferrus` is looked for in `FERRUS_BIN`, next to the application, on the `PATH` of your shell, and
 in the usual install directories. An older one, or one without the feature, is reported in the window.
 
-The application is developed on macOS, and tested there and on Linux, with Wayland and X11. GPUI also supports
-Windows; the application has not been run there.
+The application is developed on macOS, and tested there and on Linux, with Wayland and X11. On Windows only the
+automatic tests run so far.
 
 ## Projects
 
@@ -498,13 +504,13 @@ Some numbers depend on the server and the settings:
     [build the application with a certificate](#build-from-source).
   - Linux: in the keyring of your desktop, such as that of GNOME or KDE. If it is locked, the desktop asks for its
     password. Without a keyring, or with a key from an earlier version, it is in the file below.
+  - Windows: in the Credential Manager, or in the file below if it has a key from an earlier version.
   - Elsewhere: in `~/.ferrus/vault.key`, readable only by you.
 - The window shows that there is a key, never the key itself. A key is for one address: saving another address
   without a new key removes it.
 - The lists of models come from the providers when you open the page. The button at the top asks again. A provider
   that does not answer says why, and keeps the list it had.
 - A provider whose model is in use cannot be removed until you choose another model.
-  - Windows: in the Credential Manager, or in the file below if it has a key from an earlier version.
 - Until you change something here, a project has the server of
   [`~/.ferrus/nano.toml`](ferrus-nano/ferrus-nano-provider.md), which the terminal uses. The first change gives the
   project settings of its own. That file stays as it is.

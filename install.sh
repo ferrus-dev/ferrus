@@ -104,7 +104,7 @@ detect_platform() {
                 APP_EXTRA="ferrus.svg"
                 ;;
             *)
-                echo "error: the desktop application is only released for Linux and for macOS on Apple Silicon, not for ${os} ${arch}" >&2
+                echo "error: the desktop application is only released for Linux, Windows, and macOS on Apple Silicon, not for ${os} ${arch}" >&2
                 echo "hint: docs/desktop.md in the repository says how to build it" >&2
                 exit 1
                 ;;
