@@ -76,6 +76,10 @@ fn the_next_task_starts_from_the_work_of_the_last_one() {
     let next = fs::read_to_string(project.root.join("next.txt")).unwrap();
     assert_eq!(next.trim(), "half");
     assert!(bridge.close());
+    for task in ["t-001", "t-002"] {
+        let worktree = project.root.join(".ferrus/data/worktrees").join(task);
+        assert!(!worktree.exists(), "{task} left its files");
+    }
 }
 
 /// On Windows, a process does not start while its input is a pipe that another one is reading, as the bridge reads its

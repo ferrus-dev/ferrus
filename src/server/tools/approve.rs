@@ -645,7 +645,7 @@ async fn cleanup_approved_workspace(
     let task_workspace = managed_root.join(&context.task_id);
     let canonical_workspace = tokio::fs::canonicalize(&task_workspace)
         .await
-        .unwrap_or(task_workspace);
+        .unwrap_or_else(|_| task_workspace.clone());
     let canonical_managed_root = tokio::fs::canonicalize(&managed_root)
         .await
         .unwrap_or(managed_root);
@@ -658,7 +658,8 @@ async fn cleanup_approved_workspace(
             .arg("-C")
             .arg(project_root)
             .args(["worktree", "remove", "--force"])
-            .arg(&canonical_workspace)
+            // The canonical form of Windows, `\\?\C:\...`, is not for Git.
+            .arg(&task_workspace)
             .output()
             .await?;
         if !output.status.success() {

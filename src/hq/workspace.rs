@@ -309,7 +309,6 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
     }
 
     let mut apply = Command::new("git")
-        .stdin(Stdio::null())
         .arg("-C")
         .arg(workspace_dir)
         .args(["apply", "--whitespace=nowarn"])

@@ -11,6 +11,8 @@ The rules for Rust code in this repository, and the characters code and docs are
 - Give a process that Ferrus starts an input of its own: `Stdio::null()`, or a pipe. `output()` of Tokio passes on
   that of Ferrus, unlike the one of the standard library. In the bridge, Nano, and an MCP session that is the pipe
   with the requests, and on Windows a process does not start while another one is reading its input.
+- Do not give Git a path that comes from `canonicalize()`, such as the root of a project: on Windows it begins with
+  `\\?\`, which Git does not take. Only the folder of `-C` may. Give the content, or the path it was made from.
 - Prefer explicit, boring solutions over clever ones in orchestration code.
 - Keep logs, errors, and state transitions understandable to a human operator.
 

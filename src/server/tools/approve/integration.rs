@@ -140,12 +140,17 @@ pub(super) async fn submitted_tree_from_patch(
     let index = TemporaryIntegrationIndex::new();
     read_tree(project_root, index.path(), baseline, false).await?;
     let patch_path = store::resolve_project_path(Path::new(&context.run_dir).join("PATCH.diff"));
+    // Git gets the content, not the path. Git for Windows opens no file by the form `\\?\C:\...`, which the folder of a
+    // project has there.
+    let patch = tokio::fs::File::open(&patch_path)
+        .await
+        .with_context(|| format!("Failed to open {}", patch_path.display()))?;
     let output = approval_git_command()
         .arg("-C")
         .arg(project_root)
         .env("GIT_INDEX_FILE", index.path())
-        .args(["apply", "--cached", "--whitespace=nowarn"])
-        .arg(patch_path)
+        .args(["apply", "--cached", "--whitespace=nowarn", "-"])
+        .stdin(patch.into_std().await)
         .output()
         .await?;
     git_success(&output, "apply submitted patch to its baseline")?;
