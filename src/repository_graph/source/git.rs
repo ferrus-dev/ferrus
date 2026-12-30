@@ -4,8 +4,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{Mutex, PoisonError},
 };
 
 use super::{
@@ -539,6 +540,9 @@ pub(super) fn git_command(root: &Path, arguments: &[&str]) -> Command {
         .arg(format!("core.excludesFile={NULL_DEVICE}"));
     #[cfg(unix)]
     command.arg("-c").arg("core.filemode=true");
+    if writes_crlf(root) {
+        command.arg("-c").arg("core.autocrlf=true");
+    }
     command
         .arg("-C")
         .arg(root)
@@ -560,6 +564,26 @@ pub(super) fn git_command(root: &Path, arguments: &[&str]) -> Command {
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT");
     command
+}
+
+/// Whether the Git of the user ends the lines of files with CRLF, as Git for Windows does unless it is told otherwise.
+/// It makes the worktrees of tasks and merges into the project like that. A snapshot that does not know it has other
+/// lines than those, so a merge would find a conflict in every one. No other setting of the user is taken over.
+fn writes_crlf(root: &Path) -> bool {
+    static KNOWN: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(answer) = known().get(root) {
+        return *answer;
+    }
+    let output = Command::new("git")
+        .stdin(Stdio::null())
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--type=bool", "--get", "core.autocrlf"])
+        .output();
+    let answer = output.is_ok_and(|output| output.stdout.starts_with(b"true"));
+    known().insert(root.to_owned(), answer);
+    answer
 }
 
 #[cfg(windows)]
