@@ -161,7 +161,8 @@ fn the_user_edits_a_file_and_sees_it_among_the_changes() {
     let Ok(Answer::File { text, digest }) = bridge.call(Action::ReadFile { path: path() }) else {
         panic!("no file");
     };
-    assert_eq!(text, "half\n");
+    // Git for Windows has written it.
+    assert_eq!(text.replace("\r\n", "\n"), "half\n");
     let save = |text: &str, digest: &str| Action::SaveFile {
         path: path(),
         text: text.into(),
@@ -169,8 +170,7 @@ fn the_user_edits_a_file_and_sees_it_among_the_changes() {
     };
     let saved = bridge.call(save("mine\n", &digest));
     assert!(matches!(&saved, Ok(Answer::File { text, .. }) if text == "mine\n"));
-    let made = fs::read_to_string(project.root.join("made.txt")).unwrap();
-    assert_eq!(made, "mine\n");
+    assert_eq!(text_of(project.root.join("made.txt")), "mine\n");
     assert!(now(&mut bridge).contains("\n+mine\n"));
     let Ok(Answer::File { digest: after, .. }) = saved else {
         panic!("not saved");

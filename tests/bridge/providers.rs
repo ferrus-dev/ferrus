@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[allow(dead_code)]
+#[path = "../../src/nano/private.rs"]
+mod private;
+
 /// Anthropic, with one model that says hello, or Copilot for a plan that may not choose, which picks the same
 /// model. `note` learns what it is asked.
 fn serve_claude(note: impl Fn(String, Value) + Send + 'static) -> String {
@@ -239,15 +243,9 @@ fn a_project_has_the_server_of_the_user_until_it_has_its_own() {
     let project = Project::new();
     let url = serve_model();
     let settings = project.settings.parent().unwrap();
-    fs::create_dir_all(settings).unwrap();
+    private::directory(settings, true).unwrap();
     let text = format!("base_url = {url:?}\nmodel = 'small'\nsession_minutes = 5\n");
-    fs::write(&project.settings, &text).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(settings, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::set_permissions(&project.settings, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    private::replace(&project.settings, text.as_bytes()).unwrap();
     let sealed = project.root.join(".ferrus/data/models.sealed");
     let mut bridge = Bridge::open(&project);
     let own = bridge

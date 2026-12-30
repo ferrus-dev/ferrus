@@ -24,7 +24,7 @@ pub(super) fn work(body: &Value) -> Option<Value> {
         {
             "echo whole > made.txt; echo half"
         } else if task.contains("# Make the checks pass") {
-            assert!(task.contains("grep -q ready state.txt"), "{task}");
+            assert!(task.contains(&shell("grep -q ready state.txt")), "{task}");
             "echo ready > state.txt; echo half"
         } else if let Some(command) = parallel::command(&task) {
             command
@@ -34,7 +34,7 @@ pub(super) fn work(body: &Value) -> Option<Value> {
             BUILD
         };
         // Models leave out what they can.
-        ("exec", json!({ "command":command }))
+        ("exec", json!({ "command":shell(command) }))
     } else {
         // One call is enough to learn what a command printed.
         assert!(last["content"].to_string().contains("half"), "{last}");
@@ -142,7 +142,8 @@ fn work_that_does_not_fit_the_project_comes_back() {
     fs::write(project.root.join(".gitignore"), "block\n.ferrus/\n").unwrap();
     let config = project.root.join("ferrus.toml");
     let settings = fs::read_to_string(&config).unwrap();
-    let checks = settings.replace("echo ok", "test ! -e block || test ! -e made.txt");
+    let command = shell("test ! -e block || test ! -e made.txt");
+    let checks = settings.replace("echo ok", &command);
     assert_ne!(checks, settings);
     fs::write(&config, checks).unwrap();
 
@@ -156,7 +157,7 @@ fn work_that_does_not_fit_the_project_comes_back() {
     assert_eq!(bridge.state.runs.len(), 3);
     assert!(!project.root.join("made.txt").exists());
     let shown = details(&mut bridge);
-    assert!(shown.review.unwrap().contains("test ! -e block"));
+    assert!(shown.review.unwrap().contains(&command));
     assert_eq!(shown.integration_error, None);
 
     fs::remove_file(block).unwrap();
@@ -195,7 +196,8 @@ fn closing_the_project_finishes_an_integration_that_has_begun() {
     let config = project.root.join("ferrus.toml");
     let settings = fs::read_to_string(&config).unwrap();
     // Only the project has this file, so only the last check is slow.
-    let slow = settings.replace("echo ok", "test ! -e block || { rm block; sleep 2; }");
+    let slow = shell("test ! -e block || { rm block; sleep 2; }");
+    let slow = settings.replace("echo ok", &slow);
     fs::write(&config, slow).unwrap();
 
     bridge.call(Action::SetQueue { running: true }).unwrap();

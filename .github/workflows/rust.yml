@@ -183,8 +183,11 @@ jobs:
           cargo test --locked --features bridge --lib bridge::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --features bridge --bin ferrus -- hq::bridge:: skills:: lsp:: nano::vault
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features bridge --test bridge
+
+      # Also after a failure: a run on Windows is long, and should say all that is wrong.
+      - name: Test the desktop bridge as a process
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --features bridge --test bridge
 
   macos-release:
     runs-on: macos-latest

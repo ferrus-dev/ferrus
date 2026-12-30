@@ -94,7 +94,7 @@ fn checks_are_edited_in_their_place_and_run_in_the_files_of_the_user() {
         before.replace(own, RUST)
     );
 
-    save(&mut bridge, "echo looked; test -f ready.txt");
+    save(&mut bridge, &shell("echo looked; test -f ready.txt"));
     bridge.call(Action::RunChecks).unwrap();
     let failure = report(&mut bridge, false);
     assert!(failure.contains("looked"), "{failure}");
@@ -102,7 +102,7 @@ fn checks_are_edited_in_their_place_and_run_in_the_files_of_the_user() {
     bridge.call(Action::RunChecks).unwrap();
     assert_eq!(report(&mut bridge, true), "All checks passed.");
 
-    save(&mut bridge, "sleep 25; touch late.txt");
+    save(&mut bridge, &shell("sleep 25; touch late.txt"));
     bridge.call(Action::RunChecks).unwrap();
     let running = |state: &ProjectState| {
         let run = state.check_run.as_ref();
@@ -176,7 +176,7 @@ fn the_model_proposes_checks_without_thinking_and_saves_nothing() {
 fn failed_checks_are_corrected_before_other_work_and_run_again() {
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
-    save(&mut bridge, "grep -q ready state.txt");
+    save(&mut bridge, &shell("grep -q ready state.txt"));
     bridge.set_up(&setup(serve_model()));
     let refusal = bridge.call(Action::FixChecks { spec: None }).unwrap_err();
     assert!(refusal.contains("did not fail"), "{refusal}");
