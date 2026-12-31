@@ -190,6 +190,8 @@ GitHub Copilot, Anthropic, and OpenAI are reached with the same client. What dif
   has Chat Completions and Responses without `/v1`. It gets the version of its API, and `x-initiator`: `user` when
   the last message is from the user, and `agent` when it is the result of a tool. Ferrus names itself in
   `User-Agent`.
+- Copilot is asked at the address that GitHub names for the plan of the account, as the
+  [desktop application](../design/desktop.md#providers) found it.
 - Copilot marks the models that an account may choose with `model_picker_enabled`. For some plans it marks none.
   Then the list has the models without a price, which answer when they are asked, and those with the policy
   `enabled`. This rests on what users of other tools have reported, since GitHub does not document it.

@@ -635,6 +635,12 @@ There are two ways to connect an account:
 The list has the models that your account, or its organization, allows. A model that has to be turned on first is
 turned on in the [Copilot settings](https://github.com/settings/copilot) on GitHub.
 
+The provider shows the address that GitHub names for your plan, such as `api.business.githubcopilot.com` or
+`api.enterprise.githubcopilot.com` for the subscription of a company. If it has `individual` in it, GitHub sees a
+personal plan: github.com was probably open with another account when you entered the code. Sign in there with the
+one of the company, and connect it again. A company that filters its network has to let `api.github.com` and that
+address through.
+
 "Auto" leaves the choice to Copilot, which picks a model by your first message and keeps it for the conversation.
 Some plans, such as Free and Student, have the newer models only this way. For them the list has "Auto" and the
 older models that still answer when they are asked.

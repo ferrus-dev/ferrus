@@ -77,6 +77,10 @@ impl ProviderList {
         let removed = provider.id.clone();
         let is_named = provider.name != provider.kind.name();
         let count = provider.models.len();
+        // The one of Copilot has the plan in it, which shows whether this is the right account.
+        let address = Some(provider.base_url.clone())
+            .filter(|url| !url.is_empty())
+            .or(provider.endpoint.clone());
         let state = match &provider.problem {
             Some(problem) => ui::hint(problem.clone(), cx).text_color(colors.danger),
             None if count == 1 => ui::hint("1 model", cx),
@@ -117,13 +121,11 @@ impl ProviderList {
                         )),
                     ),
             )
-            .when(!provider.base_url.is_empty(), |card| {
-                card.child(
-                    ui::mono(provider.base_url.clone(), cx)
-                        .text_size(px(11.5))
-                        .text_color(colors.dim),
-                )
-            })
+            .children(address.map(|address| {
+                ui::mono(address, cx)
+                    .text_size(px(11.5))
+                    .text_color(colors.dim)
+            }))
             .child(state)
             .into_any_element()
     }

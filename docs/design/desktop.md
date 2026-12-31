@@ -251,6 +251,11 @@ in [Desktop application](../desktop.md).
 - A sign-in with GitHub is the device flow. The bridge asks GitHub until the user is done or stops it, and only the
   bridge sees the token. `src/hq/bridge/provider/github.rs` uses documented addresses only, and none of the
   internal ones of the GitHub editors.
+- Copilot has an address for each plan, and its list of models can differ from that of `api.githubcopilot.com`. With
+  each list the bridge asks the GraphQL API of GitHub for `viewer.copilotEndpoints.api`, and keeps the address with
+  the key it is for. Sessions use the same one. The token goes only to hosts of `githubcopilot.com`. The usual
+  address is asked when GitHub names none, or when the one it names has never answered. One that has answered before
+  and fails now is a problem to show: the usual one could replace the list with a shorter one.
 
 ## Drawing
 

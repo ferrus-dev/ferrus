@@ -92,6 +92,7 @@ pub(super) fn server_of(id: &str, config: &Config) -> Account {
         name: usual_name(ProviderKind::Server, &config.base_url),
         base_url: config.base_url.trim().to_owned(),
         key: key.map(|key| Secret(key.to_owned())),
+        endpoint: None,
         models: Vec::new(),
     }
 }
@@ -117,6 +118,7 @@ fn show(accounts: &Accounts, is_saved: bool, problems: &HashMap<String, String>)
         kind: account.kind,
         name: account.name.clone(),
         base_url: account.base_url.clone(),
+        endpoint: account.endpoint.clone(),
         has_key: account.key.is_some(),
         models: account
             .models
@@ -206,6 +208,8 @@ fn put(accounts: &mut Accounts, provider: &Provider, key: &KeyChange) -> Result<
         name.len() <= 100 && !name.chars().any(char::is_control),
         "The name is too long"
     );
+    // What it said before was for its key.
+    let is_known = is_same && new_key == last.key;
     let account = Account {
         id: match last.id.as_str() {
             "" => crate::project::allocate_run_id("provider", "bridge"),
@@ -216,11 +220,8 @@ fn put(accounts: &mut Accounts, provider: &Provider, key: &KeyChange) -> Result<
             "" => usual_name(provider.kind, &base_url),
             name => name.to_owned(),
         },
-        models: last
-            .models
-            .into_iter()
-            .filter(|_| is_same && new_key == last.key)
-            .collect(),
+        endpoint: last.endpoint.filter(|_| is_known),
+        models: if is_known { last.models } else { Vec::new() },
         base_url,
         key: new_key,
     };
@@ -337,8 +338,8 @@ pub(super) async fn list(data_dir: &Path, only: Option<String>) -> Result<ModelS
     let asked = accounts.providers.into_iter();
     let asked = asked.filter(|account| only.as_ref().is_none_or(|id| *id == account.id));
     let answers = asked.map(|account| async {
-        let models = catalog::list(&account).await;
-        (account, models)
+        let catalog = catalog::list(&account).await;
+        (account, catalog)
     });
     let answers = futures_util::future::join_all(answers).await;
     let place = data_dir.to_path_buf();
@@ -355,9 +356,11 @@ pub(super) async fn list(data_dir: &Path, only: Option<String>) -> Result<ModelS
                     && account.key == asked.key
             });
             match (account, answer) {
-                (Some(account), Ok(models)) => {
-                    is_new |= account.models != models;
-                    account.models = models;
+                (Some(account), Ok(catalog)) => {
+                    is_new |=
+                        account.models != catalog.models || account.endpoint != catalog.endpoint;
+                    account.models = catalog.models;
+                    account.endpoint = catalog.endpoint;
                 }
                 (Some(_), Err(problem)) => {
                     problems.insert(asked.id, format!("{problem:#}"));
