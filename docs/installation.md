@@ -27,7 +27,7 @@ without one installs with a warning.
 | Variable | Effect |
 |---|---|
 | `FERRUS_INSTALL_DIR` | Destination. Default: `~/.local/bin`, or `%LOCALAPPDATA%\ferrus\bin` on Windows. For the desktop application, see [below](#desktop-application) |
-| `FERRUS_INSTALL_VERSION` | A release tag, such as `v0.7.0-alpha.2`. Default: the latest release |
+| `FERRUS_INSTALL_VERSION` | A release tag, such as `v0.7.0-alpha.3`. Default: the latest release |
 | `FERRUS_INSTALL_COMPONENTS` | `all` (default), `ferrus`, `nano`, or `desktop` |
 
 ### Selecting one binary
