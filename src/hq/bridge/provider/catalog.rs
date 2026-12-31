@@ -1,6 +1,6 @@
 //! The models that a provider has for Nano.
 
-use super::Models;
+use super::{Models, github};
 use crate::nano::{
     accounts::{Account, Listed},
     config::Api,
@@ -20,7 +20,70 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const ANSWER_BYTES: usize = 8 * 1024 * 1024;
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 
-pub(super) async fn list(account: &Account) -> Result<Models> {
+/// What a provider has for an account.
+#[derive(Debug, PartialEq)]
+pub(super) struct Catalog {
+    pub models: Models,
+    /// Where it answers the account, if that is not the usual address.
+    pub endpoint: Option<String>,
+}
+
+pub(super) async fn list(account: &Account) -> Result<Catalog> {
+    let key = account
+        .key
+        .as_ref()
+        .filter(|_| account.kind == ProviderKind::GithubCopilot && account.base_url.is_empty());
+    let Some(key) = key else {
+        let models = ask(account).await?;
+        return Ok(Catalog {
+            models,
+            endpoint: None,
+        });
+    };
+
+    let named = github::copilot_endpoint(key).await;
+    if let Err(error) = &named {
+        tracing::warn!(%error, "GitHub did not say where Copilot answers this account");
+    }
+    of_plan(account, named.ok(), async |account| ask(&account).await).await
+}
+
+/// The models that Copilot has at the address of the plan, which can be others than at the usual one.
+async fn of_plan(
+    account: &Account,
+    named: Option<String>,
+    ask: impl AsyncFn(Account) -> Result<Models>,
+) -> Result<Catalog> {
+    let at = |endpoint: Option<String>| Account {
+        endpoint,
+        ..account.clone()
+    };
+    let usual = async || {
+        let models = ask(at(None)).await?;
+        anyhow::Ok(Catalog {
+            models,
+            endpoint: None,
+        })
+    };
+    // Copilot may answer when GitHub does not.
+    let Some(endpoint) = named.or_else(|| account.endpoint.clone()) else {
+        return usual().await;
+    };
+
+    let has_answered = account.endpoint.as_ref() == Some(&endpoint);
+    match ask(at(Some(endpoint.clone()))).await {
+        Ok(models) => Ok(Catalog {
+            models,
+            endpoint: Some(endpoint),
+        }),
+        // It will answer again. The usual address could have fewer models.
+        Err(problem) if has_answered => Err(problem),
+        // GitHub has named the address of another plan before. The usual one is for all of them.
+        Err(problem) => usual().await.map_err(|_| problem),
+    }
+}
+
+async fn ask(account: &Account) -> Result<Models> {
     let config = account.config(&ModelChoice {
         provider: None,
         model: "-".into(),
@@ -465,6 +528,41 @@ mod tests {
         assert_eq!(apis, [messages, chat, responses, None]);
         assert_eq!(models[0].shown.name.as_deref(), Some("CLAUDE"));
         assert_eq!(models[0].shown.levels.as_deref().unwrap(), ["low", "high"]);
+    }
+
+    #[tokio::test]
+    async fn copilot_is_asked_at_the_address_of_the_plan() {
+        const BUSINESS: &str = "https://api.business.githubcopilot.com";
+        let list = async |known: Option<&str>, named: Option<&str>, answering: &[Option<&str>]| {
+            let account = Account {
+                kind: ProviderKind::GithubCopilot,
+                endpoint: known.map(str::to_owned),
+                ..Account::default()
+            };
+            let ask = async |account: Account| {
+                let endpoint = account.endpoint.as_deref();
+                ensure!(answering.contains(&endpoint), "{endpoint:?} refuses");
+                Ok(vec![listed(endpoint.unwrap_or("usual").into())])
+            };
+            let catalog = of_plan(&account, named.map(str::to_owned), ask).await;
+            catalog
+                .map(|catalog| (ids(&catalog.models).join(" "), catalog.endpoint))
+                .map_err(|error| error.to_string())
+        };
+        let business = Ok((BUSINESS.to_owned(), Some(BUSINESS.to_owned())));
+        let usual = Ok(("usual".to_owned(), None));
+        let refusal = Err(format!("{:?} refuses", Some(BUSINESS)));
+        let all = [None, Some(BUSINESS)];
+
+        assert_eq!(list(None, Some(BUSINESS), &all).await, business);
+        // GitHub does not answer.
+        assert_eq!(list(Some(BUSINESS), None, &all).await, business);
+        assert_eq!(list(None, None, &all).await, usual);
+        // The address of the plan does not answer.
+        assert_eq!(list(None, Some(BUSINESS), &[None]).await, usual);
+        assert_eq!(list(None, Some(BUSINESS), &[]).await, refusal);
+        let known = list(Some(BUSINESS), Some(BUSINESS), &[None]).await;
+        assert_eq!(known, refusal);
     }
 
     #[test]

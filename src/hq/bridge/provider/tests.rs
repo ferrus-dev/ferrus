@@ -167,8 +167,26 @@ fn a_new_sign_in_replaces_the_one_before() {
         save_sign_in(data_dir, provider, Secret(token.into())).unwrap()
     };
     let id = sign_in("", "fixture-token");
+    let business = "https://api.business.githubcopilot.com";
+    change(data_dir, |accounts| {
+        accounts.providers[0].endpoint = Some(business.into());
+        Ok(())
+    })
+    .unwrap();
+    let shown = read(data_dir).unwrap().providers.remove(0);
+    assert_eq!(shown.endpoint.as_deref(), Some(business));
+    let renamed = Provider {
+        name: "Work".into(),
+        ..shown
+    };
+    save(data_dir, &renamed, &KeyChange::Keep).unwrap();
+    let (accounts, _) = load(data_dir).unwrap();
+    assert_eq!(accounts.providers[0].endpoint.as_deref(), Some(business));
+
     assert_eq!(sign_in(&id, "fixture-next"), id);
     let (accounts, _) = load(data_dir).unwrap();
+    // The other account may have another plan.
+    assert_eq!(accounts.providers[0].endpoint, None);
     assert_eq!(accounts.providers.len(), 1);
     let account = &accounts.providers[0];
     assert_eq!(account.kind, ProviderKind::GithubCopilot);

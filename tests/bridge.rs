@@ -10,6 +10,7 @@ use ferrus::bridge::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -106,6 +107,8 @@ fn register(root: &Path, data: &Path, id: &str) {
 struct Bridge {
     child: Child,
     events: mpsc::Receiver<Event>,
+    /// What came while an answer or a state was awaited. Which of them is first depends on the computer.
+    early: VecDeque<Event>,
     next_id: u64,
     state: ProjectState,
 }
@@ -145,6 +148,7 @@ impl Bridge {
         let mut bridge = Self {
             child,
             events,
+            early: VecDeque::new(),
             next_id: 0,
             state: ProjectState::default(),
         };
@@ -187,20 +191,33 @@ impl Bridge {
         id
     }
 
+    /// The next event, whatever it is.
+    fn next(&mut self, deadline: Instant) -> Event {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = self.events.recv_timeout(left) else {
+            panic!("no such event in {:#?}", self.state);
+        };
+        if let Event::Project { state } = &event {
+            self.state = state.clone();
+        }
+        if let Event::Notice { text, .. } = &event {
+            // Shown when the test fails.
+            println!("{text}");
+        }
+        event
+    }
+
+    /// Wait for an event, and leave out those before it.
     fn wait(&mut self, accept: impl Fn(&Event) -> bool) -> Event {
+        while let Some(event) = self.early.pop_front() {
+            if accept(&event) {
+                return event;
+            }
+        }
+
         let deadline = Instant::now() + PATIENCE;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(event) = self.events.recv_timeout(left) else {
-                panic!("no such event in {:#?}", self.state);
-            };
-            if let Event::Project { state } = &event {
-                self.state = state.clone();
-            }
-            if let Event::Notice { text, .. } = &event {
-                // Shown when the test fails.
-                println!("{text}");
-            }
+            let event = self.next(deadline);
             if accept(&event) {
                 return event;
             }
@@ -210,7 +227,8 @@ impl Bridge {
     /// Wait for a state. It may have come already, while something else was awaited.
     fn until(&mut self, accept: impl Fn(&ProjectState) -> bool) {
         while !accept(&self.state) {
-            self.wait(|event| matches!(event, Event::Project { .. }));
+            let event = self.next(Instant::now() + PATIENCE);
+            self.early.push_back(event);
         }
     }
 
@@ -229,9 +247,17 @@ impl Bridge {
 
     /// Wait for the answer to a request that was sent.
     fn answer(&mut self, id: u64) -> Result<Answer, String> {
-        match self.wait(|event| matches!(event, Event::Reply { id: reply, .. } if *reply == id)) {
-            Event::Reply { result, .. } => result,
-            _ => unreachable!(),
+        let is_reply =
+            |event: &Event| matches!(event, Event::Reply { id: reply, .. } if *reply == id);
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let early = self.early.iter().position(is_reply);
+            let early = early.and_then(|at| self.early.remove(at));
+            if let Some(Event::Reply { result, .. }) = early {
+                return result;
+            }
+            let event = self.next(deadline);
+            self.early.push_back(event);
         }
     }
 
@@ -357,7 +383,12 @@ fn stream_answer(stream: &mut TcpStream, delta: &Value) {
     let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
     let usage = json!({"choices":[], "usage":{"prompt_tokens":1000, "completion_tokens":20, "total_tokens":1020, "prompt_tokens_details":{"cached_tokens":600}}});
     let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
-    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    // Whoever asked may be gone, which must not end the server for the others.
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
 }
 
 /// A server, and what its models do.
@@ -432,7 +463,11 @@ fn serve_models(note: impl Fn(ModelChoice) + Send + 'static) -> String {
                     format!("data: {chunk}\n\ndata: [DONE]\n\n"),
                 )
             };
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
         }
     });
     url

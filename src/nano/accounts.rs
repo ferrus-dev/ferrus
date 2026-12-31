@@ -41,6 +41,8 @@ pub(crate) struct Account {
     /// Empty is the usual one of its kind.
     pub base_url: String,
     pub key: Option<Secret>,
+    /// Where it answers this key, if the provider says so. Copilot has an address for each plan.
+    pub endpoint: Option<String>,
     /// What it listed last.
     pub models: Vec<Listed>,
 }
@@ -128,7 +130,11 @@ impl Account {
     /// too. What it says about its own server applies to that server only.
     pub(crate) fn config(&self, choice: &ModelChoice) -> Result<Config> {
         let base_url = match self.base_url.trim() {
-            "" => usual_url(self.kind).context("The server has no address")?,
+            "" => self
+                .endpoint
+                .as_deref()
+                .or(usual_url(self.kind))
+                .context("The server has no address")?,
             url => url,
         };
         let host = host()?;
@@ -273,6 +279,24 @@ mod tests {
         let other = config_for(&path, &choice("hub", "gpt-9")).unwrap();
         assert_eq!(other.access.api, Api::Responses);
         assert!(config_for(&path, &choice("gone", "gpt-9")).is_err());
+    }
+
+    #[test]
+    fn copilot_is_asked_where_it_answers_the_account() {
+        let address = |base_url: &str, endpoint: Option<&str>| {
+            let account = Account {
+                kind: ProviderKind::GithubCopilot,
+                base_url: base_url.into(),
+                endpoint: endpoint.map(str::to_owned),
+                ..Account::default()
+            };
+            account.config(&choice("hub", "gpt-9")).unwrap().base_url
+        };
+        let business = "https://api.business.githubcopilot.com";
+        assert_eq!(address("", None), "https://api.githubcopilot.com");
+        assert_eq!(address("", Some(business)), business);
+        let own = "http://127.0.0.1:9000";
+        assert_eq!(address(own, Some(business)), own);
     }
 
     #[test]

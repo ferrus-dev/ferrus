@@ -80,6 +80,8 @@ pub struct Provider {
     pub name: String,
     /// Empty is the usual one of its kind. A server has none.
     pub base_url: String,
+    /// Where it answers this account, if the provider says so. Ignored when saving.
+    pub endpoint: Option<String>,
     /// Whether there is an API key or a sign-in. It never comes back itself. Ignored when saving.
     pub has_key: bool,
     /// The models that it listed last. Ignored when saving.

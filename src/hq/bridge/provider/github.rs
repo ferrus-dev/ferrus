@@ -1,14 +1,16 @@
 //! Connect a GitHub account, the way GitHub has for programs without a server of their own: the user
-//! enters a code in a browser, and the program asks GitHub until that is done.
+//! enters a code in a browser, and the program asks GitHub until that is done. Then GitHub says where Copilot
+//! answers the account.
 
-use crate::nano::providers::client::transport::USER_AGENT;
-use anyhow::{Result, bail, ensure};
+use crate::nano::{config::bearer, providers::client::transport::USER_AGENT};
+use anyhow::{Context, Result, bail, ensure};
 use ferrus::bridge::{Secret, SignIn};
-use reqwest::header::ACCEPT;
+use reqwest::header::{ACCEPT, AUTHORIZATION};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::time::{Duration, Instant};
 
 const GITHUB: &str = "https://github.com";
+const GRAPHQL: &str = "https://api.github.com/graphql";
 /// The OAuth app of Ferrus on GitHub, which belongs to the organization `ferrus-dev`. Everybody signs in with
 /// it, and it is no secret. A build of somebody else can have its own from the variable.
 const CLIENT_ID: &str = match option_env!("FERRUS_GITHUB_CLIENT_ID") {
@@ -128,6 +130,50 @@ impl Pending {
             }
         }
     }
+}
+
+/// Where Copilot answers the account of this token. GitHub has an address for each plan, and the network of a
+/// company may let only that one through.
+pub(super) async fn copilot_endpoint(token: &Secret) -> Result<String> {
+    copilot_endpoint_at(GRAPHQL, token).await
+}
+
+async fn copilot_endpoint_at(graphql: &str, token: &Secret) -> Result<String> {
+    const QUERY: &str = "query { viewer { copilotEndpoints { api } } }";
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(PATIENCE / 2)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let request = client
+        .post(graphql)
+        .header(AUTHORIZATION, bearer(&token.0)?)
+        .header("content-type", "application/json")
+        .body(serde_json::json!({ "query": QUERY }).to_string());
+    let answer = request.send().await.map_err(|_| Unreachable)?;
+    let status = answer.status();
+    ensure!(status.is_success(), "GitHub answered {status}");
+    let body = answer.bytes().await.map_err(|_| Unreachable)?;
+    let body: serde_json::Value =
+        serde_json::from_slice(&body).context("GitHub answered something else")?;
+    let endpoint = body.pointer("/data/viewer/copilotEndpoints/api");
+    let endpoint = endpoint.and_then(|endpoint| endpoint.as_str());
+    let endpoint = endpoint.context("GitHub names no address")?;
+    // The token goes there.
+    ensure!(
+        is_copilot(endpoint),
+        "GitHub named an address that is not of Copilot"
+    );
+    Ok(endpoint.trim_end_matches('/').to_owned())
+}
+
+fn is_copilot(endpoint: &str) -> bool {
+    let host = endpoint.strip_prefix("https://");
+    let host = host.map(|host| host.trim_end_matches('/'));
+    host.is_some_and(|host| {
+        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-.".contains(&byte);
+        host.ends_with(".githubcopilot.com") && host.bytes().all(is_plain)
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -260,6 +306,42 @@ mod tests {
         let elsewhere = DEVICE.replace("OWN", "https://example.com");
         let (url, _) = github(vec![elsewhere]).await;
         assert!(start_at(&url, "fixture-app").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn github_says_where_copilot_answers() {
+        let endpoint = async |answer: &str| {
+            let (url, asked) = github(vec![answer.to_owned()]).await;
+            let token = Secret("fixture-token".into());
+            let endpoint = copilot_endpoint_at(&format!("{url}/graphql"), &token).await;
+            let asked = asked.lock().unwrap().remove(0);
+            (endpoint.map_err(|error| error.to_string()), asked)
+        };
+        let named = |address: &str| {
+            serde_json::json!({ "data": { "viewer": { "copilotEndpoints": { "api": address } } } })
+                .to_string()
+        };
+        let business = "https://api.business.githubcopilot.com";
+        let (answer, asked) = endpoint(&named(&format!("{business}/"))).await;
+        assert_eq!(answer.as_deref(), Ok(business));
+        assert!(asked.starts_with("POST /graphql "));
+        assert!(asked.contains("authorization: Bearer fixture-token"));
+        assert!(asked.contains("copilotEndpoints"));
+
+        for wrong in [
+            "http://api.githubcopilot.com",
+            "https://githubcopilot.com.example.com",
+            "https://example.com/.githubcopilot.com",
+            "https://me@api.githubcopilot.com",
+        ] {
+            assert!(endpoint(&named(wrong)).await.0.is_err(), "{wrong}");
+        }
+        let nothing =
+            r#"{"data":{"viewer":{"copilotEndpoints":null}},"errors":[{"message":"no"}]}"#;
+        assert_eq!(
+            endpoint(nothing).await.0.unwrap_err(),
+            "GitHub names no address"
+        );
     }
 
     /// Run it after a change to the app on GitHub. Nobody enters the code, so nothing is connected.

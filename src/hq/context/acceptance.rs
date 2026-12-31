@@ -39,10 +39,10 @@ impl HqContext {
                 continue;
             }
 
-            let (id, path, display) = (task.id.clone(), task.path.clone(), self.display.clone());
+            let (id, display) = (task.id.clone(), self.display.clone());
             let stop = self.stop_acceptances.clone();
             let work = tokio::spawn(async move {
-                if let Err(error) = accept(&id, &path, &host, &stop).await {
+                if let Err(error) = accept(&id, &host, &stop).await {
                     display.error(format!("Cannot integrate {id}: {error:#}"));
                 }
             });
@@ -84,9 +84,11 @@ fn host_id(task_id: &str) -> String {
     format!("host:ferrus:{}:{task_id}", std::process::id())
 }
 
-async fn accept(task_id: &str, task_path: &str, host: &str, stop: &Cancellation) -> Result<()> {
-    let claim = project::claim_task(task_id, task_path, host, CLAIM_SECS).await?;
-    if matches!(claim, project::TaskClaim::ClaimedByOther { .. }) {
+async fn accept(task_id: &str, host: &str, stop: &Cancellation) -> Result<()> {
+    // The list of the scheduler may be older than the end of the last integration. A claim on a task that went back
+    // by then would keep its Executor out.
+    let claim = project::claim_review_task_by_id(task_id, host, CLAIM_SECS).await?;
+    if matches!(claim, project::ReadyTaskClaim::NoAvailable) {
         return Ok(());
     }
 
@@ -159,9 +161,11 @@ async fn integrate(task_id: &str, host: &str, stop: &Cancellation) -> Result<()>
             }
         };
         let notes = notes(&report, conflicts.as_deref());
+        // The Executor and the user read it as the reason why the task came back. They may do so as soon as the
+        // task has its new status, so the report is gone before that.
+        store::clear_integration_error_for_run_dir(&run_dir).await?;
         reject::run_for_context(context, notes, config, None).await?;
-        // The Executor and the user read it as the reason why the task came back.
-        return store::clear_integration_error_for_run_dir(&run_dir).await;
+        return Ok(());
     }
 
     tracing::error!(task_id, error = ?error, "failed to integrate a submission");
@@ -235,6 +239,39 @@ mod tests {
         ctx.finish_acceptances_within(Duration::from_millis(20))
             .await;
         assert!(is_back.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// The scheduler can have read its list before the last integration gave the task back.
+    #[tokio::test]
+    async fn a_task_that_went_back_is_left_to_its_executor() {
+        let _guard = crate::test_support::cwd_lock().lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(directory.path()).unwrap();
+        std::fs::create_dir_all(".ferrus/tasks").unwrap();
+        let data_dir = directory.path().join(".ferrus/data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let project = project::LocalProjectRef {
+            project_id: "test".into(),
+            name: "test".into(),
+            data_dir: data_dir.to_string_lossy().into_owned(),
+        };
+        std::fs::write(
+            ".ferrus/project.toml",
+            toml::to_string_pretty(&project).unwrap(),
+        )
+        .unwrap();
+        let status = project::TaskStatus::Addressing;
+        project::record_task_status("t-001", ".ferrus/tasks/t-001.md", status)
+            .await
+            .unwrap();
+
+        let accepted = accept("t-001", &host_id("t-001"), &Cancellation::default()).await;
+        let tasks = project::list_tasks().await.unwrap();
+        std::env::set_current_dir(previous).unwrap();
+        accepted.unwrap();
+        assert_eq!(tasks[0].status, "addressing");
+        assert_eq!(tasks[0].claimed_by, None);
     }
 
     #[test]
