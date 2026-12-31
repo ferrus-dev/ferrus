@@ -158,7 +158,10 @@ mod imp {
     };
 
     use windows_sys::Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
+            INVALID_HANDLE_VALUE, LocalFree,
+        },
         Security::{
             Authorization::{
                 ConvertSecurityDescriptorToStringSecurityDescriptorW,
@@ -170,9 +173,9 @@ mod imp {
         },
         Storage::FileSystem::{
             CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-            OPEN_EXISTING,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW, OPEN_EXISTING,
         },
     };
 
@@ -361,6 +364,13 @@ mod imp {
     }
 
     pub(super) fn file(path: &Path, create: bool, writable: bool) -> std::io::Result<File> {
+        if create || writable {
+            return file_once(path, create, writable);
+        }
+        patiently(|| file_once(path, create, writable))
+    }
+
+    fn file_once(path: &Path, create: bool, writable: bool) -> std::io::Result<File> {
         let descriptor = descriptor()?;
         let attributes = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -368,11 +378,13 @@ mod imp {
             bInheritHandle: 0,
         };
 
+        // Whoever only reads must not keep others from replacing or removing the file, as on Unix.
+        let shared = FILE_SHARE_READ | FILE_SHARE_WRITE;
         let handle = unsafe {
             CreateFileW(
                 wide(path).as_ptr(),
                 GENERIC_READ | if writable { GENERIC_WRITE } else { 0 },
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                shared | if writable { 0 } else { FILE_SHARE_DELETE },
                 if create { &attributes } else { null() },
                 if create { CREATE_NEW } else { OPEN_EXISTING },
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -392,20 +404,49 @@ mod imp {
         Ok(())
     }
 
-    /// As on Unix, it takes the place of a file that is there.
+    /// As on Unix, it takes the place of a file that is there, also while others read that one.
     pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+        patiently(|| rename_once(from, to))
+    }
+
+    /// Another program, such as a virus scanner, can have a file open for a moment and share it with nobody. A file
+    /// that is being replaced can also refuse to open.
+    fn patiently<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+        let mut waits = [5, 10, 20, 50, 100, 200].into_iter();
+        loop {
+            let result = work();
+            let is_in_use = result.as_ref().is_err_and(is_in_use);
+            match waits.next().filter(|_| is_in_use) {
+                Some(wait) => std::thread::sleep(std::time::Duration::from_millis(wait)),
+                None => return result,
+            }
+        }
+    }
+
+    fn is_in_use(error: &std::io::Error) -> bool {
+        [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+            .iter()
+            .any(|code| error.raw_os_error() == Some(*code as i32))
+    }
+
+    fn rename_once(from: &Path, to: &Path) -> std::io::Result<()> {
         if unsafe {
             MoveFileExW(
                 wide(from).as_ptr(),
                 wide(to).as_ptr(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
-        } == 0
+        } != 0
         {
-            return Err(std::io::Error::last_os_error());
+            return Ok(());
         }
 
-        Ok(())
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+            return Err(error);
+        }
+        // This call never replaces an open file. The standard library then does it with the semantics of POSIX.
+        fs::rename(from, to)
     }
 
     #[cfg(test)]
@@ -473,5 +514,69 @@ mod imp {
             assert_eq!(bytes, b"fixture-token");
             assert!(input.write_all(b"overwrite").is_err());
         }
+    }
+}
+
+#[cfg(all(test, feature = "bridge"))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn text(mut file: File) -> String {
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// The window reads the settings of a project all the time, also while the user saves them.
+    #[test]
+    fn a_file_is_replaced_while_it_is_read() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("settings");
+        replace(&path, b"first").unwrap();
+        let reader = read_only_file(&path).unwrap();
+        replace(&path, b"second").unwrap();
+        assert_eq!(text(reader), "first");
+        assert_eq!(text(read_only_file(&path).unwrap()), "second");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_reader_always_finds_a_whole_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("settings");
+        let whole = |index: usize| format!("{index:04}").repeat(4096);
+        replace(&path, whole(0).as_bytes()).unwrap();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for index in 1..=50 {
+                    replace(&path, whole(index).as_bytes()).unwrap();
+                }
+            });
+            while !writer.is_finished() {
+                let text = text(read_only_file(&path).unwrap());
+                assert_eq!(text, whole(text[..4].parse().unwrap()));
+            }
+        });
+        assert_eq!(text(read_only_file(&path).unwrap()), whole(50));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_keeps_open_stays_as_it_is() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("settings");
+        replace(&path, b"first").unwrap();
+        let other = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(replace(&path, b"second").is_err());
+        drop(other);
+        assert_eq!(text(read_only_file(&path).unwrap()), "first");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
