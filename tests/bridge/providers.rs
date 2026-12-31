@@ -9,54 +9,47 @@ mod private;
 /// Anthropic, with one model that says hello, or Copilot for a plan that may not choose, which picks the same
 /// model. `note` learns what it is asked.
 fn serve_claude(note: impl Fn(String, Value) + Send + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let (first, body) = request(&stream);
-            let (kind, answer) = if first.starts_with("GET /models") {
-                let models = json!({ "data": [{
-                    "id": "claude-fixture", "model_picker_enabled": false, "auto": true,
-                    "supported_endpoints": ["/responses", "/v1/messages"],
-                    "capabilities": { "supports": { "tool_calls": true } },
-                    "billing": { "token_prices": { "batch_size": 1000 } },
-                }] });
-                ("application/json", models.to_string())
-            } else if first.starts_with("POST /auto") {
-                let pick = json!({
-                    "session_token": "fixture-session", "expires_at": 9_999_999_999_u64,
-                    "selected_model": { "id": "claude-fixture" },
-                });
-                ("application/json", pick.to_string())
-            } else if first.starts_with("GET ") {
-                let models = json!({ "data": [{
-                    "id": "claude-fixture", "display_name": "Claude Fixture", "max_tokens": 64000,
-                    "capabilities": { "effort": { "low": { "supported": true } } },
-                }] });
-                ("application/json", models.to_string())
-            } else {
-                let events = [
-                    json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5, "output_tokens": 1 } } }),
-                    json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
-                    json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hello from Claude." } }),
-                    json!({ "type": "content_block_stop", "index": 0 }),
-                    json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 4 } }),
-                    json!({ "type": "message_stop" }),
-                ];
-                let event = |event: &Value| {
-                    format!(
-                        "event: {}\ndata: {event}\n\n",
-                        event["type"].as_str().unwrap()
-                    )
-                };
-                ("text/event-stream", events.iter().map(event).collect())
+    serve(move |Asked { first, body, .. }| {
+        let reply = if first.starts_with("GET /models") {
+            let models = json!({ "data": [{
+                "id": "claude-fixture", "model_picker_enabled": false, "auto": true,
+                "supported_endpoints": ["/responses", "/v1/messages"],
+                "capabilities": { "supports": { "tool_calls": true } },
+                "billing": { "token_prices": { "batch_size": 1000 } },
+            }] });
+            Reply::json(200, models)
+        } else if first.starts_with("POST /auto") {
+            let pick = json!({
+                "session_token": "fixture-session", "expires_at": 9_999_999_999_u64,
+                "selected_model": { "id": "claude-fixture" },
+            });
+            Reply::json(200, pick)
+        } else if first.starts_with("GET ") {
+            let models = json!({ "data": [{
+                "id": "claude-fixture", "display_name": "Claude Fixture", "max_tokens": 64000,
+                "capabilities": { "effort": { "low": { "supported": true } } },
+            }] });
+            Reply::json(200, models)
+        } else {
+            let events = [
+                json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5, "output_tokens": 1 } } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hello from Claude." } }),
+                json!({ "type": "content_block_stop", "index": 0 }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 4 } }),
+                json!({ "type": "message_stop" }),
+            ];
+            let event = |event: &Value| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
             };
-            note(first, body);
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
-        }
-    });
-    url
+            Reply::events(events.iter().map(event).collect())
+        };
+        note(first, body);
+        reply
+    })
 }
 
 /// The next answer in the conversation, and the model that it has then.

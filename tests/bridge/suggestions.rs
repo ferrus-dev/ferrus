@@ -22,31 +22,26 @@ fn serve(kind: Kind) -> (String, mpsc::Receiver<Seen>) {
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let (sender, seen) = mpsc::channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for stream in listener.incoming().flatten() {
             let sender = sender.clone();
-            std::thread::spawn(move || answer(kind, stream.unwrap(), &sender));
+            std::thread::spawn(move || answer(kind, stream, &sender));
         }
     });
     (url, seen)
 }
 
 fn answer(kind: Kind, mut stream: TcpStream, seen: &mpsc::Sender<Seen>) {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        stream.read_exact(&mut byte).unwrap();
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head).unwrap().to_lowercase();
-    let length = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "));
-    let mut body = vec![0; length.map_or(0, |length| length.parse().unwrap())];
-    stream.read_exact(&mut body).unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let first = head.lines().next().unwrap().replace(" http/1.1", "");
-    let has_key = head.contains("authorization: bearer fixture-key");
-    let tell = |first: &str| seen.send((first.to_owned(), has_key, body.clone()));
+    let Some(asked) = request(&stream) else {
+        return;
+    };
+    let body = asked.body;
+    let first = asked.first.trim_end().to_lowercase();
+    let first = first.trim_end_matches(" http/1.1").to_owned();
+    let has_key = asked.headers.contains("authorization: bearer fixture-key");
+    let tell = |first: &str| {
+        // The test may have ended.
+        let _ = seen.send((first.to_owned(), has_key, body.clone()));
+    };
     let mut reply = |status: &str, kind: &str, body: &str| {
         // The question may have ended already, and Windows refuses to write to a connection that is closed.
         let _ = write!(
@@ -77,7 +72,7 @@ fn answer(kind: Kind, mut stream: TcpStream, seen: &mpsc::Sender<Seen>) {
         _ => {}
     }
 
-    tell(&first).unwrap();
+    tell(&first);
     let is_chat = first.ends_with("chat/completions");
     if is_chat != (kind == Kind::Chat) {
         return reply("404 Not Found", "application/json", "{}");
@@ -94,7 +89,7 @@ fn answer(kind: Kind, mut stream: TcpStream, seen: &mpsc::Sender<Seen>) {
     {
         // Nothing comes, so this returns when the other side has closed the connection.
         let _ = stream.read(&mut [0]);
-        return tell("closed").unwrap();
+        return tell("closed");
     }
     let end = json!({"choices":[{"index":0, "delta":{}, "finish_reason":"stop"}]});
     let end = if is_chat { end } else { piece("") };

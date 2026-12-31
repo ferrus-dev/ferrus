@@ -31,28 +31,17 @@ pub(super) const REFUSAL: &str = "The fixture has no more words";
 
 /// A server that answers with these, in this order, and notes what it was asked.
 pub(super) fn scripted(answers: Vec<Result<&'static str, u16>>) -> (String, mpsc::Receiver<Value>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (asked, requests) = mpsc::channel();
-    std::thread::spawn(move || {
-        for (answer, stream) in answers.into_iter().zip(listener.incoming()) {
-            let mut stream = stream.unwrap();
-            asked.send(request(&stream).1).unwrap();
-            match answer {
-                Ok(text) => stream_answer(&mut stream, &json!({ "content": text })),
-                Err(status) => {
-                    let body = json!({ "error": { "message": REFUSAL } }).to_string();
-                    let length = body.len();
-                    write!(
-                        stream,
-                        "HTTP/1.1 {status} No\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
-                    )
-                    .unwrap();
-                }
-            }
+    let (sender, requests) = mpsc::channel();
+    let mut answers = answers.into_iter();
+    let address = serve(move |asked| {
+        let answer = answers.next().expect("no more questions");
+        let _ = sender.send(asked.body);
+        match answer {
+            Ok(text) => stream_answer(&json!({ "content": text })),
+            Err(status) => Reply::json(status, json!({ "error": { "message": REFUSAL } })),
         }
     });
-    (url, requests)
+    (format!("{address}/v1"), requests)
 }
 
 #[test]
@@ -110,12 +99,14 @@ fn checks_are_edited_in_their_place_and_run_in_the_files_of_the_user() {
     };
     bridge.until(running);
     assert!(bridge.call(Action::RunChecks).is_err());
+    // Both ends come before the command would have ended by itself.
     let began = Instant::now();
     bridge.call(Action::StopChecks).unwrap();
     bridge.until(|state| state.check_run.is_none());
-    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(began.elapsed() < Duration::from_secs(20));
 
     // Closing the project does not wait for the commands either.
+    let began = Instant::now();
     bridge.call(Action::RunChecks).unwrap();
     assert!(bridge.close());
     assert!(began.elapsed() < Duration::from_secs(20));

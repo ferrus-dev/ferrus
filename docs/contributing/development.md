@@ -43,6 +43,18 @@ The last one finds code that only compiles because `nano-mcp` turns on features 
 `bridge` turns both on and adds `ferrus bridge`. Use it for work on `src/bridge.rs`, `src/hq/bridge/`,
 `src/lsp/`, and `src/skills/`.
 
+### Tests of the bridge
+
+`tests/bridge.rs` runs `ferrus bridge` as a process of its own, against model servers played in the test. How fast
+it is depends on the computer, and in CI Windows is several times slower. So a test there:
+
+- Plays a server with `serve`. It goes on when a session closes its connection, which can happen at any point.
+- Waits for the state it needs, with `until` or a loop up to `PATIENCE`. What Ferrus does after it has published a
+  state, such as removing a worktree, may come later.
+
+When a job fails now and then, do not run it again until it passes. Which test fails can be chance, but the cause is
+not: look for it in Ferrus too, and add a test that fails each time.
+
 ## Desktop
 
 `desktop/` is a workspace of its own, and its commands run there:

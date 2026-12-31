@@ -16,7 +16,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 
@@ -281,24 +281,119 @@ impl Drop for Bridge {
     }
 }
 
-fn request(stream: &TcpStream) -> (String, Value) {
-    let mut reader = BufReader::new(stream);
-    let mut first = String::new();
-    reader.read_line(&mut first).unwrap();
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        if line == "\r\n" {
-            break;
-        }
-        if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse().unwrap();
+/// What a server is asked. Its headers are in lower case.
+struct Asked {
+    first: String,
+    headers: String,
+    body: Value,
+}
+
+/// What it answers.
+struct Reply {
+    status: u16,
+    kind: &'static str,
+    body: String,
+}
+
+impl Reply {
+    fn json(status: u16, body: impl ToString) -> Self {
+        Self {
+            status,
+            kind: "application/json",
+            body: body.to_string(),
         }
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    (first, serde_json::from_slice(&body).unwrap_or_default())
+
+    fn events(body: String) -> Self {
+        Self {
+            status: 200,
+            kind: "text/event-stream",
+            body,
+        }
+    }
+}
+
+/// Read what a server is asked. `None` when whoever asked has gone, as a session that was stopped does.
+fn request(stream: &TcpStream) -> Option<Asked> {
+    let mut lines = BufReader::new(stream);
+    let mut line = || {
+        let mut line = String::new();
+        // At the end nothing comes, again and again.
+        let is_line = lines.read_line(&mut line).is_ok_and(|bytes| bytes > 0);
+        is_line.then_some(line)
+    };
+    let first = line()?;
+    let mut headers = String::new();
+    while let Some(header) = Some(line()?).filter(|header| header != "\r\n") {
+        headers.push_str(&header.to_lowercase());
+    }
+    let mut lengths = headers.lines();
+    let length = lengths.find_map(|header| header.strip_prefix("content-length:"));
+    let mut body = vec![0; length.map_or(0, |length| length.trim().parse().unwrap())];
+    lines.read_exact(&mut body).ok()?;
+    Some(Asked {
+        first,
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or_default(),
+    })
+}
+
+/// Play a server, and return its address. It answers one question at a time, but a connection that says nothing, or
+/// that closes too early, does not keep it from the others.
+fn serve(answer: impl FnMut(Asked) -> Reply + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let answer = Arc::new(Mutex::new(answer));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let answer = answer.clone();
+            std::thread::spawn(move || {
+                let Some(asked) = request(&stream) else {
+                    return;
+                };
+                let reply = answer.lock().unwrap_or_else(PoisonError::into_inner)(asked);
+                let Reply { status, kind, body } = reply;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Fixture\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    address
+}
+
+/// A session that is stopped closes its connection at any point, and a client may open one ahead that it never uses.
+#[test]
+fn a_server_of_the_tests_outlives_whoever_does_not_ask() {
+    let address = serve(|asked| {
+        assert_eq!(asked.body["n"], 1, "a wrong question");
+        Reply::json(200, "{}")
+    });
+    let address = address.trim_start_matches("http://");
+    let ask = |text: &str| {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(text.as_bytes()).unwrap();
+        stream
+    };
+    let post = |body: &str| {
+        let length = body.len();
+        ask(&format!(
+            "POST / HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
+        ))
+    };
+    let _silent = ask("");
+    drop(ask(""));
+    drop(ask("POST / HTTP/1.1\r\nContent-Le"));
+    drop(ask("POST / HTTP/1.1\r\nContent-Length: 90\r\n\r\n{"));
+    let read = |mut stream: TcpStream| {
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    };
+    assert_eq!(read(post("{\"n\":2}")), "");
+    assert!(read(post("{\"n\":1}")).starts_with("HTTP/1.1 200 "));
 }
 
 /// Plays the model of a specification session: a question, a draft, and a changed draft.
@@ -374,7 +469,7 @@ fn prepared_task(body: &Value) -> Option<Value> {
     )
 }
 
-fn stream_answer(stream: &mut TcpStream, delta: &Value) {
+fn stream_answer(delta: &Value) -> Reply {
     let finish = if delta["content"].is_null() {
         "tool_calls"
     } else {
@@ -382,13 +477,9 @@ fn stream_answer(stream: &mut TcpStream, delta: &Value) {
     };
     let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
     let usage = json!({"choices":[], "usage":{"prompt_tokens":1000, "completion_tokens":20, "total_tokens":1020, "prompt_tokens_details":{"cached_tokens":600}}});
-    let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
-    // Whoever asked may be gone, which must not end the server for the others.
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    Reply::events(format!(
+        "data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+    ))
 }
 
 /// A server, and what its models do.
@@ -422,55 +513,42 @@ fn serve_model() -> String {
 
 /// The same server. `note` learns which model each request asks for.
 fn serve_models(note: impl Fn(ModelChoice) + Send + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let (first, body) = request(&stream);
-            let (kind, body) = if first.starts_with("GET /v1/models") {
-                let models = json!({"data":[{"id":"small"},{"id":"text-embedding"}]});
-                ("application/json", models.to_string())
-            } else {
-                note(choice(
-                    body["model"].as_str().unwrap(),
-                    body["reasoning_effort"].as_str(),
-                ));
-                if let Some(answer) = specification(&body)
-                    .or_else(|| outcome(&body))
-                    .or_else(|| prepared_task(&body))
-                    .or_else(|| review_tests::review(&body))
-                    .or_else(|| restart_tests::work(&body))
-                {
-                    stream_answer(&mut stream, &answer);
-                    continue;
-                }
-
-                let answered = body["messages"]
-                    .as_array()
-                    .unwrap()
-                    .last()
-                    .is_some_and(|message| message["role"] == "tool");
-                let delta = if answered {
-                    json!({"content":"It holds the checks."})
-                } else {
-                    json!({"tool_calls":[{"index":0, "id":"one", "type":"function", "function":{"name":"read_file", "arguments":"{\"path\":\"ferrus.toml\"}"}}]})
-                };
-                let finish = if answered { "stop" } else { "tool_calls" };
-                let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
-                (
-                    "text/event-stream",
-                    format!("data: {chunk}\n\ndata: [DONE]\n\n"),
-                )
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+    let address = serve(move |Asked { first, body, .. }| {
+        if first.starts_with("GET /v1/models") {
+            return Reply::json(
+                200,
+                json!({"data":[{"id":"small"},{"id":"text-embedding"}]}),
             );
         }
+
+        note(choice(
+            body["model"].as_str().unwrap(),
+            body["reasoning_effort"].as_str(),
+        ));
+        if let Some(answer) = specification(&body)
+            .or_else(|| outcome(&body))
+            .or_else(|| prepared_task(&body))
+            .or_else(|| review_tests::review(&body))
+            .or_else(|| restart_tests::work(&body))
+        {
+            return stream_answer(&answer);
+        }
+
+        let answered = body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .is_some_and(|message| message["role"] == "tool");
+        let delta = if answered {
+            json!({"content":"It holds the checks."})
+        } else {
+            json!({"tool_calls":[{"index":0, "id":"one", "type":"function", "function":{"name":"read_file", "arguments":"{\"path\":\"ferrus.toml\"}"}}]})
+        };
+        let finish = if answered { "stop" } else { "tool_calls" };
+        let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
+        Reply::events(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
     });
-    url
+    format!("{address}/v1")
 }
 
 #[test]
@@ -598,29 +676,17 @@ fn a_conversation_runs_from_settings_to_history() {
 
 #[test]
 fn a_key_opens_its_server_and_is_never_read_back() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let lines = BufReader::new(&stream).lines().map(Result::unwrap);
-            let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
-            let known = head
-                .iter()
-                .any(|line| line.eq_ignore_ascii_case("authorization: bearer fixture-key"));
-            let (status, body) = if known {
-                ("200 OK", r#"{"data":[{"id":"hosted"}]}"#)
-            } else {
-                ("401 Unauthorized", "{}")
-            };
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+    let address = serve(|asked| {
+        if asked
+            .headers
+            .contains("authorization: bearer fixture-key\r\n")
+        {
+            Reply::json(200, r#"{"data":[{"id":"hosted"}]}"#)
+        } else {
+            Reply::json(401, "{}")
         }
     });
+    let base_url = format!("{address}/v1");
     let project = Project::new();
     let mut bridge = Bridge::open(&project);
     let list = |bridge: &mut Bridge| {
