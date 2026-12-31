@@ -13,6 +13,9 @@ The rules for Rust code in this repository, and the characters code and docs are
   with the requests, and on Windows a process does not start while another one is reading its input.
 - Do not give Git a path that comes from `canonicalize()`, such as the root of a project: on Windows it begins with
   `\\?\`, which Git does not take. Only the folder of `-C` may. Give the content, or the path it was made from.
+- Replace an owner-only file with `replace` in `src/nano/private.rs`, and read it with `read_only_file`. Windows
+  does not replace a file that somebody has open without sharing it, so a call of its API that works in a test fails
+  for a user when another part of Ferrus reads the file in that moment.
 - Prefer explicit, boring solutions over clever ones in orchestration code.
 - Keep logs, errors, and state transitions understandable to a human operator.
 
