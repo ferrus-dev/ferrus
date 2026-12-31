@@ -312,6 +312,7 @@ async fn copilot_has_its_own_paths_and_learns_who_asks() {
             assert!(headers.starts_with(&format!("post {path} ")), "{headers}");
             for header in [
                 &format!("x-initiator: {who}"),
+                "copilot-integration-id: copilot-developer-cli",
                 "x-github-api-version: 2026-08-01",
                 "openai-intent: conversation-edits",
                 "user-agent: ferrus/",
@@ -383,6 +384,7 @@ async fn copilot_picks_the_model_of_auto() {
         assert!(headers.starts_with(&format!("post {path} ")), "{headers}");
         assert!(headers.contains("authorization: bearer fixture-key"));
         assert!(headers.contains("x-github-api-version: 2026-08-01"));
+        assert!(headers.contains("copilot-integration-id: copilot-developer-cli"));
         assert_eq!(headers.contains("copilot-session-token"), path != "/auto");
     }
     assert!(!seen[0].1["prompt"].as_str().unwrap().is_empty());

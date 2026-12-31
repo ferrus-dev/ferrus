@@ -22,6 +22,9 @@ use svir::{
 
 /// The version of the Copilot API that this client was written for.
 const COPILOT_VERSION: &str = "2026-08-01";
+/// Copilot has a list of models for each program it knows. An OAuth app that it does not know gets a few old ones,
+/// unless a request has this ID, which is that of any program on the Copilot SDK. `User-Agent` still names Ferrus.
+const COPILOT_INTEGRATION: &str = "copilot-developer-cli";
 pub(crate) const USER_AGENT: &str = concat!("Ferrus/", env!("CARGO_PKG_VERSION"));
 
 /// Whether the next request answers the user. Copilot counts what the user asks, and not what an agent
@@ -36,8 +39,9 @@ impl Turn {
 }
 
 /// The headers that Copilot wants from any client.
-pub(crate) fn copilot_headers() -> [(&'static str, &'static str); 2] {
+pub(crate) fn copilot_headers() -> [(&'static str, &'static str); 3] {
     [
+        ("copilot-integration-id", COPILOT_INTEGRATION),
         ("x-github-api-version", COPILOT_VERSION),
         ("openai-intent", "conversation-edits"),
     ]

@@ -15,6 +15,28 @@ fn key(key: &str) -> KeyChange {
     KeyChange::Set(Secret(key.into()))
 }
 
+/// Run it after a change to how Ferrus asks Copilot, and enter the code with an account that has a subscription. It
+/// shows the models that the account gets in Settings. The token is not saved.
+#[tokio::test]
+#[ignore = "asks github.com, and somebody to sign in"]
+async fn copilot_lists_the_models_of_an_account() {
+    let (sign_in, pending) = github::start().await.unwrap();
+    println!("Open {} and enter {}", sign_in.url, sign_in.code);
+    let account = Account {
+        kind: ProviderKind::GithubCopilot,
+        key: Some(pending.finish().await.unwrap()),
+        ..Account::default()
+    };
+    let catalog = catalog::list(&account).await.unwrap();
+    let (hidden, shown): (Vec<_>, Vec<_>) =
+        catalog.models.iter().partition(|listed| listed.is_hidden);
+    println!("{}", catalog.endpoint.as_deref().unwrap_or("usual address"));
+    for listed in &shown {
+        println!("- {}", listed.shown.id);
+    }
+    println!("{} shown, {} hidden", shown.len(), hidden.len());
+}
+
 #[test]
 fn a_key_stays_with_its_own_server() {
     let mut accounts = Accounts::default();

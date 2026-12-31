@@ -620,8 +620,9 @@ yours, and which are steps of Nano on the way.
 
 GitHub supports this way of using a subscription for tools it has [an agreement
 with](https://github.blog/changelog/2026-01-16-github-copilot-now-supports-opencode/). Ferrus is not one of
-them. It uses the same addresses as those tools, under its own name, so GitHub may refuse it, or restrict an
-account that uses it. That risk is yours.
+them. It signs in under its own name and asks at the same addresses, with the ID that GitHub gives to programs on its
+Copilot SDK: without it, Copilot lists only a few old models. So GitHub may refuse Ferrus, or restrict an account
+that uses it. That risk is yours.
 
 There are two ways to connect an account:
 
@@ -633,7 +634,9 @@ There are two ways to connect an account:
   this way has not been tried with a real account.
 
 The list has the models that your account, or its organization, allows. A model that has to be turned on first is
-turned on in the [Copilot settings](https://github.com/settings/copilot) on GitHub.
+turned on in the [Copilot settings](https://github.com/settings/copilot) on GitHub. For the subscription of a company,
+the organization may also have to [allow Copilot
+CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/administer-copilot-cli-for-your-enterprise).
 
 The provider shows the address that GitHub names for your plan, such as `api.business.githubcopilot.com` or
 `api.enterprise.githubcopilot.com` for the subscription of a company. If it has `individual` in it, GitHub sees a

@@ -133,7 +133,7 @@ async fn ask(account: &Account) -> Result<Models> {
         "{}",
         match (account.kind, has_key) {
             (ProviderKind::GithubCopilot, _) =>
-                "GitHub did not let Ferrus use Copilot. Connect the account again, and check that it has a subscription.".into(),
+                "GitHub did not let Ferrus use Copilot. Connect the account again, and check that it has a subscription. A company can also have turned off Copilot CLI, which Ferrus needs.".into(),
             (_, true) => format!("{who} did not accept the API key"),
             (_, false) => format!("{who} asks for an API key"),
         }

@@ -190,6 +190,13 @@ GitHub Copilot, Anthropic, and OpenAI are reached with the same client. What dif
   has Chat Completions and Responses without `/v1`. It gets the version of its API, and `x-initiator`: `user` when
   the last message is from the user, and `agent` when it is the result of a tool. Ferrus names itself in
   `User-Agent`.
+- Copilot has a list of models for each program it knows, by its OAuth app and by `Copilot-Integration-Id`. An app
+  that it does not know, as the one of Ferrus, gets a few old models such as GPT-3.5. With `copilot-developer-cli`
+  it gets those of the account. That is the
+  [default of the Copilot SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy#integration-id),
+  with which GitHub lets an app [sign its users in](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth).
+  Ferrus does not use the SDK. That GitHub picks the list like this is not documented: other clients
+  [have measured it](https://github.com/BerriAI/litellm/pull/52386).
 - Copilot is asked at the address that GitHub names for the plan of the account, as the
   [desktop application](../design/desktop.md#providers) found it.
 - Copilot marks the models that an account may choose with `model_picker_enabled`. For some plans it marks none.
