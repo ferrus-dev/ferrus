@@ -48,11 +48,11 @@ fn answer(kind: Kind, mut stream: TcpStream, seen: &mpsc::Sender<Seen>) {
     let has_key = head.contains("authorization: bearer fixture-key");
     let tell = |first: &str| seen.send((first.to_owned(), has_key, body.clone()));
     let mut reply = |status: &str, kind: &str, body: &str| {
-        write!(
+        // The question may have ended already, and Windows refuses to write to a connection that is closed.
+        let _ = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n{body}"
-        )
-        .unwrap();
+        );
     };
     match first.as_str() {
         "get /api/version" if kind == Kind::Ollama => {
