@@ -96,6 +96,9 @@ client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the 
 - A fork needs an app of its own. Set `FERRUS_GITHUB_CLIENT_ID` when building `ferrus` or the bundle, or when
   running it. An empty value turns the sign-in off, as the tests do.
 - `cargo test --features bridge github_knows_ferrus -- --ignored` asks github.com whether the app is set up.
+- `cargo test --features bridge copilot_lists_the_models -- --ignored --nocapture` signs in with an account and shows
+  the models that Copilot has for it. Run it after a change to how Ferrus asks Copilot: what GitHub gives to which
+  program is not documented, and the tests only play it.
 
 On macOS, `tour` is an ignored test that opens the real window without a display, follows a script, and saves
 pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out, and

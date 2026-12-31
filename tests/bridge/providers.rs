@@ -9,8 +9,21 @@ mod private;
 /// Anthropic, with one model that says hello, or Copilot for a plan that may not choose, which picks the same
 /// model. `note` learns what it is asked.
 fn serve_claude(note: impl Fn(String, Value) + Send + 'static) -> String {
-    serve(move |Asked { first, body, .. }| {
-        let reply = if first.starts_with("GET /models") {
+    serve(move |asked| {
+        let Asked {
+            first,
+            headers,
+            body,
+        } = asked;
+        let is_known = headers.contains("copilot-integration-id: copilot-developer-cli\r\n");
+        let reply = if first.starts_with("GET /models") && !is_known {
+            // As Copilot answers an OAuth app that it does not know.
+            let models = json!({ "data": [{
+                "id": "gpt-3.5-turbo", "model_picker_enabled": false,
+                "capabilities": { "type": "chat", "supports": { "tool_calls": true } },
+            }] });
+            Reply::json(200, models)
+        } else if first.starts_with("GET /models") {
             let models = json!({ "data": [{
                 "id": "claude-fixture", "model_picker_enabled": false, "auto": true,
                 "supported_endpoints": ["/responses", "/v1/messages"],
