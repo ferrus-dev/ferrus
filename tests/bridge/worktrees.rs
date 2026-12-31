@@ -82,7 +82,16 @@ fn two_worktrees_are_projects_that_do_not_disturb_each_other() {
     }
     assert!(far.close());
 
-    assert_eq!(tasks(&worktrees(&mut near).list), []);
+    // A task is complete before its worktree is gone.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let list = worktrees(&mut near).list;
+        if tasks(&list).is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{list:#?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let refusal = near.call(check(&path)).unwrap_err();
     assert!(refusal.contains("is not committed"), "{refusal}");
     git(&side, &["add", "side.txt"]);
