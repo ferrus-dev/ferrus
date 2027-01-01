@@ -1,8 +1,11 @@
 //! Prepare isolated Executor worktrees and persist the baseline used to isolate task changes.
 
 use super::*;
-use crate::server::tools::approve::{self, Renewal};
-use std::process::Stdio;
+use crate::{
+    repository_graph::source::git_complaint,
+    server::tools::approve::{self, Renewal},
+};
+use std::process::{Output, Stdio};
 
 #[derive(Debug, Clone)]
 pub(super) struct ExecutorWorkspace {
@@ -11,9 +14,10 @@ pub(super) struct ExecutorWorkspace {
     pub(super) baseline_tree: Option<String>,
 }
 
+/// The bridge does this beside its other work, so nothing here writes what others read, such as the metadata
+/// of the project.
 pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<ExecutorWorkspace> {
-    let registration = crate::project::touch_current_project().await?;
-    let project_root = PathBuf::from(&registration.metadata.workspace_dir);
+    let project_root = crate::project::canonical_project_root().await?;
     if !git_is_work_tree(&project_root).await {
         return Ok(ExecutorWorkspace {
             workspace_dir: project_root.clone(),
@@ -22,13 +26,13 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
         });
     }
 
-    let workspace_dir = registration.data_dir.join("worktrees").join(task_id);
-    let baseline_path = executor_workspace_baseline_path(&registration.data_dir, task_id);
+    let data_dir = crate::project::current_project_data_dir().await?;
+    let workspace_dir = data_dir.join("worktrees").join(task_id);
+    let baseline_path = executor_workspace_baseline_path(&data_dir, task_id);
     if tokio::fs::try_exists(&workspace_dir).await? {
-        if git_is_work_tree(&workspace_dir).await {
-            if let Some(baseline_tree) =
-                read_executor_workspace_baseline_tree(&baseline_path).await?
-            {
+        let baseline_tree = read_executor_workspace_baseline_tree(&baseline_path).await?;
+        if is_own_worktree(&workspace_dir).await {
+            if let Some(baseline_tree) = baseline_tree {
                 // Tracked config changes after the baseline would become task changes.
                 // Only ignored agent configs can be refreshed safely on reuse.
                 copy_canonical_ignored_agent_config_files(&project_root, &workspace_dir).await?;
@@ -41,19 +45,19 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
                 });
             }
 
-            cleanup_failed_executor_workspace(
-                &project_root,
-                &registration.data_dir,
-                &workspace_dir,
-                task_id,
-            )
-            .await
-            .context("Failed to discard executor workspace without baseline metadata")?;
+            cleanup_failed_executor_workspace(&project_root, &data_dir, &workspace_dir, task_id)
+                .await
+                .context("Failed to discard executor workspace without baseline metadata")?;
         } else {
-            anyhow::bail!(
-                "Cannot start isolated executor workspace: {} already exists and is not a git worktree.",
+            // With a baseline an Executor may have worked there, and nobody else has that work.
+            anyhow::ensure!(
+                baseline_tree.is_none(),
+                "{} can have work of {task_id}, but Git no longer knows it as a worktree. Move the folder away, and start the task again.",
                 workspace_dir.display()
             );
+            // Git forgets a worktree also when it cannot delete all of its files, as on Windows while a
+            // program has one open.
+            remove_leftovers(&workspace_dir).await?;
         }
     }
 
@@ -69,7 +73,8 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
         .stdin(Stdio::null())
         .arg("-C")
         .arg(&project_root)
-        .args(["worktree", "add"]);
+        // Git may still know a worktree of that name, whose folder is gone.
+        .args(["worktree", "add", "--force"]);
     if git_has_head(&project_root).await {
         command.args(["--detach"]).arg(&workspace_dir).arg("HEAD");
     } else {
@@ -81,15 +86,10 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
         .await
         .context("Failed to run git worktree add")?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         anyhow::bail!(
             "Failed to create isolated executor workspace at {}: {}",
             workspace_dir.display(),
-            if stderr.is_empty() {
-                output.status.to_string()
-            } else {
-                stderr
-            }
+            complaint(&output)
         );
     }
 
@@ -100,7 +100,7 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
         let baseline_tree = capture_executor_workspace_baseline_tree(&workspace_dir).await?;
         persist_executor_workspace_baseline(
             &project_root,
-            &registration.data_dir,
+            &data_dir,
             &baseline_path,
             task_id,
             &baseline_tree,
@@ -112,17 +112,16 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
     let baseline_tree = match setup {
         Ok(baseline_tree) => baseline_tree,
         Err(error) => {
-            if let Err(cleanup_error) = cleanup_failed_executor_workspace(
-                &project_root,
-                &registration.data_dir,
-                &workspace_dir,
-                task_id,
-            )
-            .await
+            // The next attempt deletes what is left, and the first error is the one to know.
+            if let Err(cleanup_error) =
+                cleanup_failed_executor_workspace(&project_root, &data_dir, &workspace_dir, task_id)
+                    .await
             {
-                return Err(error.context(format!(
-                    "Failed to clean up incomplete executor workspace: {cleanup_error:#}"
-                )));
+                tracing::warn!(
+                    task_id,
+                    error = ?cleanup_error,
+                    "failed to clean up an incomplete executor workspace"
+                );
             }
 
             return Err(error);
@@ -134,6 +133,31 @@ pub(super) async fn prepare_executor_workspace(task_id: &str) -> Result<Executor
         workspace_dir,
         baseline_tree: Some(baseline_tree),
     })
+}
+
+/// Whether Git knows the folder as a worktree. What is left of one can be inside of another repository.
+async fn is_own_worktree(workspace_dir: &Path) -> bool {
+    let has_link = tokio::fs::symlink_metadata(workspace_dir.join(".git")).await;
+    has_link.is_ok() && git_is_work_tree(workspace_dir).await
+}
+
+async fn remove_leftovers(workspace_dir: &Path) -> Result<()> {
+    tokio::fs::remove_dir_all(workspace_dir)
+        .await
+        .with_context(|| {
+            format!(
+                "Cannot delete {}, which is left of an earlier attempt. Close the program that has a file there open",
+                workspace_dir.display()
+            )
+        })
+}
+
+/// Why Git failed, in its own words.
+fn complaint(output: &Output) -> String {
+    match git_complaint(&output.stderr) {
+        said if said.is_empty() => output.status.to_string(),
+        said => said,
+    }
 }
 
 /// Bring the present files of the project into the worktree of a task that comes back, and have the task
@@ -292,15 +316,10 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
         .await
         .context("Failed to capture canonical workspace diff")?;
     if !diff.status.success() {
-        let stderr = String::from_utf8_lossy(&diff.stderr).trim().to_string();
         anyhow::bail!(
             "Failed to capture canonical workspace diff from {}: {}",
             project_root.display(),
-            if stderr.is_empty() {
-                diff.status.to_string()
-            } else {
-                stderr
-            }
+            complaint(&diff)
         );
     }
 
@@ -336,15 +355,10 @@ async fn apply_canonical_tracked_diff(project_root: &Path, workspace_dir: &Path)
         .await
         .context("Failed to apply canonical workspace diff")?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         anyhow::bail!(
             "Failed to seed executor workspace {} with approved canonical changes: {}",
             workspace_dir.display(),
-            if stderr.is_empty() {
-                output.status.to_string()
-            } else {
-                stderr
-            }
+            complaint(&output)
         );
     }
 

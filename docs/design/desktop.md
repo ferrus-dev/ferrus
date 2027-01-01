@@ -28,6 +28,9 @@ in [Desktop application](../desktop.md).
   session says it while it runs, the bridge keeps the last reason of each run in memory
   (`src/hq/bridge/sessions.rs`), and the conversation shows it behind the record that it belongs to.
 - An answer too large for one line becomes an error answer, so nothing waits for it forever.
+- The bridge handles one request after another, and its loop also has the scheduler. What the window reads to show a
+  page (specifications, tasks, reviews) is answered beside the loop, in the order of the requests, so the last answer
+  is the newest. A request that runs Git or reads many files must not hold up the loop.
 - The patch of a task is for reading, not for applying: the bridge leaves out the contents of binary
   files and ends the patch at a whole line within `PATCH_BYTES`.
 - A proposed specification, Outcome, or task is an entry of its conversation. A decision names the draft
@@ -165,8 +168,9 @@ in [Desktop application](../desktop.md).
 - A commit, the end of a pull, and a switch to another branch hold the approval lock of the project. An
   integration saves the index and puts it back, and takes its files back when the checks fail, so neither may
   happen in the middle of it. A fetch and a push change no files and need no lock.
-- They also exclude a round of the scheduler, which copies the files of the project into the worktree of a task that
-  begins. That takes several commands of Git, and between them neither the files nor the commit may change.
+- They also exclude a round of the scheduler and the [worktree that it begins](runtime.md#starting-an-executor), which
+  gets the files of the project. That takes several commands of Git, and between them neither the files nor the commit
+  may change. What the user asks of Git waits for it, up to a minute, and can be stopped.
 - Git takes ignored files for ones that nobody needs, and writes over them when another commit has them. So a pull and a
   switch use `--no-overwrite-ignore`: `.env` is often ignored and has no other copy.
 - The window asks before a switch while a task is under way. The work of a task is merged by content into the files
@@ -269,6 +273,8 @@ in [Desktop application](../desktop.md).
 - Changes are drawn by `desktop/src/patch.rs`, those of a task as well as those of a commit. It uses the `Diff`
   of gpui-component, which draws only visible rows and highlights in the background. A patch it cannot read is
   shown as plain text, never hidden.
+- Each step of an animation draws the whole window again, and the dot of the queue moves for hours. So it has ten steps
+  a second, in step with the other dots (`ui::pulse`), and not one for each frame of the display.
 - `desktop/src/comments.rs` has the cards and the buttons of all comments. In changes they are annotations of
   that `Diff`. In a file they stand beside the editor, which can mark lines and has no room between them.
   One comment is written at a time.

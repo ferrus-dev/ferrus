@@ -105,7 +105,10 @@ pub fn pulse(id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
         .bg(cx.colors().accent)
         .with_animation(
             id,
-            Animation::new(Duration::from_millis(1100)).repeat(),
+            // Each step draws the whole window again. In step with the other dots, one drawing does for all.
+            Animation::new(Duration::from_millis(1200))
+                .repeat_synced()
+                .with_steps(12),
             |dot, progress| {
                 let wave = (progress * std::f32::consts::TAU).cos();
                 dot.opacity(0.65 - 0.35 * wave)

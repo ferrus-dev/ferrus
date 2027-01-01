@@ -630,10 +630,39 @@ pub(super) fn run_git_with_index(
     let output = git_command(root, arguments)
         .env("GIT_INDEX_FILE", index)
         .output()
-        .map_err(|_| SourceError::GitCommand { operation })?;
+        .map_err(|error| SourceError::GitRefused {
+            operation,
+            said: error.to_string(),
+        })?;
     if output.status.success() {
-        Ok(output)
-    } else {
-        Err(SourceError::GitCommand { operation })
+        return Ok(output);
     }
+
+    // The usual cause is one file that Git cannot read. Only Git says which.
+    let said = match git_complaint(&output.stderr) {
+        said if said.is_empty() => output.status.to_string(),
+        said => said,
+    };
+    Err(SourceError::GitRefused { operation, said })
+}
+
+/// What Git complains about, without its remarks. On Windows there can be a warning for each file,
+/// about the ends of its lines, before the one line that says what is wrong.
+pub fn git_complaint(stderr: &[u8]) -> String {
+    const REMARKS: [&str; 3] = ["warning: ", "hint: ", "Preparing worktree "];
+    const LONGEST: usize = 4 * 1024;
+    let text = String::from_utf8_lossy(stderr);
+    let is_remark = |line: &&str| REMARKS.iter().any(|remark| line.starts_with(remark));
+    let lines: Vec<_> = text.lines().filter(|line| !is_remark(line)).collect();
+    let said = lines.join("\n");
+    // Without anything else, a remark is what there is to go by.
+    let said = match said.trim() {
+        "" => text.trim(),
+        said => said,
+    };
+    let mut end = said.len().min(LONGEST);
+    while !said.is_char_boundary(end) {
+        end -= 1;
+    }
+    said[..end].to_owned()
 }

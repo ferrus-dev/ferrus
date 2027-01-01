@@ -312,7 +312,13 @@ async fn executor_workspace_starts_from_unborn_git_project() {
     );
 
     tokio::fs::remove_file(baseline_metadata_dir).await.unwrap();
+    // What Windows leaves of a worktree when a program has one of its files open. It is inside of another
+    // repository here.
+    let leftover = worktrees_dir.join("t-unborn/open/app.exe");
+    std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+    std::fs::write(&leftover, "").unwrap();
     let workspace = prepare_executor_workspace("t-unborn").await.unwrap();
+    assert!(!leftover.exists());
 
     assert!(workspace.baseline_tree.is_some());
     assert_eq!(
@@ -408,6 +414,21 @@ async fn executor_workspace_starts_from_unborn_git_project() {
         "uncommitted project file\n"
     );
     assert!(executor_workspace_baseline_path(&data_dir, "t-unborn").exists());
+
+    // With a baseline the folder can have the only copy of somebody's work.
+    let rebuilt = rebuilt_workspace.workspace_dir;
+    std::fs::remove_file(rebuilt.join(".git")).unwrap();
+    let refusal = prepare_executor_workspace("t-unborn").await.unwrap_err();
+    assert!(
+        refusal.to_string().contains("Move the folder away"),
+        "{refusal}"
+    );
+    assert!(rebuilt.join("seed.txt").exists());
+
+    // Git still knows the worktree whose folder is gone.
+    std::fs::rename(&rebuilt, worktrees_dir.join("kept")).unwrap();
+    prepare_executor_workspace("t-unborn").await.unwrap();
+    assert!(rebuilt.join("seed.txt").exists());
 
     std::env::set_current_dir(previous).unwrap();
 }

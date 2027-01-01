@@ -88,7 +88,7 @@ pub(crate) async fn spec_base(
             .into_iter()
             .map(|(task_id, _)| task_id)
             .collect();
-        let connection = open_runtime_database(&database_path)?;
+        let connection = open_runtime_database_for_read(&database_path)?;
         match first_baseline(&connection, &delivered)? {
             Some(tree) => tree_of(&root, &tree),
             None => Ok(None),
@@ -247,7 +247,7 @@ pub(crate) async fn save_spec_review(
 pub(crate) async fn spec_reviews() -> Result<Vec<SpecReview>> {
     let database_path = current_database_path().await?;
     tokio::task::spawn_blocking(move || {
-        let connection = open_runtime_database(&database_path)?;
+        let connection = open_runtime_database_for_read(&database_path)?;
         let mut statement = connection.prepare(
             "SELECT type, created_at, run_id, json_extract(payload_json, '$.spec_path'), \
                     json_extract(payload_json, '$.report'), \

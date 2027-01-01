@@ -529,30 +529,55 @@ pub async fn record_task_integration_failed_best_effort(
 
 /// End a submission that the host could not integrate. Nothing the Executor does would change that.
 pub(crate) async fn record_task_acceptance_failed(task_id: &str, reason: &str) -> Result<()> {
+    fail_task(task_id, reason, "task_acceptance_failed", |status| {
+        status == TaskStatus::Reviewing
+    })
+    .await
+}
+
+/// No Executor could be started on a task. Its last session, if it had one, has ended.
+pub(crate) async fn record_task_start_failed(task_id: &str, reason: &str) -> Result<()> {
+    fail_task(task_id, reason, "task_start_failed", |status| {
+        !status.is_terminal() && status != TaskStatus::Reviewing
+    })
+    .await
+}
+
+/// Fail a task with a reason in words, unless it has another status by now.
+async fn fail_task(
+    task_id: &str,
+    reason: &str,
+    event: &'static str,
+    may_fail: fn(TaskStatus) -> bool,
+) -> Result<()> {
     let database_path = current_database_path().await?;
     let task_id = task_id.to_string();
     let reason = reason.to_string();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut connection = open_runtime_database(&database_path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status: String = transaction.query_row(
+            "SELECT status FROM tasks WHERE id = ?1",
+            [&task_id],
+            |row| row.get(0),
+        )?;
+        if !status.parse().is_ok_and(may_fail) {
+            return Ok(());
+        }
+
         transaction.execute(
             r#"
             UPDATE tasks
             SET status = ?1, failure_reason = ?2,
                 claimed_by = NULL, lease_until = NULL, last_heartbeat = NULL
-            WHERE id = ?3 AND status = ?4
+            WHERE id = ?3
             "#,
-            params![
-                TaskStatus::Failed.as_str(),
-                reason,
-                task_id,
-                TaskStatus::Reviewing.as_str()
-            ],
+            params![TaskStatus::Failed.as_str(), reason, task_id],
         )?;
         insert_event_in_transaction(
             &transaction,
             None,
-            "task_acceptance_failed",
+            event,
             &serde_json::json!({"task_id": task_id, "failure_reason": reason}),
         )?;
         transaction.commit()?;

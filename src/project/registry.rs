@@ -622,7 +622,7 @@ pub async fn list_tasks_for_spec(spec_path: &str) -> Result<Vec<TaskRecord>> {
     let database_path = current_database_path().await?;
     let spec_path = spec_path.to_string();
     tokio::task::spawn_blocking(move || -> Result<Vec<TaskRecord>> {
-        let connection = open_runtime_database(&database_path)?;
+        let connection = open_runtime_database_for_read(&database_path)?;
         let mut statement = connection.prepare(
             r#"
             SELECT id, path, spec_path, milestone_id, status, paused_status, claimed_by,

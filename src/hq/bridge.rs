@@ -17,6 +17,7 @@ use ferrus::bridge::{
     self as protocol, Answer, Command as Action, ConversationKind, Event, Level, ProjectState,
     Request,
 };
+use futures_util::future::BoxFuture;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
@@ -50,6 +51,8 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(2);
 struct Bridge {
     ctx: HqContext,
     output: io::Output,
+    /// What the window reads, one after another beside the loop: the last answer has to be the newest.
+    reads: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
     data_dir: PathBuf,
     root: PathBuf,
     shown: Option<transcript::Shown>,
@@ -83,12 +86,15 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
     let (display, mut messages) = mpsc::unbounded_channel();
     let (_, state_rx) = watch::channel(None);
     let changed = Arc::new(Notify::new());
+    let (reads, waiting) = mpsc::unbounded_channel();
+    tokio::spawn(read_in_order(waiting));
     let mut bridge = Bridge {
         ctx: HqContext::new(state_rx, Display(display), debug),
         code: code::Code::open(root.clone(), &registration.data_dir, output.clone()),
         suggestions: suggestions::Suggestions::new(root.clone(), registration.data_dir.clone()),
         sign_in: models::SignIn::default(),
         output,
+        reads,
         data_dir: registration.data_dir,
         root,
         shown: None,
@@ -106,6 +112,7 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
     bridge.unlock_ahead();
     // Each task has the checks. A review of every one costs more than it finds.
     bridge.ctx.reviews_tasks = false;
+    let prepared = bridge.ctx.worktrees.ready();
 
     let mut transcript_tick = interval(TRANSCRIPT_TICK);
     let mut state_tick = interval(STATE_TICK);
@@ -122,15 +129,24 @@ pub(crate) async fn run(debug: bool) -> Result<()> {
             _ = state_tick.tick() => bridge.refresh().await,
             () = changed.notified() => bridge.refresh().await,
             _ = schedule_tick.tick() => bridge.schedule().await,
+            () = prepared.notified() => bridge.schedule().await,
         }
     };
 
     tokio::join!(bridge.checks.stop(), bridge.git.stop(), bridge.code.stop());
     bridge.ctx.shutdown_all_headless().await;
+    bridge.ctx.finish_worktree().await;
     bridge.ctx.finish_acceptances().await;
     drop(bridge);
     writer.finish().await;
     result
+}
+
+async fn read_in_order(mut waiting: mpsc::UnboundedReceiver<BoxFuture<'static, ()>>) {
+    while let Some(read) = waiting.recv().await {
+        // In a task of its own, so that a panic does not end the others.
+        let _ = tokio::spawn(read).await;
+    }
 }
 
 fn interval(period: Duration) -> tokio::time::Interval {
@@ -187,8 +203,18 @@ impl Bridge {
             }
             Action::DeleteConversation { run_id } => self.delete_conversation(&run_id).await,
             Action::SaveDraft { run_id, draft_id } => self.save_draft(&run_id, draft_id),
-            Action::ListSpecs => specs::list().await.map(|specs| Answer::Specs { specs }),
-            Action::ReadSpec { path } => specs::read(&path).await.map(|spec| Answer::Spec { spec }),
+            Action::ListSpecs => {
+                return self.read(id, async {
+                    let specs = specs::list().await?;
+                    Ok(Answer::Specs { specs })
+                });
+            }
+            Action::ReadSpec { path } => {
+                return self.read(id, async move {
+                    let spec = specs::read(&path).await?;
+                    Ok(Answer::Spec { spec })
+                });
+            }
             Action::ReadSpecTemplate => specs::template()
                 .await
                 .map(|text| Answer::SpecTemplate { text }),
@@ -200,9 +226,13 @@ impl Bridge {
                     .await
                     .map(|_| Answer::Done)
             }
-            Action::ReadTask { task_id } => project::task_details(&task_id, &self.data_dir)
-                .await
-                .map(|task| Answer::Task { task }),
+            Action::ReadTask { task_id } => {
+                let data_dir = self.data_dir.clone();
+                return self.read(id, async move {
+                    let task = project::task_details(&task_id, &data_dir).await?;
+                    Ok(Answer::Task { task })
+                });
+            }
             Action::ReadUsage { of } => {
                 let report = self.usage.clone().report(of, self.data_dir.clone());
                 return self.spawn(id, async move {
@@ -210,9 +240,13 @@ impl Bridge {
                     Ok(Answer::Usage { usage })
                 });
             }
-            Action::ReadReview { id } => specs::review(&id, &self.data_dir)
-                .await
-                .map(|review| Answer::Review { review }),
+            Action::ReadReview { id: review } => {
+                let data_dir = self.data_dir.clone();
+                return self.read(id, async move {
+                    let review = specs::review(&review, &data_dir).await?;
+                    Ok(Answer::Review { review })
+                });
+            }
             Action::ReadCurrentChanges { of } => {
                 let (root, data_dir) = (self.root.clone(), self.data_dir.clone());
                 return self.spawn(
@@ -533,6 +567,19 @@ impl Bridge {
         None
     }
 
+    /// The window waits for what it shows, and the loop can be busy for long.
+    fn read(
+        &self,
+        id: u64,
+        work: impl Future<Output = Result<Answer>> + Send + 'static,
+    ) -> Option<Result<Answer>> {
+        let output = self.output.clone();
+        let read = async move { output.reply(id, work.await) };
+        let sent = self.reads.send(Box::pin(read));
+        sent.err()
+            .map(|_| Err(anyhow::anyhow!("The project is being closed")))
+    }
+
     /// The answer comes when Git is done.
     fn use_git(&mut self, id: u64, order: git::Order) -> Option<Result<Answer>> {
         let (output, changed) = (self.output.clone(), self.changed.clone());
@@ -755,6 +802,7 @@ impl Bridge {
             reconcile_agent_pids().await;
             self.ctx.seed_completed_task_announcements().await?;
             self.ctx.nano_paused_tasks.clear();
+            self.ctx.worktrees.forget_failures();
         }
 
         self.queue_running = running;
@@ -790,9 +838,10 @@ impl Bridge {
         self.report_exits().await;
         self.ctx.reap_exited_headless().await;
         // A task that begins copies the files of the project. They are not to change meanwhile.
+        // While its worktree is being made there is no other round.
         if self.queue_running
-            && let Some(_files) = self.git.files()
-            && let Err(error) = self.ctx.reconcile_runtime_schedule().await
+            && let Some(files) = self.git.files()
+            && let Err(error) = self.ctx.reconcile_beside(files).await
         {
             // Stop instead of repeating the same failure every two seconds.
             self.queue_running = false;

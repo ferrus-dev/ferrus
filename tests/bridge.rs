@@ -782,6 +782,8 @@ mod checks_tests;
 mod code_tests;
 #[path = "bridge/comments.rs"]
 mod comments_tests;
+#[path = "bridge/dispatch.rs"]
+mod dispatch_tests;
 #[path = "bridge/git.rs"]
 mod git_tests;
 #[path = "bridge/models.rs"]

@@ -219,6 +219,9 @@ submission.
   present files in its copy, and merges its work with them.
 - If Ferrus itself cannot take the changes over, the task fails and says why. The work stays in its
   worktree.
+- If Ferrus cannot copy your files for a task, or cannot start Nano on it, it tries three times while other
+  tasks go on. Then the task fails with what Git said, for example the file that it cannot read, and you can
+  [start it again](#failed-tasks-and-conditions).
 - Build output does not become part of a task. Nano adds a directory that Git does not ignore to the
   `.gitignore` of the project, which you see among the changes, when it is marked as a cache (as the
   `target` of Cargo is), a Python virtual environment, `node_modules`, or `__pycache__`. Such directories

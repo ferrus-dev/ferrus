@@ -190,7 +190,7 @@ impl HqContext {
         let answered_tasks = answered_consultation_tasks(tasks).await?;
         let mut spawn_tasks = Vec::new();
         for task in answered_tasks {
-            if self.nano_paused_tasks.contains(&task.id) {
+            if self.nano_paused_tasks.contains(&task.id) || self.worktrees.is_resting(&task.id) {
                 continue;
             }
 
@@ -213,6 +213,10 @@ impl HqContext {
         let mut spawned = 0usize;
         let mut spawn_error = None;
         for (task, name) in spawn_tasks {
+            if self.worktrees.is_busy() {
+                break;
+            }
+
             let index = u32::try_from(spawned + 1).context("Executor index exceeds u32 range")?;
             match self
                 .spawn_headless_executor_for_task(
@@ -232,9 +236,10 @@ impl HqContext {
         }
 
         if let Some(err) = spawn_error {
-            self.display.error(format!(
-                "Could not resume more consultation executors after starting {spawned} task(s): {err}",
-            ));
+            let text = format!(
+                "Could not resume more consultation executors after starting {spawned} task(s)"
+            );
+            self.report_start_error(&text, err)?;
         }
 
         Ok(spawned)
@@ -258,7 +263,9 @@ impl HqContext {
 
         for waiter in waiters {
             if waiter.awaiting_human_by.starts_with(ROLE_EXECUTOR)
-                && self.nano_paused_tasks.contains(&waiter.task_id)
+                && (self.nano_paused_tasks.contains(&waiter.task_id)
+                    || self.worktrees.is_resting(&waiter.task_id)
+                    || self.worktrees.is_busy())
             {
                 continue;
             }
@@ -298,10 +305,11 @@ impl HqContext {
                     spawned += 1;
                 }
                 Err(err) => {
-                    self.display.error(format!(
-                        "Could not resume {} for answered task {}: {err}",
+                    let text = format!(
+                        "Could not resume {} for answered task {}",
                         waiter.awaiting_human_by, waiter.task_id
-                    ));
+                    );
+                    self.report_start_error(&text, err)?;
                 }
             }
         }
@@ -325,7 +333,6 @@ impl HqContext {
             return Ok(0);
         }
 
-        let max_parallel = executor_parallel_limit(max_parallel).await?;
         let mut ready_tasks = Vec::new();
         let ended = [TaskStatus::Complete, TaskStatus::Failed, TaskStatus::Reset];
         let is_first = |task: &TaskRecord| {
@@ -338,6 +345,7 @@ impl HqContext {
         for task in tasks.into_iter().filter(|task| {
             is_executor_ready_task_status(&task.status)
                 && !self.nano_paused_tasks.contains(&task.id)
+                && !self.worktrees.is_resting(&task.id)
                 && first.as_ref().is_none_or(|first| *first == task.id)
         }) {
             let expected_agent_id = self.executor_agent_id_for_task(&task.id)?;
@@ -351,6 +359,9 @@ impl HqContext {
             return Ok(0);
         }
 
+        // One that could not be started must not keep the others waiting.
+        ready_tasks.sort_by_key(|task| self.worktrees.failures(&task.id));
+        let max_parallel = executor_parallel_limit(max_parallel).await?;
         let running = self.occupied_executor_slots().await?;
         let slots = max_parallel.saturating_sub(running);
         if slots == 0 {
@@ -376,7 +387,7 @@ impl HqContext {
         });
 
         for task in spawn_tasks {
-            if spawned >= slots {
+            if spawned >= slots || self.worktrees.is_busy() {
                 break;
             }
 
@@ -405,9 +416,9 @@ impl HqContext {
         }
 
         if let Some(err) = spawn_error {
-            self.display.error(format!(
-                "Could not start more executor sessions after starting {spawned} task(s): {err}",
-            ));
+            let text =
+                format!("Could not start more executor sessions after starting {spawned} task(s)");
+            self.report_start_error(&text, err)?;
         }
 
         Ok(spawned)

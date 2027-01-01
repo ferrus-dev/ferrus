@@ -683,6 +683,7 @@ pub(crate) struct HqContext {
     /// Submissions the host is integrating, by task.
     acceptances: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
     stop_acceptances: crate::nano::tools::Cancellation,
+    worktrees: context::Worktrees,
 }
 
 mod context;
@@ -718,9 +719,7 @@ async fn executor_parallel_limit(configured: usize) -> Result<usize> {
         return Ok(1);
     }
 
-    let registration = crate::project::touch_current_project().await?;
-    let project_root = PathBuf::from(&registration.metadata.workspace_dir);
-    if git_is_work_tree(&project_root).await {
+    if git_is_work_tree(&crate::project::canonical_project_root().await?).await {
         Ok(configured)
     } else {
         Ok(1)
@@ -925,10 +924,9 @@ async fn latest_executor_workspace_for_task(
         return Ok(None);
     }
 
-    let registration = crate::project::touch_current_project().await?;
     Ok(Some(agent_manager::HeadlessWorkspace {
         workspace_dir,
-        project_root: PathBuf::from(registration.metadata.workspace_dir),
+        project_root: crate::project::canonical_project_root().await?,
     }))
 }
 

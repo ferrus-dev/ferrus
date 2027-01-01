@@ -123,6 +123,35 @@ fn captured_tree_preserves_the_real_index_and_is_an_empty_overlay() {
     assert_eq!(git(root, &["ls-files", "--stage"]), index_before);
 }
 
+/// "Git failed" leads nobody to the one file that it cannot read.
+#[test]
+fn a_snapshot_that_fails_says_what_git_says() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    initialize(root);
+    // Git refuses a repository without a commit in another one, on every system.
+    fs::create_dir(root.join("inner")).unwrap();
+    git(&root.join("inner"), &["init"]);
+    fs::write(root.join("inner/file"), "").unwrap();
+
+    let error = capture_worktree_tree(root).unwrap_err().to_string();
+    assert!(
+        error.starts_with("Git could not capture worktree paths: ") && error.contains("inner/"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_complaint_of_git_comes_without_its_remarks() {
+    let remark = "warning: in the working copy of 'a', LF will be replaced by CRLF\n";
+    let said = format!("Preparing worktree (detached HEAD 1)\n{remark}error: no b\n{remark}");
+    assert_eq!(git_complaint(said.as_bytes()), "error: no b");
+    assert_eq!(git_complaint(remark.as_bytes()), remark.trim());
+    assert_eq!(git_complaint(b" \n"), "");
+    let long = "\u{e9}".repeat(5000);
+    assert!(long.starts_with(&git_complaint(long.as_bytes())));
+}
+
 #[test]
 fn captured_untracked_files_are_compared_with_git_path_filters() {
     let directory = tempfile::tempdir().unwrap();

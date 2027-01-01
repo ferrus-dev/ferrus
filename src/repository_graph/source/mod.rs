@@ -52,7 +52,8 @@ pub use filesystem::FilesystemRepositorySource;
 pub use git::GitRepositorySource;
 pub use worktree::{
     GitWorktreeChange, GitWorktreeInventory, TaskOverlaySource, TaskWorktreeOverlay,
-    capture_worktree_tree, parse_git_tree_digest, pin_submitted_tree, release_submitted_tree_pin,
+    capture_worktree_tree, git_complaint, parse_git_tree_digest, pin_submitted_tree,
+    release_submitted_tree_pin,
 };
 
 #[derive(Debug, Error)]
@@ -71,6 +72,11 @@ pub enum SourceError {
     },
     #[error("Git repository discovery failed during {operation}")]
     GitCommand { operation: &'static str },
+    #[error("Git could not {operation}: {said}")]
+    GitRefused {
+        operation: &'static str,
+        said: String,
+    },
     #[error("repository source root is not the Git worktree root")]
     NotGitRoot,
     #[error("repository source does not match the requested repository identity")]
