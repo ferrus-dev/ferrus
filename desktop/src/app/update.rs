@@ -188,6 +188,8 @@ mod tests {
         cx: &'a mut TestAppContext,
     ) -> (Entity<Desktop>, &'a mut VisualTestContext) {
         cx.update(prepare);
+        // On Linux the window draws its questions itself. A test can only answer those of the system.
+        cx.update(|cx| cx.reset_prompt_builder());
         let mut desktop = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = desktop.insert(cx.new(|cx| Desktop::new(window, cx)));
