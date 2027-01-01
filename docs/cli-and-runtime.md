@@ -262,6 +262,7 @@ Ferrus deliberately separates repository-local artifacts from machine-local runt
 | `~/.ferrus/suggestions.toml` | The model for suggestions from older desktop builds. Read by projects without `models.sealed`. |
 | `~/.ferrus/vault.key` | The key of every `models.sealed`, where [no keyring](desktop.md#settings) has it. |
 | `~/.ferrus/vault.keyring` | On Linux and Windows, says that the keyring has that key. Empty. |
+| `~/.ferrus/window.json` | The size of the window of the desktop application. |
 | `.ferrus/hq.log` | HQ tracing output. |
 | `~/.ferrus/projects/<project-id>/archive/` | Archived completed specification artifacts. |
 

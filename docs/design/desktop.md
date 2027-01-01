@@ -318,6 +318,9 @@ in [Desktop application](../desktop.md).
   shows it.
 - On Wayland, and where the window manager draws no frame, `TitleBar` draws the buttons of the window. Its close
   button goes through `Desktop::may_close`, as the others do.
+- The size of the window is the only thing that the window saves itself (`desktop/src/app/size.rs`). It does so when
+  the size has stayed the same for a moment, since the system can end the application without a word. Where the
+  window was is not saved: Wayland does not tell.
 - `dev.ferrus.Ferrus` is the `app_id` of the window, and the name of the `.desktop` file that `install.sh` writes. A
   Linux desktop finds the icon of the window by it.
 - `desktop/src/tour.rs` drives the real window without a display and saves pictures of it. Use it to
