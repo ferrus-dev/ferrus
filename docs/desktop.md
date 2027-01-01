@@ -18,8 +18,21 @@ On Windows:
 & ([scriptblock]::Create((iwr https://ferrus.dev/cli/install.ps1 -useb).Content)) -Components desktop
 ```
 
-[Installation](installation.md#desktop-application) says where it goes and how to update it. Then add a
-[project](#projects), and choose a model in its [settings](#settings).
+[Installation](installation.md#desktop-application) says where it goes. Then add a [project](#projects), and choose
+a model in its [settings](#settings).
+
+### Updates
+
+When there is a newer release, the sidebar offers it. "Update" downloads and checks it while you go on working, and
+then Ferrus closes and opens again with the new version. If Nano is working, or you have text that is not saved or
+sent, it asks first. With "Later" the button becomes "Restart", for when it suits you. If you quit instead, the
+release is offered again at the next start.
+
+- Ferrus asks crates.io and GitHub for releases when it starts, and every four hours.
+- It updates only an application that the install script has put in its place, or a `Ferrus.app`. What you run with
+  Cargo is yours to build.
+- If the download fails, or the new version does not run on your computer, the present one stays and the window says
+  why.
 
 ### Build from source
 

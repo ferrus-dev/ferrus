@@ -16,6 +16,21 @@ in [Desktop application](../desktop.md).
 - `Ferrus.app` carries its own `ferrus`, since an application opened in Finder gets neither `FERRUS_BIN` nor
   a promise that the `ferrus` on the `PATH` has the bridge.
 
+## Updates
+
+- `ferrus desktop-update` looks for a release, with the check that HQ has (`src/update_check.rs`). The window has no
+  HTTP client. The crate is published before the application is built, so a release counts only once the checksum of
+  the application for this system is there. Its tag is `v` and the version.
+- `desktop/src/update.rs` has the install script of its own version in it, and runs that. There is no second way to
+  download, check, and unpack a release. The script puts it into `.ferrus-update` next to the application.
+- The new `ferrus` has to run and to name its version before anything is replaced: a release can need a newer
+  system.
+- The window and its `ferrus` have to be of one version. So both change places with the new ones at once, and only
+  when the window is about to end. Windows moves a program that runs, but not its folder, so there each file moves. If
+  a move fails, those before it are taken back.
+- GPUI opens the new application once this process has ended. That one deletes the old one in `.ferrus-previous`. On
+  Windows a bridge that still [finishes an integration](#protocol) keeps its program there until a later start.
+
 ## Protocol
 
 - One JSON object on each line: requests on stdin, events on stdout, diagnostics on stderr. A request

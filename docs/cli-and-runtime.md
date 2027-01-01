@@ -86,6 +86,9 @@ Native entry points that HQ launches itself: `run` for an Executor and `supervis
 Serves the project in the current directory to the [desktop application](desktop.md) as JSON lines on
 stdio. The application starts it; it is hidden from `--help`. Requires `bridge`.
 
+`ferrus desktop-update` is hidden too. It prints the release that the application can be updated to as JSON, or
+`null`. Requires `bridge` and `update-check`.
+
 ### Runtime inspection and recovery
 
 ```sh

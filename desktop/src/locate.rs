@@ -48,11 +48,24 @@ impl Ferrus {
         }
     }
 
+    /// Look for programs in this folder first.
+    #[cfg(all(
+        test,
+        any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"))
+    ))]
+    pub fn with_programs_of(mut self, folder: &Path) -> Self {
+        let others = std::env::split_paths(&self.path);
+        let folders = std::iter::once(folder.to_owned()).chain(others);
+        self.path = std::env::join_paths(folders).unwrap_or_default();
+        self
+    }
+
     pub fn command(&self, directory: &Path) -> Command {
         self.program_in(directory, self.program.as_ref())
     }
 
-    fn program_in(&self, directory: &Path, program: &OsStr) -> Command {
+    /// Another program, which finds what the user has installed.
+    pub fn program_in(&self, directory: &Path, program: &OsStr) -> Command {
         let mut command = Command::new(program);
         command.current_dir(directory).env("PATH", &self.path);
         for name in [
@@ -74,21 +87,32 @@ impl Ferrus {
         command
     }
 
-    /// The registered projects whose workspace still exists, the last opened first.
-    pub fn projects(&self) -> Result<Vec<ferrus::bridge::Project>> {
+    /// The release that the application can be updated to.
+    pub fn newer_release(&self) -> Result<Option<ferrus::bridge::Update>> {
+        let said = self.ask(&["desktop-update"])?;
+        serde_json::from_slice(&said).context(OLDER)
+    }
+
+    /// What a command that belongs to no project prints as JSON.
+    fn ask(&self, arguments: &[&str]) -> Result<Vec<u8>> {
         let directory = dirs::home_dir().context("There is no home directory")?;
         let output = self
             .command(&directory)
-            .args(["projects", "list", "--json"])
+            .args(arguments)
             .stdin(Stdio::null())
             .output()
             .with_context(|| format!("Cannot run {}", self.program.display()))?;
         if !output.status.success() {
             bail!("{}", explain(&output));
         }
+        Ok(output.stdout)
+    }
 
-        let mut projects: Vec<ferrus::bridge::Project> = serde_json::from_slice(&output.stdout)
-            .context("This ferrus is older than the desktop application. Update it.")?;
+    /// The registered projects whose workspace still exists, the last opened first.
+    pub fn projects(&self) -> Result<Vec<ferrus::bridge::Project>> {
+        let said = self.ask(&["projects", "list", "--json"])?;
+        let mut projects: Vec<ferrus::bridge::Project> =
+            serde_json::from_slice(&said).context(OLDER)?;
         for project in &mut projects {
             project.workspace = plain(&project.workspace).to_owned();
         }
@@ -166,6 +190,7 @@ fn explain(output: &Output) -> String {
     last_line(&error).unwrap_or_else(|| format!("ferrus ended with {}", output.status))
 }
 
+const OLDER: &str = "This ferrus is older than the desktop application. Update it.";
 pub const OUTDATED: &str = "This ferrus cannot serve the desktop application. Install a version built with the bridge feature.";
 
 /// What the argument parser says about a command or an option it does not know.

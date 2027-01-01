@@ -959,6 +959,12 @@ pub enum DraftOutcome {
     Failed { text: String },
 }
 
+/// A release that the desktop application can be updated to, as `ferrus desktop-update` prints it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    pub version: String,
+}
+
 /// A project of the machine-local registry, as `ferrus projects list --json` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {

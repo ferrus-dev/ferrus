@@ -787,6 +787,19 @@ mod desktop {
         assert!(entry.lines().any(|line| line == icon), "{entry}");
     }
 
+    /// The application does so when it updates itself.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_menu_can_be_left_alone() {
+        let mut fixture = fixture(EXECUTABLES);
+        fixture.env.insert("FERRUS_INSTALL_MENU", "0".into());
+        assert_success(&fixture.run(Some("desktop")));
+        assert!(fixture.destination.join(APP).exists());
+        assert!(!fixture.home.join(".local/share/applications").exists());
+        let menu = "roaming/Microsoft/Windows/Start Menu/Programs/Ferrus.lnk";
+        assert!(!fixture.home.join(menu).exists());
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_start_menu_has_the_application() {

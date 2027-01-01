@@ -500,7 +500,10 @@ main() {
         verify_app
         install_app
         if [ "$APP_NAME" != "Ferrus.app" ]; then
-            add_to_menu
+            # The application updates itself beside its place, where the menu is not to look for it.
+            if [ "${FERRUS_INSTALL_MENU:-1}" != "0" ]; then
+                add_to_menu
+            fi
             check_libraries
         fi
         print_app_success
