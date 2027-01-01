@@ -143,6 +143,8 @@ cargo audit      # cargo install cargo-audit
   against the [provider contract](../ferrus-nano/ferrus-nano-provider.md) before moving it.
 - A new Tree-sitter runtime or grammar changes `EXTRACTOR_VERSION` in
   `src/repository_graph/extractors/rust.rs`, so that indexed fragments are extracted again.
+- `crossterm` keeps `use-dev-tty`. Without it, text that arrives together with a resize of the terminal is not seen
+  until the next key.
 - `jsonschema` stays on the version `neva` uses, so that one copy is compiled.
 - `rusqlite` takes `&mut Connection` to install a progress handler. Bounded reads use
   `DeadlineConnection` (`src/sqlite_deadline.rs`) instead of installing their own.
