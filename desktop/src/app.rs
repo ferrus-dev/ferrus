@@ -13,9 +13,9 @@ use crate::{
 };
 use ferrus::bridge::{ConversationKind, Project};
 use gpui::{
-    Action, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FontWeight, KeyBinding,
-    Menu, MenuItem, PromptLevel, SharedString, Stateful, Subscription, Task, Window, WindowBounds,
-    WindowOptions, actions, div, img, prelude::*, px, size,
+    Action, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, KeyBinding, Menu,
+    MenuItem, PromptLevel, SharedString, Stateful, Subscription, Task, Window, WindowOptions,
+    actions, div, img, prelude::*, px,
 };
 use gpui_component::{
     Disableable, Icon, Root, Sizable, TitleBar,
@@ -27,11 +27,13 @@ use gpui_kit_assets::IconName;
 use std::{collections::HashMap, rc::Rc};
 
 mod add;
+mod size;
 mod update;
 mod worktrees;
 
 use crate::update::Installed;
 use add::Addition;
+use size::Kept;
 use update::Release;
 
 actions!(
@@ -96,10 +98,10 @@ pub fn start(cx: &mut App) {
     #[cfg(target_os = "macos")]
     crate::icon::show();
 
-    let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
+    let kept = Kept::find();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(820.), px(560.))),
+        window_bounds: Some(kept.bounds(cx)),
+        window_min_size: Some(size::SMALLEST),
         // Linux finds the icon of a window by the name of its `.desktop` file.
         app_id: Some("dev.ferrus.Ferrus".into()),
         titlebar: Some(gpui::TitlebarOptions {
@@ -112,6 +114,7 @@ pub fn start(cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         let desktop = cx.new(|cx| Desktop::new(window, cx));
         desktop.update(cx, |desktop, cx| {
+            desktop.kept = kept;
             desktop.update_in_place(Installed::find(), cx);
             desktop.reload(None, window, cx);
         });
@@ -145,7 +148,11 @@ pub struct Desktop {
     release: Option<Release>,
     /// Looks for releases, as long as the window is open.
     following: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    /// The size of the window, for the next start.
+    kept: Kept,
+    /// Waits until that size stays the same.
+    resizing: Option<Task<()>>,
+    _subscriptions: [Subscription; 4],
 }
 
 /// Why the window closes.
@@ -199,7 +206,13 @@ impl Desktop {
             installed: None,
             release: None,
             following: None,
+            kept: Kept::default(),
+            resizing: None,
             _subscriptions: [
+                cx.observe_window_bounds(window, |this, window, cx| this.resized(window, cx)),
+                cx.observe_window_visibility(window, |this, _, window, cx| {
+                    this.resized(window, cx)
+                }),
                 cx.observe_window_appearance(window, |_, window, cx| {
                     theme::apply(window.appearance(), cx);
                 }),
@@ -405,6 +418,7 @@ impl Desktop {
     }
 
     fn end(&mut self, way: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept.keep(window);
         match way {
             Leaving::Quit => cx.quit(),
             Leaving::Restart => self.restart_updated(window, cx),

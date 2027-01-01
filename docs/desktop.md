@@ -83,6 +83,8 @@ Projects stay connected after you switch to another one, and a dot marks those w
 
 ## Getting around
 
+The window opens with the size it had last time, and maximized or in full screen if it was.
+
 The buttons at the top left hide the sidebar and go back and forward through the pages you visited, over
 all open projects. The View menu has the same commands.
 
