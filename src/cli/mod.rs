@@ -101,6 +101,10 @@ enum Commands {
     #[cfg(feature = "bridge")]
     #[command(hide = true)]
     Bridge,
+    /// Print the release that the desktop application can be updated to as JSON, or null
+    #[cfg(all(feature = "bridge", feature = "update-check"))]
+    #[command(hide = true)]
+    DesktopUpdate,
     /// Build and inspect the optional local repository graph
     Graph {
         #[command(subcommand)]
@@ -151,6 +155,12 @@ impl Cli {
             }
             #[cfg(feature = "bridge")]
             Some(Commands::Bridge) => crate::hq::bridge::run(debug).await,
+            #[cfg(all(feature = "bridge", feature = "update-check"))]
+            Some(Commands::DesktopUpdate) => {
+                let update = crate::update_check::desktop_update().await?;
+                println!("{}", serde_json::to_string(&update)?);
+                Ok(())
+            }
             Some(Commands::Doctor) => commands::doctor::run().await,
             Some(Commands::Migrate) => commands::migrate::run().await,
             Some(Commands::Recover { dry_run, worktrees }) => {

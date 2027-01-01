@@ -135,6 +135,19 @@ impl Chat {
         cx.notify();
     }
 
+    /// Whether there is a message that was not sent.
+    pub fn has_draft(&self, cx: &App) -> bool {
+        !self.composer.read(cx).value().trim().is_empty()
+    }
+
+    /// A page without a bridge draws no input to type in.
+    #[cfg(test)]
+    pub fn write_draft(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let text = text.to_owned();
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+    }
+
     /// A refused message goes back to the input, before what was typed since.
     fn restore(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| {

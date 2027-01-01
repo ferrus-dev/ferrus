@@ -3,9 +3,14 @@
 use super::*;
 
 mod acceptance;
+// Only the bridge makes worktrees beside its other work.
+#[cfg_attr(not(feature = "bridge"), allow(dead_code))]
+mod dispatch;
 mod interaction;
 mod scheduling;
 mod specs;
+
+pub(super) use dispatch::Worktrees;
 
 impl HqContext {
     pub(super) fn new(
@@ -28,6 +33,7 @@ impl HqContext {
             reviews_tasks: true,
             acceptances: std::collections::HashMap::new(),
             stop_acceptances: Default::default(),
+            worktrees: Worktrees::default(),
         }
     }
 
@@ -342,104 +348,6 @@ impl HqContext {
         for name in exited {
             self.reap_headless(&name).await;
         }
-    }
-
-    pub(super) async fn spawn_headless_executor_for_task(
-        &mut self,
-        name: &str,
-        prompt: &str,
-        index: u32,
-        task_id: &str,
-    ) -> Result<()> {
-        self.spawn_executor_for_task_mode(name, prompt, index, task_id, false)
-            .await
-    }
-
-    pub(super) async fn spawn_executor_for_task_mode(
-        &mut self,
-        name: &str,
-        prompt: &str,
-        index: u32,
-        task_id: &str,
-        interactive: bool,
-    ) -> Result<()> {
-        if !self.prepare_headless_slot(name).await {
-            return Ok(());
-        }
-
-        let agent = std::sync::Arc::clone(
-            self.executor
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Executor agent is not configured"))?,
-        );
-        agent.validate_headless_launch(ROLE_EXECUTOR, DEFAULT_AGENT_INDEX)?;
-
-        // Gate the dispatch against the per-work-phase budget before committing
-        // to any setup. This bounds the respawn loop of a session that keeps
-        // exiting without reaching review. The counter itself is incremented
-        // only after the session actually starts (below), so a failed
-        // worktree/process setup does not burn the budget.
-        let max_dispatches = Config::load().await?.limits.max_executor_dispatches;
-        if let crate::project::ExecutorDispatchOutcome::LimitExceeded { dispatches } =
-            crate::project::enforce_executor_dispatch_limit(task_id, max_dispatches).await?
-        {
-            self.display.error(format!(
-                "Task {task_id} reached the executor dispatch limit ({dispatches}/{max_dispatches}) \
-                 for this work phase without reaching review.\n\nState is now Failed. Inspect with \
-                 /tasks; adjust limits.max_executor_dispatches or refine the task before retrying."
-            ));
-            return Ok(());
-        }
-
-        let workspace = prepare_executor_workspace(task_id).await?;
-        let _ = crate::repository_graph_runtime::schedule_task_baseline_pin(
-            task_id,
-            &workspace.workspace_dir,
-            workspace.baseline_tree.as_deref(),
-        )
-        .await;
-        let mut env = vec![
-            (ENV_AGENT_ID, name.to_string()),
-            (ENV_TASK_ID, task_id.to_string()),
-        ];
-        if let Some(baseline_tree) = workspace.baseline_tree.as_deref() {
-            env.push((ENV_BASELINE_TREE, baseline_tree.to_string()));
-        }
-
-        let workspace = Some(agent_manager::HeadlessWorkspace {
-            workspace_dir: workspace.workspace_dir.clone(),
-            project_root: workspace.project_root.clone(),
-        });
-        let handle = if interactive {
-            agent_manager::spawn_native_interactive_executor_with_env(
-                agent.as_ref(),
-                name,
-                index,
-                self.debug,
-                env,
-                workspace,
-            )
-            .await?
-        } else {
-            agent_manager::spawn_headless_executor_with_env(
-                agent.as_ref(),
-                name,
-                prompt,
-                index,
-                self.debug,
-                env,
-                workspace,
-            )
-            .await?
-        };
-        self.store_headless_handle(name, handle);
-
-        // The session is now running: account for this dispatch against the
-        // per-work-phase budget gated above. Done last so setup failures don't
-        // consume the budget.
-        let dispatches = crate::project::record_executor_dispatch(task_id).await?;
-        tracing::debug!(task_id, dispatches, max_dispatches, "executor dispatch");
-        Ok(())
     }
 
     pub(super) async fn resume(&mut self) -> Result<()> {

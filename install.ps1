@@ -349,7 +349,10 @@ try {
     Verify-Checksum
     if ($Components -eq "desktop") {
         Install-App
-        Add-ToStartMenu
+        # The application updates itself beside its place, where the menu is not to look for it.
+        if ($env:FERRUS_INSTALL_MENU -ne "0") {
+            Add-ToStartMenu
+        }
         Print-AppSuccess
     } else {
         $Binaries = @(Verify-ArchiveLayout)

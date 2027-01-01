@@ -312,6 +312,35 @@ fn terminal_long_replies_can_be_read_from_beginning_to_end() {
     fixture.assert_unregistered();
 }
 
+/// A signal that comes with the text must not hide it until the next key.
+#[test]
+fn terminal_keeps_what_is_typed_while_it_is_resized() {
+    let fixture = Fixture::new();
+    let provider = Provider::new(vec![answer("Ready")]);
+    fixture.configure(&provider.url, "");
+    let mut terminal =
+        Terminal::start(
+            fixture
+                .command("resized")
+                .args(["--interactive", "--prompt", "Hello"]),
+        );
+    terminal.wait_for(&fixture, "resized", |records| waiting_after(records, 1));
+    let start = terminal.output.len();
+    for (round, letter) in ('a'..='z').cycle().take(130).enumerate() {
+        terminal.output.truncate(start);
+        terminal.resize(60 + round as u16 % 2, 12);
+        // It depends on the time between the two, so try some.
+        thread::sleep(Duration::from_micros(round as u64 % 13 * 20));
+        terminal.send(&[letter as u8]);
+        terminal.wait_for_display_since(&format!("> {letter}"), start);
+        terminal.send(b"\x7f");
+    }
+
+    terminal.send(b"\x03");
+    terminal.finish();
+    provider.finish();
+}
+
 #[test]
 fn terminal_cancellation_joins_owned_writers_before_exit() {
     let fixture = Fixture::new();

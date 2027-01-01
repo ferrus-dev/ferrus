@@ -38,6 +38,7 @@ mod theme;
 #[cfg(all(test, target_os = "macos"))]
 mod tour;
 mod ui;
+mod update;
 mod usage;
 mod workspace;
 mod write;

@@ -6,8 +6,7 @@ use super::{
     synchronize, uncommitted, worktrees,
 };
 use crate::{
-    hq::bridge::{SAVE_TIMEOUT, working_files},
-    nano::tools::Cancellation,
+    hq::bridge::working_files, nano::tools::Cancellation,
     server::tools::approve::CanonicalApprovalLock,
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -19,6 +18,8 @@ use std::{
 };
 use tokio::{sync::OwnedMutexGuard, task::JoinHandle};
 
+/// How long Git waits until the files are copied for a task that begins. On Windows that can take a while.
+const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often to look whether the files are changed.
 const LOOK: Duration = Duration::from_millis(50);
 
@@ -272,9 +273,21 @@ impl Job {
 
     /// Nobody else changes the files of the user while this is held.
     pub(super) async fn files(&self) -> Result<(OwnedMutexGuard<()>, CanonicalApprovalLock)> {
-        let alone = tokio::time::timeout(SAVE_TIMEOUT, self.files.clone().lock_owned()).await;
-        let alone = alone
-            .context("Ferrus is copying your files for a task. Try again when that is done.")?;
+        let alone = match self.files.clone().try_lock_owned() {
+            Ok(alone) => alone,
+            Err(_) => {
+                self.show(Some("Waiting for a task that copies your files".into()));
+                let copied = tokio::time::timeout(COPY_TIMEOUT, self.files.clone().lock_owned());
+                let alone = tokio::select! {
+                    () = self.stop.cancelled() => return Err(Stopped.into()),
+                    alone = copied => alone,
+                };
+                self.show(None);
+                alone.context(
+                    "Ferrus is copying your files for a task. Try again when that is done.",
+                )?
+            }
+        };
         let lock = working_files(&self.data_dir, "Try again when that is done.").await?;
         Ok((alone, lock))
     }

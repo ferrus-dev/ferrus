@@ -14,7 +14,7 @@ use crate::{
 use ferrus::bridge::{ConversationKind, Project};
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, Div, Entity, FontWeight, KeyBinding,
-    Menu, MenuItem, PromptLevel, SharedString, Stateful, Subscription, Window, WindowBounds,
+    Menu, MenuItem, PromptLevel, SharedString, Stateful, Subscription, Task, Window, WindowBounds,
     WindowOptions, actions, div, img, prelude::*, px, size,
 };
 use gpui_component::{
@@ -27,9 +27,12 @@ use gpui_kit_assets::IconName;
 use std::{collections::HashMap, rc::Rc};
 
 mod add;
+mod update;
 mod worktrees;
 
+use crate::update::Installed;
 use add::Addition;
+use update::Release;
 
 actions!(
     ferrus_desktop,
@@ -108,7 +111,10 @@ pub fn start(cx: &mut App) {
     };
     let opened = cx.open_window(options, |window, cx| {
         let desktop = cx.new(|cx| Desktop::new(window, cx));
-        desktop.update(cx, |desktop, cx| desktop.reload(None, window, cx));
+        desktop.update(cx, |desktop, cx| {
+            desktop.update_in_place(Installed::find(), cx);
+            desktop.reload(None, window, cx);
+        });
         cx.new(|cx| Root::new(desktop, window, cx))
     });
     cx.spawn(async move |_| {
@@ -134,7 +140,20 @@ pub struct Desktop {
     /// The question about quitting is on screen.
     asking: bool,
     problem: Option<SharedString>,
+    /// Where this application is, if it can be updated there.
+    installed: Option<Installed>,
+    release: Option<Release>,
+    /// Looks for releases, as long as the window is open.
+    following: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
+}
+
+/// Why the window closes.
+#[derive(Clone, Copy, PartialEq)]
+enum Leaving {
+    Quit,
+    /// The application was updated, and opens again.
+    Restart,
 }
 
 impl Desktop {
@@ -177,6 +196,9 @@ impl Desktop {
             loading: true,
             asking: false,
             problem: None,
+            installed: None,
+            release: None,
+            following: None,
             _subscriptions: [
                 cx.observe_window_appearance(window, |_, window, cx| {
                     theme::apply(window.appearance(), cx);
@@ -213,6 +235,7 @@ impl Desktop {
                 this.loading = false;
                 match result {
                     Ok((ferrus, projects)) => {
+                        this.follow_releases(ferrus.clone(), cx);
                         this.ferrus = Some(ferrus);
                         this.projects = keep_order(&this.projects, projects);
                         this.problem = None;
@@ -302,8 +325,13 @@ impl Desktop {
         self.opened.get(self.current.as_ref()?)
     }
 
-    /// Closing the window ends every bridge, and with it the agents that are working.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.leave(Leaving::Quit, window, cx)
+    }
+
+    /// Closing the window ends every bridge, and with it the agents that are working. The result is whether nothing
+    /// speaks against it. Otherwise the user is asked.
+    fn leave(&mut self, way: Leaving, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let working: Vec<_> = self
             .opened
             .values()
@@ -315,11 +343,14 @@ impl Desktop {
             .opened
             .values()
             .map(|workspace| workspace.read(cx))
-            .filter(|workspace| workspace.has_unsaved_text(cx))
+            .filter(|workspace| {
+                // A restart can come while the user is writing, when a download ends.
+                workspace.has_unsaved_text(cx) || way == Leaving::Restart && workspace.has_draft(cx)
+            })
             .map(|workspace| workspace.project.read(cx).info.name.clone())
             .collect();
         if working.is_empty() && unsaved.is_empty() {
-            cx.quit();
+            self.end(way, window, cx);
             return true;
         }
 
@@ -330,7 +361,11 @@ impl Desktop {
         let mut losses = Vec::new();
         if !working.is_empty() {
             losses.push(format!(
-                "Quitting stops Nano in: {}. Unfinished tasks stay in the queue.",
+                "{} stops Nano in: {}. Unfinished tasks stay in the queue.",
+                match way {
+                    Leaving::Quit => "Quitting",
+                    Leaving::Restart => "Restarting",
+                },
                 working.join(", ")
             ));
         }
@@ -341,28 +376,39 @@ impl Desktop {
             ));
         }
 
+        let (unsaved, answers) = match way {
+            Leaving::Quit => ("Quit without saving?", ["Quit", "Cancel"]),
+            Leaving::Restart => ("Restart without saving?", ["Restart", "Later"]),
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
             if working.is_empty() {
-                "Quit without saving?"
+                unsaved
             } else {
                 "Nano is still working"
             },
             Some(&losses.join("\n\n")),
-            &["Quit", "Cancel"],
+            &answers,
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            let quit = answer.await == Ok(0);
-            let _ = this.update(cx, |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let agreed = answer.await == Ok(0);
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
-                if quit {
-                    cx.quit();
+                if agreed {
+                    this.end(way, window, cx);
                 }
             });
         })
         .detach();
         false
+    }
+
+    fn end(&mut self, way: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+        match way {
+            Leaving::Quit => cx.quit(),
+            Leaving::Restart => self.restart_updated(window, cx),
+        }
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -428,6 +474,7 @@ impl Desktop {
                         ),
                 ),
             )
+            .children(self.release_card(cx))
             .into_any_element()
     }
 

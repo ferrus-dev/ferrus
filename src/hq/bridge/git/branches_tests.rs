@@ -265,11 +265,25 @@ async fn no_task_copies_the_files_while_git_changes_them() {
     drop(changing);
 
     let copying = work.files().unwrap();
-    let said = refusal(create(&job, "side", None).await);
-    assert!(said.starts_with("Ferrus is copying your files"), "{said}");
+    let stopped = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        job.stop.cancel();
+    };
+    let (created, ()) = tokio::join!(create(&job, "side", None), stopped);
+    assert!(created.unwrap_err().is::<Stopped>());
     assert_eq!(current(&repository), "main");
-    drop(copying);
-    create(&job, "side", None).await.unwrap();
+
+    // Git goes on by itself when the files are copied.
+    let job = Job {
+        stop: Cancellation::default(),
+        ..job
+    };
+    let copied = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(copying);
+    };
+    let (created, ()) = tokio::join!(create(&job, "side", None), copied);
+    created.unwrap();
 }
 
 #[cfg(unix)]

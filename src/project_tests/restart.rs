@@ -57,6 +57,31 @@ async fn a_failed_task_starts_again_with_whole_allowances() {
     teardown(previous);
 }
 
+/// A task is not taken back from whoever has changed it meanwhile.
+#[tokio::test]
+async fn a_task_that_cannot_begin_fails_with_its_reason() {
+    let _guard = crate::test_support::cwd_lock().lock().unwrap();
+    let (_dir, previous) = setup_project().await;
+    for status in [TaskStatus::Reviewing, TaskStatus::Complete] {
+        set("t-001", status, None).await;
+        record_task_start_failed("t-001", "No disk").await.unwrap();
+        assert_eq!(list_tasks().await.unwrap()[0].status, status.as_str());
+    }
+
+    set("t-001", TaskStatus::Pending, None).await;
+    record_task_start_failed("t-001", "No disk").await.unwrap();
+    let task = &list_tasks().await.unwrap()[0];
+    assert_eq!(task.status, "failed");
+    assert_eq!(task.failure_reason.as_deref(), Some("No disk"));
+    let event = &list_events(1, None).await.unwrap()[0];
+    assert_eq!(event.event_type, "task_start_failed");
+
+    restart_failed_task("t-001").await.unwrap();
+    assert_eq!(list_tasks().await.unwrap()[0].status, "pending");
+
+    teardown(previous);
+}
+
 #[tokio::test]
 async fn a_rejected_task_goes_on_from_its_review() {
     let _guard = crate::test_support::cwd_lock().lock().unwrap();

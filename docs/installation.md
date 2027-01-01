@@ -27,8 +27,9 @@ without one installs with a warning.
 | Variable | Effect |
 |---|---|
 | `FERRUS_INSTALL_DIR` | Destination. Default: `~/.local/bin`, or `%LOCALAPPDATA%\ferrus\bin` on Windows. For the desktop application, see [below](#desktop-application) |
-| `FERRUS_INSTALL_VERSION` | A release tag, such as `v0.7.0-alpha.3`. Default: the latest release |
+| `FERRUS_INSTALL_VERSION` | A release tag, such as `v0.7.1-alpha.1`. Default: the latest release |
 | `FERRUS_INSTALL_COMPONENTS` | `all` (default), `ferrus`, `nano`, or `desktop` |
+| `FERRUS_INSTALL_MENU` | `0` installs the desktop application without an entry in the menu of applications |
 
 ### Selecting one binary
 
@@ -65,7 +66,7 @@ This installs only the desktop application. It is not part of `all`.
 
 - `FERRUS_INSTALL_DIR` names another folder to put it in.
 - It has a `ferrus` of its own, so it needs no other installation, and changes none.
-- To update it, quit it and run the same command.
+- It [updates itself](desktop.md#updates). To do so by hand, quit it and run the same command.
 - On macOS it is not notarized by Apple. What the script downloads opens as it is. An archive that you download
   with a browser is blocked until you allow the application in System Settings, under Privacy & Security.
 - On Windows it has no certificate either. SmartScreen may warn about an archive that you download with a browser.

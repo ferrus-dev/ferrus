@@ -18,8 +18,21 @@ On Windows:
 & ([scriptblock]::Create((iwr https://ferrus.dev/cli/install.ps1 -useb).Content)) -Components desktop
 ```
 
-[Installation](installation.md#desktop-application) says where it goes and how to update it. Then add a
-[project](#projects), and choose a model in its [settings](#settings).
+[Installation](installation.md#desktop-application) says where it goes. Then add a [project](#projects), and choose
+a model in its [settings](#settings).
+
+### Updates
+
+When there is a newer release, the sidebar offers it. "Update" downloads and checks it while you go on working, and
+then Ferrus closes and opens again with the new version. If Nano is working, or you have text that is not saved or
+sent, it asks first. With "Later" the button becomes "Restart", for when it suits you. If you quit instead, the
+release is offered again at the next start.
+
+- Ferrus asks crates.io and GitHub for releases when it starts, and every four hours.
+- It updates only an application that the install script has put in its place, or a `Ferrus.app`. What you run with
+  Cargo is yours to build.
+- If the download fails, or the new version does not run on your computer, the present one stays and the window says
+  why.
 
 ### Build from source
 
@@ -219,6 +232,9 @@ submission.
   present files in its copy, and merges its work with them.
 - If Ferrus itself cannot take the changes over, the task fails and says why. The work stays in its
   worktree.
+- If Ferrus cannot copy your files for a task, or cannot start Nano on it, it tries three times while other
+  tasks go on. Then the task fails with what Git said, for example the file that it cannot read, and you can
+  [start it again](#failed-tasks-and-conditions).
 - Build output does not become part of a task. Nano adds a directory that Git does not ignore to the
   `.gitignore` of the project, which you see among the changes, when it is marked as a cache (as the
   `target` of Cargo is), a Python virtual environment, `node_modules`, or `__pycache__`. Such directories

@@ -15,7 +15,7 @@ use gpui_component::Root;
 use std::{sync::Arc, time::Duration};
 
 /// Follows a script: `click X Y`, `move X Y`, `drag X Y X Y`, `scroll X Y DY`, `type TEXT`, `key KEYS`,
-/// `add FOLDER`, `wait SECONDS`, `dark`, `light`, `shot NAME`, `quit`.
+/// `add FOLDER`, `offer VERSION`, `wait SECONDS`, `dark`, `light`, `shot NAME`, `quit`.
 #[test]
 #[ignore = "needs a GPU and FERRUS_TOUR, a file with the script"]
 fn tour() {
@@ -192,6 +192,10 @@ fn tour() {
                     });
                 })
                 .unwrap(),
+            "offer" => desktop.update(&mut cx, |desktop, cx| {
+                let version = rest.into();
+                desktop.offer(ferrus::bridge::Update { version }, cx);
+            }),
             "wait" => settle(&mut cx, numbers[0]),
             "dark" => cx.update(|cx| theme::apply(WindowAppearance::Dark, cx)),
             "light" => cx.update(|cx| theme::apply(WindowAppearance::Light, cx)),

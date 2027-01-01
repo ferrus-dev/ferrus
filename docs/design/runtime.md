@@ -23,6 +23,7 @@ consultation -> previous work state          /wait_for_consult
 active work or review -> awaiting_human      /ask_human
 awaiting_human -> previous state             /wait_for_answer
 working or reviewing -> failed               retry, review-cycle, or dispatch limit
+pending or working -> failed                 no Executor can be started, in the desktop application
 failed -> reset                              MCP /reset
 failed -> pending or addressing              the user starts it again, in the desktop application
 ```
@@ -66,6 +67,25 @@ HQ respawns a headless Executor that exits without submitting. `limits.max_execu
 - Check the gate before setup and increment only after the session starts, so failed worktree or
   process setup does not consume the budget.
 - Reset the counter when a fresh `/reject` starts an Addressing phase.
+
+## Starting an Executor
+
+An Executor gets a worktree with the files of the project, and then a process (`src/hq/context/dispatch.rs`).
+The worktree takes some twenty commands of Git. That is about a second on macOS, and much longer where a
+process starts slowly, as on Windows.
+
+- HQ waits for the worktree. The bridge of the desktop application makes it beside its loop, one at a time,
+  and starts the process in a later round of the scheduler.
+- No round begins while a worktree is being made: an integration would change the files that are being copied.
+- The preparation runs beside everything else, so it must not write what others read, such as `project.toml`
+  in the data of the project.
+- The bridge tries three times to start the Executor of a task. Others go first meanwhile. Then the task fails,
+  with the words of Git in its reason, and the user can [start it again](#starting-a-failed-task-again). HQ
+  cannot start a failed task again, so there the task stays and the error is shown.
+- An error that holds for each task, such as a missing model, stops the queue of the bridge and fails no task.
+- A folder in the place of a worktree that Git does not know as one is deleted, unless the task has a baseline.
+  Git leaves such a folder on Windows when it cannot delete a file that a program has open. With a baseline an
+  Executor may have worked there, so the folder stays and the user is told.
 
 ## Checks
 

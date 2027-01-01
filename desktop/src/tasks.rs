@@ -8,7 +8,9 @@ use crate::{
     ui,
 };
 use ferrus::bridge::{Command, ProjectState, Spec, Task};
-use gpui::{AnyElement, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px,
+};
 use gpui_component::{
     Disableable,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
@@ -54,6 +56,11 @@ impl Tasks {
             answers: HashMap::new(),
             adding: false,
         }
+    }
+
+    /// Whether there is a task that was not added.
+    pub fn has_draft(&self, cx: &App) -> bool {
+        !self.draft.read(cx).value().trim().is_empty()
     }
 
     fn keep_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {

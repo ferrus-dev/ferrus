@@ -342,6 +342,17 @@ impl Workspace {
             || self.review.unsaved(cx).next().is_some()
     }
 
+    #[cfg(test)]
+    pub fn write_draft(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let chat = self.chat.clone();
+        chat.update(cx, |chat, cx| chat.write_draft(text, window, cx));
+    }
+
+    /// Whether there is a message or a task that the user has not sent.
+    pub fn has_draft(&self, cx: &App) -> bool {
+        self.chat.read(cx).has_draft(cx) || self.tasks.read(cx).has_draft(cx)
+    }
+
     /// Take a conversation out of the list, or put it back.
     pub fn archive_chat(
         &mut self,
