@@ -280,7 +280,8 @@ in [Desktop application](../desktop.md).
   release. Older releases pass too, so a mistake there stays open to those who have a copy.
 - The keeper never replaces a key: files are sealed with it. A refusal, or no answer, makes `ferrus` ask the Keychain
   itself, as every other build does.
-- What this does not stop is a program that replaces the application, or shows a window that looks like it.
+- What this does not stop is a program that replaces the application, or shows a window that looks like it. Without
+  System Integrity Protection, macOS lets a library into a program with the hardened runtime too.
 - On Linux and Windows a keeper would not help. Their keyrings look at the user only, and any program of the user could
   ask them past it. It would have to be a service of another user.
 - On Linux and Windows the key stays where it was made: a `vault.key` is used as long as it is there, and
