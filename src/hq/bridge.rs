@@ -36,6 +36,7 @@ mod provider;
 mod replies;
 mod servers;
 mod sessions;
+mod settings;
 mod specs;
 mod suggestions;
 mod transcript;
@@ -425,8 +426,13 @@ impl Bridge {
 
                 restarted.map(|()| Answer::Done)
             }
-            Action::EnableGraph => project::enable_graph().await.map(|()| Answer::Done),
-            Action::SetParallelTasks { count } => project::set_parallel_tasks(count)
+            Action::SetLimit { limit, value } => settings::set_limit(limit, value)
+                .await
+                .map(|()| Answer::Done),
+            Action::SetGraph { switch, on } => {
+                settings::set_graph(switch, on).await.map(|()| Answer::Done)
+            }
+            Action::SetSpecDirectory { path } => settings::set_spec_directory(&path)
                 .await
                 .map(|()| Answer::Done),
             Action::ReadChecks => checks::read().await.map(|toml| Answer::Checks { toml }),

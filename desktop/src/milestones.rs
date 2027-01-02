@@ -1,7 +1,7 @@
 //! The milestones of a specification, with the tasks that work on them and the buttons to start more.
 
 use crate::{project::Project, tasks::OpenTask, theme::Colors, ui};
-use ferrus::bridge::{Command, Milestone, ProjectState, Task};
+use ferrus::bridge::{Command, GraphSwitch, Milestone, ProjectState, Task};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, SharedString, Stateful,
     Window, div, prelude::*, px,
@@ -273,10 +273,13 @@ pub fn setup<V: EventEmitter<OpenChecks>>(
             cx,
         ));
     }
-    if !state.graph_enabled {
+    if !state.graph.enabled {
         steps.push(step(
             "The repository graph helps Nano to find its way in a large project. It is off in ferrus.toml.",
-            ui::small_button("graph", "Turn on").on_click(order(Command::EnableGraph)),
+            ui::small_button("graph", "Turn on").on_click(order(Command::SetGraph {
+                switch: GraphSwitch::Enabled,
+                on: true,
+            })),
             cx,
         ));
     }

@@ -11,6 +11,7 @@ mod comments;
 mod extensions;
 mod git;
 mod models;
+mod settings;
 mod suggestions;
 
 pub use code::*;
@@ -18,10 +19,11 @@ pub use comments::*;
 pub use extensions::*;
 pub use git::*;
 pub use models::*;
+pub use settings::*;
 pub use suggestions::*;
 
 /// Both sides refuse to talk to another version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The longest request line, its newline included. A file that the user edits has up to 1 MiB, and
 /// a byte of it can take six here.
 pub const REQUEST_BYTES: usize = 8 * 1024 * 1024;
@@ -290,11 +292,19 @@ pub enum Command {
     RestartTask {
         task_id: String,
     },
-    /// Turn the repository graph on in `ferrus.toml`.
-    EnableGraph,
-    /// Have Nano work on this many tasks at the same time.
-    SetParallelTasks {
-        count: usize,
+    /// Change a number in `ferrus.toml`, within [`Limit::range`].
+    SetLimit {
+        limit: Limit,
+        value: u64,
+    },
+    /// Turn a part of the repository graph on or off in `ferrus.toml`.
+    SetGraph {
+        switch: GraphSwitch,
+        on: bool,
+    },
+    /// Have specifications in this folder of the project. Files do not move.
+    SetSpecDirectory {
+        path: String,
     },
     /// Read the `[checks]` table of `ferrus.toml`.
     ReadChecks,
@@ -563,12 +573,12 @@ pub struct ProjectState {
     pub head: Option<String>,
     pub git_work: Option<GitWork>,
     pub queue_running: bool,
-    /// The repository graph helps Nano to find code. Nothing depends on it.
-    pub graph_enabled: bool,
+    pub graph: Graph,
     /// Whether `ferrus.toml` has checks. Nothing else tests the work of a task.
     pub has_checks: bool,
-    /// How many tasks Nano may work on at the same time.
-    pub parallel_tasks: usize,
+    pub limits: Limits,
+    /// The folder of the specifications, as `ferrus.toml` has it.
+    pub spec_directory: String,
     /// The run of the checks that the user started last.
     pub check_run: Option<CheckRun>,
     /// The specification HQ works on now.

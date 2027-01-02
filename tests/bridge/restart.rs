@@ -100,7 +100,7 @@ fn a_failed_task_is_started_again_from_the_files_it_left() {
     let mut limits = setup(serve_model());
     limits.roles.session_requests = Some(1);
     let (project, mut bridge) = with_task(&limits);
-    bridge.call(Action::EnableGraph).unwrap();
+    bridge.call(GRAPH_ON).unwrap();
     let refusal = bridge.call(restart()).unwrap_err();
     assert!(refusal.contains("t-001 is pending"), "{refusal}");
 

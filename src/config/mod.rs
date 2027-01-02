@@ -205,6 +205,19 @@ impl HqRole {
     }
 }
 
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_check_retries: default_max_check_retries(),
+            max_review_cycles: default_max_review_cycles(),
+            max_feedback_lines: default_max_feedback_lines(),
+            wait_timeout_secs: default_wait_timeout_secs(),
+            max_parallel_tasks: default_max_parallel_tasks(),
+            max_executor_dispatches: default_max_executor_dispatches(),
+        }
+    }
+}
+
 impl Default for LeaseConfig {
     fn default() -> Self {
         Self {

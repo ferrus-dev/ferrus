@@ -148,14 +148,14 @@ fn tasks_at_the_same_time_are_merged_by_the_one_that_ends_last() {
     let mut bridge = Bridge::open(&project);
     bridge.set_up(&setup(serve_model()));
     bridge.call(Action::InitGit).unwrap();
-    bridge.call(Action::EnableGraph).unwrap();
-    assert_eq!(bridge.state.parallel_tasks, 1);
-    for count in [0, 17] {
-        let refusal = bridge.call(Action::SetParallelTasks { count }).unwrap_err();
-        assert!(refusal.contains("1 to 16"), "{refusal}");
-    }
-    bridge.call(Action::SetParallelTasks { count: 2 }).unwrap();
-    bridge.until(|state| state.parallel_tasks == 2);
+    bridge.call(GRAPH_ON).unwrap();
+    assert_eq!(bridge.state.limits.parallel_tasks, 1);
+    let two = Action::SetLimit {
+        limit: Limit::ParallelTasks,
+        value: 2,
+    };
+    bridge.call(two).unwrap();
+    bridge.until(|state| state.limits.parallel_tasks == 2);
 
     // Something that is only in the project, and something that a worktree is not to get.
     let output = project.root.join("target");

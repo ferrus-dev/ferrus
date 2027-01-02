@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "ferrus"
-version = "0.7.1-alpha.2"
+version = "0.7.1-alpha.3"
 dependencies = [
  "anyhow",
  "caseless",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "ferrus-desktop"
-version = "0.7.1-alpha.2"
+version = "0.7.1-alpha.3"
 dependencies = [
  "anyhow",
  "chrono",

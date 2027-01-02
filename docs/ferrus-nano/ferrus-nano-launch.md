@@ -12,7 +12,7 @@ Prebuilt release archives include `nano-openai` and `nano-mcp`. For a Cargo inst
 crates.io, select the alpha version explicitly:
 
 ```sh
-cargo install ferrus --version 0.7.1-alpha.2 --locked --profile dist --features nano-openai,nano-mcp
+cargo install ferrus --version 0.7.1-alpha.3 --locked --profile dist --features nano-openai,nano-mcp
 ```
 
 For a source build, use `cargo build --features nano-openai,nano-mcp` (or only `nano-openai` if
