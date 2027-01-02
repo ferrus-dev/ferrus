@@ -9,6 +9,18 @@ use std::{
     process::Child,
 };
 
+/// Runs the command, and ends with `OTHER_MODES` if the terminal has other modes after it.
+///
+/// It leaves out `PENDIN`, the 2 at the start of an `lflag` with eight digits. macOS sets that itself when raw mode
+/// ends, and clears it when a program next looks for input, which Nano may or may not do before it exits.
+const COMPARE_MODES: &str = r#"
+modes() { stty -g | sed 's/lflag=2\([0-9a-f]\{7\}\)/lflag=\1/; s/lflag=0*/lflag=/'; }
+before=$(modes); "$@"; result=$?; after=$(modes)
+[ "$before" = "$after" ] || exit 98
+exit "$result"
+"#;
+const OTHER_MODES: i32 = 98;
+
 struct Terminal {
     child: Child,
     master: File,
@@ -48,8 +60,10 @@ impl Terminal {
         // Keep the controlling session alive long enough to compare terminal modes
         // after Nano exits. macOS invalidates tcgetattr after its session leader dies.
         let mut launch = Command::new("/bin/sh");
-        launch.args(["-c", "before=$(stty -g); \"$@\"; result=$?; after=$(stty -g); [ \"$before\" = \"$after\" ] || exit 98; exit \"$result\"", "nano-terminal"])
-            .arg(command.get_program()).args(command.get_args());
+        launch
+            .args(["-c", COMPARE_MODES, "nano-terminal"])
+            .arg(command.get_program())
+            .args(command.get_args());
         for (key, value) in command.get_envs() {
             if let Some(value) = value {
                 launch.env(key, value);
@@ -180,6 +194,7 @@ impl Terminal {
         loop {
             self.drain();
             if let Some(status) = self.child.try_wait().unwrap() {
+                assert_ne!(status.code(), Some(OTHER_MODES), "Nano left other modes");
                 assert_eq!(status.success(), success, "{status:?}");
                 break;
             }
