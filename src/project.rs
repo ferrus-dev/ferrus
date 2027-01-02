@@ -488,6 +488,9 @@ use registry::{
     migrate_legacy_active_task, migrate_legacy_project_selection,
 };
 
+mod delete;
+pub use delete::delete_project;
+
 #[allow(dead_code)]
 mod graph;
 pub use graph::*;

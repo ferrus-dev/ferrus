@@ -1,6 +1,11 @@
 //! The conversations of a project in the sidebar, with the archived ones under them.
 
-use crate::{app::entry, theme::Colors, ui, workspace::Workspace};
+use crate::{
+    app::{entry, over_row},
+    theme::Colors,
+    ui,
+    workspace::Workspace,
+};
 use ferrus::bridge::{Conversation, ConversationKind};
 use gpui::{AnyElement, App, Entity, SharedString, div, prelude::*, px};
 use gpui_component::{
@@ -118,22 +123,8 @@ fn line(chat: &Conversation, active: bool, workspace: &Entity<Workspace>, cx: &A
             )
         })
         .child(
-            div()
-                .id("menu")
-                // Over the end of the title, which has little room as it is.
-                .absolute()
-                .right(px(6.))
-                .pl_1()
-                .bg(background)
-                // The menu belongs to the button: hiding one hides the other.
-                .when(!menu_open, |button| {
-                    button
-                        .invisible()
-                        .group_hover(id, |button| button.visible())
-                })
-                // The row opens the conversation.
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(menu(chat, workspace)),
+            // The title has little room as it is.
+            over_row(id, menu_open, background).child(menu(chat, workspace)),
         )
         .on_click(move |_, _, cx| {
             target.update(cx, |view, cx| view.open_chat(run_id.clone(), cx));

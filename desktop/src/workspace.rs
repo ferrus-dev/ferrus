@@ -205,7 +205,7 @@ impl Workspace {
                 let review = self.review.id().map(ToString::to_string);
                 review.map_or(View::Specs, View::Review)
             }
-            Page::Files => View::Files(self.files.read(cx).stay()),
+            Page::Files => View::Files(self.files.read(cx).stay(cx)),
             Page::Git => View::Git,
             Page::Commit => {
                 let commit = self.commit.as_ref();
@@ -346,6 +346,12 @@ impl Workspace {
     pub fn write_draft(&self, text: &str, window: &mut Window, cx: &mut App) {
         let chat = self.chat.clone();
         chat.update(cx, |chat, cx| chat.write_draft(text, window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn write_unsaved(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let write = self.write.clone();
+        write.update(cx, |write, cx| write.write_unsaved(text, window, cx));
     }
 
     /// Whether there is a message or a task that the user has not sent.

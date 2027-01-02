@@ -1,4 +1,4 @@
-//! List projects registered in the machine-local Ferrus registry.
+//! List the projects of the machine-local Ferrus registry, and delete one.
 
 use anyhow::Result;
 use clap::Subcommand;
@@ -13,12 +13,21 @@ pub enum ProjectsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Delete what Ferrus keeps about a project, for good. Its files stay.
+    ///
+    /// Nothing asks for confirmation: that is for the desktop application, which runs this.
+    #[command(hide = true)]
+    Delete { id: String },
 }
 
 pub async fn run(command: ProjectsCommand) -> Result<()> {
     match command {
         ProjectsCommand::List { json: false } => list().await,
         ProjectsCommand::List { json: true } => list_json().await,
+        ProjectsCommand::Delete { id } => {
+            println!("Deleted {}", project::delete_project(&id).await?);
+            Ok(())
+        }
     }
 }
 

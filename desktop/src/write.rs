@@ -85,6 +85,13 @@ impl WriteSpec {
             .update(cx, |editor, cx| editor.set_value(outline, window, cx));
     }
 
+    #[cfg(test)]
+    pub fn write_unsaved(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+    }
+
     /// Whether there is text of the user that is not saved.
     pub fn is_changed(&self, cx: &gpui::App) -> bool {
         is_changed(&self.editor.read(cx).value(), &self.outline)

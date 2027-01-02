@@ -204,6 +204,9 @@ impl Changes {
         let edit = cx
             .new(|cx| EditFile::new(project, path, language, line.unwrap_or(1), None, window, cx));
         let events = cx.subscribe_in(&edit, window, move |this, _, event, window, cx| {
+            if matches!(event, Edited::NotSaved) {
+                return;
+            }
             this.edit = None;
             if let Edited::Saved { line } = event {
                 ui::notify(Level::Success, "Saved in your files", window, cx);

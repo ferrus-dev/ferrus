@@ -15,7 +15,8 @@ use gpui_component::Root;
 use std::{sync::Arc, time::Duration};
 
 /// Follows a script: `click X Y`, `move X Y`, `drag X Y X Y`, `scroll X Y DY`, `type TEXT`, `key KEYS`,
-/// `add FOLDER`, `offer VERSION`, `wait SECONDS`, `dark`, `light`, `shot NAME`, `quit`.
+/// `menu X Y` for the other button, `do ACTION` for what is in the menus, `add FOLDER`, `offer VERSION`,
+/// `wait SECONDS`, `dark`, `light`, `shot NAME`, `quit`.
 #[test]
 #[ignore = "needs a GPU and FERRUS_TOUR, a file with the script"]
 fn tour() {
@@ -98,6 +99,27 @@ fn tour() {
                     }),
                 );
             }
+            "menu" => {
+                let (position, button) = (at(), MouseButton::Right);
+                let down = MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseDown(down));
+                let up = MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                send_event(&mut cx, window, PlatformInput::MouseUp(up));
+            }
+            "do" => cx.update(|cx| {
+                let action = cx.build_action(&format!("ferrus_desktop::{rest}"), None);
+                cx.dispatch_action(&*action.unwrap());
+            }),
             // On a link that the editor draws while the key is held.
             "follow" => {
                 let modifiers = cx.update(|cx| Modifiers::secondary_key(cx));
