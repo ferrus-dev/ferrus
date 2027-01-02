@@ -260,6 +260,13 @@ fn restyle(theme: &mut Theme, palette: &Palette, fonts: &[String]) {
     theme.scrollbar_thumb_hover = dim;
     theme.switch = border_strong;
     theme.switch_thumb = panel;
+    theme.tab_bar = background;
+    theme.tab = background;
+    theme.tab_foreground = dim;
+    theme.tab_active = panel;
+    theme.tab_active_foreground = bright;
+    theme.drop_target = accent.opacity(0.14);
+    theme.drag_border = accent.opacity(0.65);
     theme.title_bar = background;
     theme.title_bar_border = border;
     theme.window_border = border;

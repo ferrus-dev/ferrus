@@ -21,6 +21,8 @@ in [Desktop application](../desktop.md).
 - `ferrus desktop-update` looks for a release, with the check that HQ has (`src/update_check.rs`). The window has no
   HTTP client. The crate is published before the application is built, so a release counts only once the checksum of
   the application for this system is there. Its tag is `v` and the version.
+- What a look has found is good for an hour, so that several windows and starts do not ask again. Only the user, in
+  "About Ferrus", asks past that (`--fresh`).
 - `desktop/src/update.rs` has the install script of its own version in it, and runs that. There is no second way to
   download, check, and unpack a release. The script puts it into `.ferrus-update` next to the application.
 - The new `ferrus` has to run and to name its version before anything is replaced: a release can need a newer
@@ -203,6 +205,13 @@ in [Desktop application](../desktop.md).
 - The window has the bridge check a removal before it asks the user, and then ends the bridge of a project in that
   folder and waits until it is gone (`desktop/src/app/worktrees.rs`). It looks for that project among the open ones,
   not in the list of worktrees, which can be older.
+- A project is deleted by `ferrus projects delete` (`src/project/delete.rs`), not by its bridge, which would have to
+  delete the database that it has open. The window asks the user, ends the bridge, and waits until it is gone
+  (`desktop/src/app/close.rs`). The command refuses while the process of a run is alive, also one of HQ.
+- Deleting takes what is in `~/.ferrus/projects/<project-id>/`, the worktrees and refs that Git has for it, and the
+  `.ferrus` folder of the workspace when that names this project. What can be in the repository belongs to the user
+  and stays. `project.toml` goes last, so a project that could not be deleted whole is still listed and can be
+  deleted again.
 - The project state can be read without `ferrus.toml`, since the branch that is checked out may not have it.
 - The uncommitted files are compared through a copy of the index that also knows the new files
   (`src/hq/bridge/git/uncommitted.rs`). It writes nothing to the repository, and reads only the files that Git would
@@ -307,8 +316,15 @@ in [Desktop application](../desktop.md).
   server, and the bridge says whether it is the same.
 - New lines are indented as the others of the file (`desktop/src/indent.rs`). What a model suggests would not fit
   otherwise.
-- A page with a comment or a file that is not saved is kept when another one is opened (`desktop/src/held.rs`),
-  and quitting asks first.
+- The open files are tabs in a `DockArea` of gpui-component (`desktop/src/files/tabs.rs`), which draws them, moves
+  them, and splits the page. It uses only the center of the area. The area would close a tab without a question, so
+  its own button for that is off, and the tab has one that asks.
+- A file has one tab: an editor cannot be drawn twice, and two editors would have two texts. A file that is not on
+  screen is read again when its tab comes to the front.
+- A task or a review with a comment that is not sent is kept when another one is opened (`desktop/src/held.rs`), and
+  so are all tabs. Quitting asks first.
+- The Edit menu has the actions of the input fields themselves, so the one with the focus gets them. Only macOS shows
+  the menus. What is in no other place, such as "About Ferrus", needs a button on the other systems.
 - A long text folds through `desktop/src/fold.rs`, which measures it when it is drawn. A page keeps what is
   open, and a text that is only a little longer than the excerpt is shown whole.
 - A button that cannot be used has its reason in view where it is not obvious. A tooltip alone is not found.

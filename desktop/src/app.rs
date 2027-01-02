@@ -4,6 +4,7 @@ use crate::{
     assets::LOGO,
     assist::places::{FindUses, GoToDefinition},
     chats,
+    files::Files,
     history::{History, Place},
     locate::Ferrus,
     project::{self, ProjectEvent},
@@ -13,38 +14,55 @@ use crate::{
 };
 use ferrus::bridge::{ConversationKind, Project};
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, KeyBinding, Menu,
-    MenuItem, PromptLevel, SharedString, Stateful, Subscription, Task, Window, WindowOptions,
-    actions, div, img, prelude::*, px,
+    Action, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, KeyBinding, Menu,
+    MenuItem, OsAction, PromptLevel, SharedString, Stateful, Subscription, Task, Window,
+    WindowOptions, actions, div, img, prelude::*, px,
 };
 use gpui_component::{
-    Disableable, Icon, Root, Sizable, TitleBar,
+    Disableable, Icon, Placement, Root, Sizable, TitleBar,
     button::{Button, ButtonVariants},
-    input::ShowCompletions,
+    input::{Backspace, Copy, Cut, Paste, Redo, Search, SelectAll, ShowCompletions, Undo},
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
 };
 use gpui_kit_assets::IconName;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
+mod about;
 mod add;
+mod close;
 mod size;
 mod update;
 mod worktrees;
 
 use crate::update::Installed;
+use about::Look;
 use add::Addition;
 use size::Kept;
 use update::Release;
 
 actions!(
     ferrus_desktop,
-    [Quit, NewChat, ToggleSidebar, GoBack, GoForward]
+    [
+        About,
+        Quit,
+        NewChat,
+        ToggleSidebar,
+        CloseTab,
+        SplitRight,
+        SplitDown,
+        GoBack,
+        GoForward
+    ]
 );
 
 /// Room for the buttons macOS draws in the window.
 const WINDOW_BUTTONS: f32 = 86.;
-/// The panel and history buttons at the start of the top bar.
-const NAVIGATION_WIDTH: f32 = 88.;
+/// The panel and history buttons at the start of the top bar, and where there is no menu bar that of "About".
+const NAVIGATION_WIDTH: f32 = if cfg!(target_os = "macos") { 88. } else { 118. };
 /// Where a key is for the editor of files, and not for a line of text.
 const CODE: &str = "Input && mode == editor";
 
@@ -67,6 +85,8 @@ pub fn prepare(cx: &mut App) {
         KeyBinding::new("alt-escape", ShowCompletions, Some(CODE)),
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-[", GoBack, None),
         KeyBinding::new("cmd-]", GoForward, None),
     ]);
@@ -75,22 +95,49 @@ pub fn prepare(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("ctrl-\\", SplitRight, None),
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
     ]);
-    cx.set_menus(vec![
+    cx.set_menus(menus());
+}
+
+/// Only macOS shows them.
+fn menus() -> Vec<Menu> {
+    vec![
         Menu::new("Ferrus").items([
+            MenuItem::action("About Ferrus", About),
+            MenuItem::separator(),
             MenuItem::action("New Chat", NewChat),
             MenuItem::separator(),
             MenuItem::action("Quit Ferrus", Quit),
         ]),
+        // The actions of the text that has the focus. The system knows some of them, for its own dialogs.
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            // `Delete` takes what is after the cursor, and the menu would still show the key of this one.
+            MenuItem::action("Delete", Backspace),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find...", Search),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action("Split Right", SplitRight),
+            MenuItem::action("Split Down", SplitDown),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::separator(),
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
         ]),
-    ]);
+    ]
 }
 
 pub fn start(cx: &mut App) {
@@ -137,6 +184,10 @@ pub struct Desktop {
     /// Projects stay connected after another is chosen: their agents may be working.
     opened: HashMap<String, Entity<Workspace>>,
     current: Option<String>,
+    /// They are still listed until nothing of them is left.
+    deleting: HashSet<String>,
+    /// The project whose menu is open.
+    project_menu: Option<String>,
     history: History,
     sidebar_hidden: bool,
     loading: bool,
@@ -146,6 +197,8 @@ pub struct Desktop {
     /// Where this application is, if it can be updated there.
     installed: Option<Installed>,
     release: Option<Release>,
+    /// What came out when the user asked for a release.
+    look: Option<Look>,
     /// Looks for releases, as long as the window is open.
     following: Option<Task<()>>,
     /// The size of the window, for the next start.
@@ -173,6 +226,9 @@ impl Desktop {
         shortcut(window, cx, |this, _: &Quit, window, cx| {
             this.may_close(window, cx);
         });
+        shortcut(window, cx, |this, _: &About, window, cx| {
+            this.show_about(window, cx);
+        });
         shortcut(window, cx, |this, _: &NewChat, window, cx| {
             if let Some(workspace) = this.workspace().cloned() {
                 workspace.update(cx, |workspace, cx| {
@@ -183,6 +239,19 @@ impl Desktop {
         shortcut(window, cx, |this, _: &ToggleSidebar, _, cx| {
             this.sidebar_hidden = !this.sidebar_hidden;
             cx.notify();
+        });
+        shortcut(window, cx, |this, _: &CloseTab, window, cx| {
+            this.in_files(window, cx, Files::close_current);
+        });
+        shortcut(window, cx, |this, _: &SplitRight, window, cx| {
+            this.in_files(window, cx, |files, window, cx| {
+                files.split(Placement::Right, window, cx);
+            });
+        });
+        shortcut(window, cx, |this, _: &SplitDown, window, cx| {
+            this.in_files(window, cx, |files, window, cx| {
+                files.split(Placement::Bottom, window, cx);
+            });
         });
         shortcut(window, cx, |this, _: &GoBack, window, cx| {
             let place = this.history.back();
@@ -198,6 +267,8 @@ impl Desktop {
             projects: Vec::new(),
             opened: HashMap::new(),
             current: None,
+            deleting: HashSet::new(),
+            project_menu: None,
             history: History::default(),
             sidebar_hidden: false,
             loading: true,
@@ -205,6 +276,7 @@ impl Desktop {
             problem: None,
             installed: None,
             release: None,
+            look: None,
             following: None,
             kept: Kept::default(),
             resizing: None,
@@ -287,6 +359,9 @@ impl Desktop {
             return;
         };
         let id = info.id.clone();
+        if self.deleting.contains(&id) {
+            return;
+        }
         if !self.opened.contains_key(&id) {
             let project = cx.new(|cx| project::Project::open(info, ferrus, cx));
             let of = id.clone();
@@ -332,6 +407,20 @@ impl Desktop {
             self.current = Some(project);
         }
         cx.notify();
+    }
+
+    /// Do something with the files of the project, if their page is on screen.
+    fn in_files(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Files, &mut Window, &mut Context<Files>),
+    ) {
+        let workspace = self.workspace().map(|workspace| workspace.read(cx));
+        if let Some(workspace) = workspace.filter(|workspace| workspace.page == Page::Files) {
+            let files = workspace.files.clone();
+            files.update(cx, |files, cx| act(files, window, cx));
+        }
     }
 
     fn workspace(&self) -> Option<&Entity<Workspace>> {
@@ -498,8 +587,15 @@ impl Desktop {
         let opened = self.opened.get(&project.id);
         let working =
             opened.is_some_and(|workspace| workspace.read(cx).project.read(cx).is_working());
+        let deleting = self.deleting.contains(&project.id);
+        let place = match deleting {
+            true => "Deleting...".into(),
+            false => home_relative(&project.workspace),
+        };
         let info = project.clone();
         let row = entry(("project", index), current && opened.is_none(), cx)
+            .relative()
+            .group(project.id.clone())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(info.clone(), window, cx);
             }))
@@ -516,16 +612,13 @@ impl Desktop {
                             .child(project.name.clone()),
                     )
                     .when(!current, |names| {
-                        names.child(
-                            ui::hint(home_relative(&project.workspace), cx)
-                                .text_size(px(11.))
-                                .truncate(),
-                        )
+                        names.child(ui::hint(place, cx).text_size(px(11.)).truncate())
                     }),
             )
             .when(working, |row| {
                 row.child(ui::pulse(("project-pulse", index), cx))
-            });
+            })
+            .when(!deleting, |row| row.child(self.project_menu(project, cx)));
         let pages = opened
             .filter(|_| current)
             .map(|workspace| self.pages(workspace, cx));
@@ -536,6 +629,41 @@ impl Desktop {
             .child(row)
             .children(pages)
             .into_any_element()
+    }
+
+    /// What can be done with a project as a whole. The button appears under the pointer.
+    fn project_menu(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+        let (desktop, project) = (cx.entity(), project.clone());
+        let id = project.id.clone();
+        let opened = desktop.clone();
+        let menu = Button::new("project-menu")
+            .icon(Icon::new(IconName::Ellipsis))
+            .ghost()
+            .xsmall()
+            .dropdown_menu(move |menu, _, _| {
+                let (desktop, project) = (desktop.clone(), project.clone());
+                let delete = PopupMenuItem::new("Delete...").danger();
+                menu.item(delete.on_click(move |_, window, cx| {
+                    desktop.update(cx, |this, cx| {
+                        this.delete_project(project.clone(), window, cx);
+                    });
+                }))
+            });
+        let name = id.clone();
+        let menu = menu.on_open_change(move |open, _, cx| {
+            let id = open.then(|| id.clone());
+            opened.update(cx, |this, cx| {
+                this.project_menu = id;
+                cx.notify();
+            });
+        });
+        over_row(
+            name.clone(),
+            self.project_menu == Some(name),
+            cx.colors().hover,
+        )
+        .child(menu)
+        .into_any_element()
     }
 
     /// What the current project offers, under its name.
@@ -677,6 +805,14 @@ impl Desktop {
                     .disabled(!self.history.can_go_forward())
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(GoForward), cx)),
             )
+            // Only macOS shows the menus of the application.
+            .when(!cfg!(target_os = "macos"), |bar| {
+                bar.child(
+                    button("about", IconName::Info)
+                        .tooltip("About Ferrus")
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(About), cx)),
+                )
+            })
             .into_any_element()
     }
 
@@ -813,6 +949,22 @@ pub fn entry(id: impl Into<gpui::ElementId>, active: bool, cx: &App) -> Stateful
         .when(!active, |row| row.hover(|row| row.bg(colors.hover)))
 }
 
+/// Room for the menu of a line of the sidebar, over its end. It is there under the pointer, and as long as the menu is
+/// open: hiding one hides the other.
+pub fn over_row(row: impl Into<SharedString>, open: bool, background: Hsla) -> Stateful<Div> {
+    div()
+        .id("menu")
+        .absolute()
+        .right(px(6.))
+        .pl_1()
+        .bg(background)
+        .when(!open, |menu| {
+            menu.invisible().group_hover(row, |menu| menu.visible())
+        })
+        // The line itself can be clicked.
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
 /// Known projects stay where they are on screen, and new ones lead.
 fn keep_order(shown: &[Project], mut read: Vec<Project>) -> Vec<Project> {
     read.sort_by_key(|project| shown.iter().position(|known| known.id == project.id));
@@ -885,6 +1037,29 @@ mod tests {
             .map(|project| project.id)
             .collect();
         assert_eq!(ids, ["new", "a", "b"]);
+    }
+
+    /// The menu shows the first key of an action, in whatever context that is.
+    #[gpui::test]
+    fn the_keys_in_the_edit_menu_do_the_same_in_a_text(cx: &mut gpui::TestAppContext) {
+        cx.update(prepare);
+        let edit = menus().into_iter().find(|menu| menu.name == "Edit");
+        let text = [gpui::KeyContext::parse("Input").unwrap()];
+        cx.update(|cx| {
+            let keys = cx.key_bindings();
+            let keys = keys.borrow();
+            let mut count = 0;
+            for item in edit.unwrap().items {
+                let MenuItem::Action { name, action, .. } = item else {
+                    continue;
+                };
+                let shown = keys.bindings_for_action(action.as_ref()).next().unwrap();
+                let (found, _) = keys.bindings_for_input(shown.keystrokes(), &text);
+                assert!(found[0].action().partial_eq(action.as_ref()), "{name}");
+                count += 1;
+            }
+            assert_eq!(count, 8);
+        });
     }
 
     /// The window is the active one, as on a desktop: a click is handled while it is being updated.

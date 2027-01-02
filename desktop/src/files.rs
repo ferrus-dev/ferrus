@@ -1,4 +1,4 @@
-//! The files of the project: their tree, and the one that is read, edited, and commented on.
+//! The files of the project: their tree, and those that are read, edited, and commented on.
 
 use crate::{
     assist::{
@@ -8,7 +8,6 @@ use crate::{
     comments::Comments,
     edit::{EditFile, Edited},
     found::{FoundEvent, FoundList},
-    held::{Held, Unsaved},
     history::Stay,
     project::{Project, ask},
     theme::Colors,
@@ -16,11 +15,13 @@ use crate::{
 };
 use ferrus::bridge::{Answer, Command, Level, Subject, is_outside};
 use gpui::{
-    App, Context, Entity, ScrollStrategy, SharedString, Subscription, Window, div, prelude::*, px,
+    App, Context, Entity, Focusable, PromptLevel, ScrollStrategy, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::{
-    Icon, Sizable,
+    Icon, Placement, Sizable,
     diff::DiffFile,
+    dock::DockEvent,
     input::{Input, InputEvent, InputState, Position},
     list::ListItem,
     tree::{TreeEvent, TreeItem, TreeState, tree},
@@ -31,6 +32,10 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
+
+mod tabs;
+
+use tabs::{Tab, TabEvent, Tabs};
 
 const TREE_WIDTH: f32 = 270.;
 const INDENT: f32 = 14.;
@@ -50,7 +55,11 @@ pub struct Files {
     problem: Option<SharedString>,
     /// The folders that are open in the tree.
     expanded: HashSet<SharedString>,
-    files: Held<EditFile>,
+    tabs: Tabs,
+    /// The file that the user is in. Others can be on the screen beside it.
+    current: Option<Entity<Tab>>,
+    /// Those that are closed once they are saved.
+    closing: HashSet<SharedString>,
     /// The number of the stay in the file that is open, see [`Stay`].
     number: u64,
     /// Where the cursor was at the end of each stay.
@@ -65,18 +74,18 @@ pub struct Files {
 /// What changes files: another commit, and the tasks with how far they are.
 type Work = (Option<String>, Vec<(String, String)>);
 
-impl Unsaved for EditFile {
-    fn has_unsaved_text(&self, cx: &App) -> bool {
-        self.is_changed(cx)
-    }
-}
-
 impl Files {
     pub fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let comments = cx.new(|cx| Comments::new(project.clone(), Subject::Files, cx));
         let tree = cx.new(|cx| TreeState::new(cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
+        let tabs = Tabs::new(window, cx);
         let _events = vec![
+            cx.subscribe_in(&tabs.area, window, |this, _, event, window, cx| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    this.settle(window, cx);
+                }
+            }),
             cx.observe(&comments, |_, _, cx| cx.notify()),
             cx.observe_in(&project, window, |this, _, window, cx| {
                 if this.paths.is_some() && this.work(cx) != this.seen {
@@ -104,7 +113,9 @@ impl Files {
             cut: false,
             problem: None,
             expanded: HashSet::new(),
-            files: Held::default(),
+            tabs,
+            current: None,
+            closing: HashSet::new(),
             number: 0,
             left: BTreeMap::new(),
             found: None,
@@ -113,17 +124,21 @@ impl Files {
         }
     }
 
-    /// The file that is open, for the history.
-    pub fn stay(&self) -> Option<Stay> {
+    /// The file that the user is in, for the history.
+    pub fn stay(&self, cx: &App) -> Option<Stay> {
         Some(Stay {
-            path: self.files.id()?.to_string(),
+            path: self.path(cx)?.to_string(),
             number: self.number,
         })
     }
 
+    fn path<'a>(&self, cx: &'a App) -> Option<&'a SharedString> {
+        Some(self.current.as_ref()?.read(cx).path())
+    }
+
     /// Open the file of the history again, where the user was in it.
     pub fn return_to(&mut self, stay: &Stay, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stay().as_ref() != Some(stay) {
+        if self.stay(cx).as_ref() != Some(stay) {
             self.leave(cx);
             self.number = stay.number;
             let at = self.left.get(&stay.number).copied();
@@ -140,8 +155,8 @@ impl Files {
 
     /// Remember where the user was, for the way back.
     fn leave(&mut self, cx: &App) {
-        if let Some(file) = self.files.view() {
-            let at = file.read(cx).cursor(cx);
+        if let Some(tab) = &self.current {
+            let at = tab.read(cx).file.read(cx).cursor(cx);
             self.left.insert(self.number, at);
             if self.left.len() > STAYS {
                 self.left.pop_first();
@@ -152,10 +167,10 @@ impl Files {
     /// Go to the one definition of a name, or list the places where it is.
     pub fn arrive(&mut self, found: &Rc<Found>, window: &mut Window, cx: &mut Context<Self>) {
         let Place { path, at } = &found.from;
-        if let Some(file) = self.files.view()
-            && self.files.id() == Some(path)
-        {
+        if let Some(tab) = self.tabs.find(path, cx).cloned() {
+            self.enter(&tab, cx);
             // A click on a link does not move the cursor to it.
+            let file = tab.read(cx).file.clone();
             file.update(cx, |file, cx| file.go_to(*at, window, cx));
         }
         if let (What::Definitions, [place]) = (found.what, &*found.places) {
@@ -180,11 +195,13 @@ impl Files {
     }
 
     pub fn has_unsaved_text(&self, cx: &App) -> bool {
-        self.comments.read(cx).has_draft(cx) || self.files.unsaved(cx).next().is_some()
+        self.comments.read(cx).has_draft(cx) || self.unsaved_files(cx).next().is_some()
     }
 
     pub fn unsaved_files<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a SharedString> {
-        self.files.unsaved(cx)
+        let tabs = self.tabs.iter().map(|tab| tab.read(cx));
+        let unsaved = tabs.filter(|tab| tab.file.read(cx).is_changed(cx));
+        unsaved.map(Tab::path)
     }
 
     fn work(&self, cx: &App) -> Work {
@@ -234,7 +251,9 @@ impl Files {
                     Ok(_) => {}
                     Err(error) => ui::complain(error, window, cx),
                 }
-                if let Some(file) = this.files.view() {
+                // The others are read again when they come to the front.
+                for tab in this.tabs.shown(cx) {
+                    let file = tab.read(cx).file.clone();
                     file.update(cx, |file, cx| file.refresh(window, cx));
                 }
             },
@@ -259,7 +278,7 @@ impl Files {
 
     /// Mark the open file in the tree, which otherwise marks what was clicked last.
     fn mark(&self, cx: &mut Context<Self>) {
-        let id = self.files.id().cloned();
+        let id = self.path(cx).cloned();
         self.tree.update(cx, |tree, cx| {
             let index = id.and_then(|id| tree.index_of(&id));
             tree.set_selected_index(index, cx);
@@ -268,13 +287,14 @@ impl Files {
 
     /// Open the file that the user chose by its name.
     fn open(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.id().is_none_or(|open| open != path) {
+        if self.path(cx).is_none_or(|open| open != path) {
             self.leave(cx);
             self.number = next_stay();
             self.show(path, None, window, cx);
         }
     }
 
+    /// Bring a file to the front, in the tab that it has or in a new one beside that of the user.
     fn show(
         &mut self,
         path: &str,
@@ -282,51 +302,183 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.files.id().is_none_or(|open| open != path) {
-            self.hold(path, window, cx);
-        }
-        if let (Some(at), Some(file)) = (at, self.files.view()) {
+        let tab = match self.tabs.find(path, cx).cloned() {
+            Some(tab) => tab,
+            None => self.add(path, window, cx),
+        };
+        self.current = Some(tab.clone());
+        self.tabs.select(&tab, window, cx);
+        tab.focus_handle(cx).focus(window, cx);
+        if let Some(at) = at {
+            let file = tab.read(cx).file.clone();
             file.update(cx, |file, cx| file.go_to(at, window, cx));
         }
+        self.reveal(cx);
+    }
+
+    fn add(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tab> {
+        // Comments are only on files of the project.
+        let comments = (!is_outside(path)).then(|| self.comments.clone());
+        let project = self.project.clone();
+        let name = SharedString::from(path.to_owned());
+        let language = language(path);
+        let file = cx.new(|cx| EditFile::new(project, name, language, 1, comments, window, cx));
+        let tab = cx.new(|cx| Tab::new(file.clone(), window, cx));
+        let edited = tab.clone();
+        let events = vec![
+            cx.subscribe_in(&file, window, move |this, file, event, window, cx| {
+                let wanted = this.closing.remove(file.read(cx).path());
+                if matches!(event, Edited::Saved { .. }) {
+                    ui::notify(Level::Success, "Saved", window, cx);
+                    // The user may have gone on writing meanwhile.
+                    if wanted && !file.read(cx).is_changed(cx) {
+                        this.close(&edited, window, cx);
+                    }
+                }
+                cx.notify();
+            }),
+            // The tree marks files with unsaved text.
+            cx.observe(&file, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&tab, window, |this, tab, event, window, cx| match event {
+                TabEvent::Entered => this.enter(tab, cx),
+                TabEvent::Close => this.ask_to_close(vec![tab.clone()], window, cx),
+                TabEvent::CloseOthers => {
+                    this.ask_to_close(this.tabs.beside(tab, cx), window, cx);
+                }
+                TabEvent::Split(side) => this.tabs.split(tab, *side, window, cx),
+            }),
+        ];
+        let after = self.current.clone();
+        self.tabs
+            .add(tab.clone(), events, after.as_ref(), window, cx);
+        tab
+    }
+
+    /// The user is in this file now.
+    fn enter(&mut self, tab: &Entity<Tab>, cx: &mut Context<Self>) {
+        // What it says can come late, when the tab is closed already.
+        let is_open = self.tabs.iter().any(|open| open == tab);
+        if is_open && self.current.as_ref() != Some(tab) {
+            self.leave(cx);
+            self.number = next_stay();
+            self.current = Some(tab.clone());
+            self.reveal(cx);
+        }
+    }
+
+    /// Show the file of the user in the tree as well.
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.path(cx).cloned() {
+            self.tree.update(cx, |tree, cx| {
+                tree.reveal_item(&path, ScrollStrategy::Nearest, cx)
+            });
+        }
+        self.mark(cx);
         cx.notify();
     }
 
-    fn hold(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.comments
-            .update(cx, |comments, cx| comments.keep_draft(window, cx));
-        if let Some(file) = self.files.switch(path, cx) {
-            file.update(cx, |file, cx| file.follow(cx));
-        } else {
-            // Comments are only on files of the project.
-            let comments = (!is_outside(path)).then(|| self.comments.clone());
-            let project = self.project.clone();
-            let name = SharedString::from(path.to_owned());
-            let language = language(path);
-            let file = cx.new(|cx| EditFile::new(project, name, language, 1, comments, window, cx));
-            let events = vec![
-                cx.subscribe_in(&file, window, |_, _, event, window, cx| {
-                    if matches!(event, Edited::Saved { .. }) {
-                        ui::notify(Level::Success, "Saved", window, cx);
-                    }
-                    cx.notify();
-                }),
-                // The tree marks files with unsaved text.
-                cx.observe(&file, |_, _, cx| cx.notify()),
-            ];
-            self.files.show(path.to_owned(), file, events);
+    /// The tabs have moved, and another one can be where the user was.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.current.as_ref();
+        if let Some(over) = over.and_then(|tab| self.tabs.over(tab, cx)) {
+            self.enter(&over, cx);
         }
-        let id = SharedString::from(path.to_owned());
-        self.tree.update(cx, |tree, cx| {
-            tree.reveal_item(&id, ScrollStrategy::Nearest, cx)
+
+        let shown = self.tabs.shown(cx);
+        self.comments.update(cx, |comments, cx| {
+            // A comment that is being written is kept when it would go out of sight.
+            let is_shown = |path: &str| shown.iter().any(|tab| tab.read(cx).path() == path);
+            if comments.draft_path().is_some_and(|path| !is_shown(path)) {
+                comments.keep_draft(window, cx);
+            }
         });
-        self.mark(cx);
+        self.tabs.arrange(cx);
+        cx.notify();
+    }
+
+    /// Move the file of the user out of its tabs, to this side of them.
+    pub fn split(&mut self, side: Placement, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = &self.current {
+            self.tabs.split(tab, side, window, cx);
+        }
+    }
+
+    pub fn close_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.current.clone() {
+            self.ask_to_close(vec![tab], window, cx);
+        }
+    }
+
+    /// Close tabs, after a question about each that has text of the user. "Cancel" ends it.
+    fn ask_to_close(
+        &mut self,
+        mut tabs: Vec<Entity<Tab>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tabs.retain(|tab| {
+            let is_changed = tab.read(cx).file.read(cx).is_changed(cx);
+            if !is_changed {
+                self.close(tab, window, cx);
+            }
+            is_changed
+        });
+        if tabs.is_empty() {
+            return;
+        }
+
+        cx.spawn_in(window, async move |this, cx| {
+            for tab in tabs {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    let detail = format!("{}\n\nThey are lost if you do not.", tab.read(cx).path());
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Save your changes before closing?",
+                        Some(&detail),
+                        &["Save", "Don't save", "Cancel"],
+                        cx,
+                    )
+                });
+                let Ok(answer) = answer else {
+                    return;
+                };
+                let Ok(answer @ (0 | 1)) = answer.await else {
+                    return;
+                };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if answer == 1 {
+                        return this.close(&tab, window, cx);
+                    }
+                    let (file, path) = (tab.read(cx).file.clone(), tab.read(cx).path().clone());
+                    this.closing.insert(path);
+                    file.update(cx, |file, cx| file.save(window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn close(&mut self, tab: &Entity<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_current = self.current.as_ref() == Some(tab);
+        if is_current {
+            self.leave(cx);
+        }
+        let next = self.tabs.remove(tab, window, cx);
+        if is_current {
+            self.number = next_stay();
+            self.current = next;
+            if let Some(next) = &self.current {
+                next.focus_handle(cx).focus(window, cx);
+            }
+            self.reveal(cx);
+        }
     }
 
     fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.colors();
         let view = cx.entity().downgrade();
-        let open = self.files.id().cloned();
-        let unsaved: HashSet<_> = self.files.unsaved(cx).cloned().collect();
+        let open = self.path(cx).cloned();
+        let unsaved: HashSet<_> = self.unsaved_files(cx).cloned().collect();
         let comments = self.comments.clone();
         let is_search = !self.search.read(cx).value().trim().is_empty();
         tree(&self.tree, move |index, entry, _, _, cx| {
@@ -549,17 +701,17 @@ impl Render for Files {
             })
             .children(commented);
         let content = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let content = match self.files.view() {
-            Some(file) => content
-                .child(div().flex_1().min_h_0().child(file.clone()))
+        let content = match self.tabs.is_empty() {
+            false => content
+                .child(div().flex_1().min_h_0().child(self.tabs.area.clone()))
                 .children(self.found.as_ref().map(|(list, _)| list.clone())),
-            None => content.p_6().child(ui::hint(
+            true => content.p_6().child(ui::hint(
                 "Choose a file to read it, to change it, or to comment on its lines.",
                 cx,
             )),
         };
-        let how = match self.files.view() {
-            Some(file) if file.read(cx).is_outside() => {
+        let how = match &self.current {
+            Some(tab) if tab.read(cx).file.read(cx).is_outside() => {
                 "Comments are for the files of the project. The arrow at the top goes back."
             }
             Some(_) => {
@@ -581,6 +733,9 @@ impl Render for Files {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::{app::prepare, locate::Ferrus};
+    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_component::Root;
 
     fn paths() -> Vec<String> {
         ["README.md", "src/a.rs", "src/ui/button.rs", "tests/a.rs"]
@@ -625,5 +780,219 @@ mod tests {
         assert_eq!(&*language("src/a.rs"), "rust");
         assert_eq!(&*language("two words.py"), "python");
         assert_eq!(&*language("LICENSE"), "text");
+    }
+
+    /// The page of a project that has no bridge, so no file is read.
+    fn page(cx: &mut TestAppContext) -> (Entity<Files>, &mut VisualTestContext) {
+        cx.update(prepare);
+        // On Linux the window draws its questions itself. A test can only answer those of the system.
+        cx.update(|cx| cx.reset_prompt_builder());
+        let mut page = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let info = ferrus::bridge::Project {
+                id: "P-shop".into(),
+                name: "shop".into(),
+                workspace: "/work/shop".into(),
+                last_opened_at: None,
+                available: true,
+            };
+            let project = cx.new(|cx| Project::open(info, Ferrus::at("/no/ferrus".into()), cx));
+            let view = page.insert(cx.new(|cx| Files::new(project, window, cx)));
+            Root::new(view.clone(), window, cx)
+        });
+        (page.unwrap(), cx)
+    }
+
+    /// Open files as by clicks in the tree.
+    fn open(page: &Entity<Files>, paths: &[&str], cx: &mut VisualTestContext) {
+        for path in paths {
+            page.update_in(cx, |page, window, cx| page.open(path, window, cx));
+            cx.run_until_parked();
+        }
+    }
+
+    fn split(page: &Entity<Files>, side: Placement, cx: &mut VisualTestContext) {
+        page.update_in(cx, |page, window, cx| page.split(side, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn close(page: &Entity<Files>, cx: &mut VisualTestContext) {
+        page.update_in(cx, |page, window, cx| page.close_current(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn write(page: &Entity<Files>, path: &str, text: &str, cx: &mut VisualTestContext) {
+        page.update_in(cx, |page, window, cx| {
+            let file = page.tabs.find(path, cx).unwrap().read(cx).file.clone();
+            file.update(cx, |file, cx| file.write_unsaved(text, window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// The tabs of each group, with a star at the one in front, and the file that the user is in.
+    fn layout(page: &Entity<Files>, cx: &VisualTestContext) -> (Vec<String>, String) {
+        page.read_with(cx, |page, cx| {
+            let current = page.path(cx).map(ToString::to_string);
+            (page.tabs.layout(cx), current.unwrap_or_default())
+        })
+    }
+
+    #[gpui::test]
+    fn files_open_in_tabs_and_each_has_one(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs", "b.rs", "c.rs"], cx);
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["a.rs b.rs c.rs*".into()], "c.rs".into())
+        );
+        open(&page, &["a.rs"], cx);
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["a.rs* b.rs c.rs".into()], "a.rs".into())
+        );
+        // A new one comes beside that of the user.
+        open(&page, &["d.rs"], cx);
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["a.rs d.rs* b.rs c.rs".into()], "d.rs".into())
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_moves_beside_and_below_the_others(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs"], cx);
+        // Alone it has nothing to be beside of.
+        split(&page, Placement::Right, cx);
+        assert_eq!(layout(&page, cx).0, ["a.rs*"]);
+
+        open(&page, &["b.rs", "c.rs"], cx);
+        split(&page, Placement::Right, cx);
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["a.rs b.rs*".into(), "c.rs*".into()], "c.rs".into())
+        );
+        // In the group of the user, and the other one keeps what is in front.
+        open(&page, &["d.rs"], cx);
+        assert_eq!(layout(&page, cx).0, ["a.rs b.rs*", "c.rs d.rs*"]);
+        split(&page, Placement::Bottom, cx);
+        assert_eq!(layout(&page, cx).0, ["a.rs b.rs*", "c.rs*", "d.rs*"]);
+
+        // A file that is open is shown where it is.
+        open(&page, &["a.rs"], cx);
+        assert_eq!(
+            layout(&page, cx),
+            (
+                vec!["a.rs* b.rs".into(), "c.rs*".into(), "d.rs*".into()],
+                "a.rs".into()
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn the_next_tab_takes_the_place_of_a_closed_one(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs", "b.rs", "c.rs"], cx);
+        split(&page, Placement::Right, cx);
+        close(&page, cx);
+        let (groups, current) = layout(&page, cx);
+        assert_eq!((groups, &*current), (vec!["a.rs b.rs*".into()], "b.rs"));
+        close(&page, cx);
+        close(&page, cx);
+        assert_eq!(layout(&page, cx), (Vec::new(), String::new()));
+        // Nothing is left to close.
+        close(&page, cx);
+        open(&page, &["b.rs"], cx);
+        assert_eq!(layout(&page, cx), (vec!["b.rs*".into()], "b.rs".into()));
+    }
+
+    #[gpui::test]
+    fn the_way_back_opens_a_closed_file_again(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs", "b.rs"], cx);
+        let stay = page.read_with(cx, |page, cx| page.stay(cx)).unwrap();
+        close(&page, cx);
+        assert_eq!(layout(&page, cx).0, ["a.rs*"]);
+        page.update_in(cx, |page, window, cx| page.return_to(&stay, window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["a.rs b.rs*".into()], "b.rs".into())
+        );
+        let now = page.read_with(cx, |page, cx| page.stay(cx)).unwrap();
+        assert!(now == stay);
+    }
+
+    #[gpui::test]
+    fn text_that_is_not_saved_is_lost_only_when_the_user_says_so(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs", "b.rs"], cx);
+        write(&page, "b.rs", "text", cx);
+        page.read_with(cx, |page, cx| {
+            assert!(page.has_unsaved_text(cx));
+            let unsaved: Vec<_> = page.unsaved_files(cx).collect();
+            assert_eq!(unsaved, ["b.rs"]);
+        });
+
+        close(&page, cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(layout(&page, cx).0, ["a.rs b.rs*"]);
+
+        // Without a bridge nothing is saved, so the tab stays with its text.
+        close(&page, cx);
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert_eq!(layout(&page, cx).0, ["a.rs b.rs*"]);
+        page.read_with(cx, |page, cx| {
+            assert!(page.has_unsaved_text(cx) && page.closing.is_empty());
+        });
+
+        close(&page, cx);
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(layout(&page, cx).0, ["a.rs*"]);
+        assert!(!page.read_with(cx, |page, cx| page.has_unsaved_text(cx)));
+    }
+
+    #[gpui::test]
+    fn of_several_tabs_only_those_with_text_ask(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        open(&page, &["a.rs", "b.rs", "c.rs", "d.rs"], cx);
+        write(&page, "a.rs", "text", cx);
+        write(&page, "b.rs", "text", cx);
+        page.update_in(cx, |page, window, cx| {
+            let kept = page.current.clone().unwrap();
+            page.ask_to_close(page.tabs.beside(&kept, cx), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(layout(&page, cx).0, ["a.rs b.rs d.rs*"]);
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        assert_eq!(layout(&page, cx).0, ["b.rs d.rs*"]);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(
+            layout(&page, cx),
+            (vec!["b.rs d.rs*".into()], "d.rs".into())
+        );
+    }
+
+    #[gpui::test]
+    fn the_folder_tells_files_of_one_name_apart(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let folder = |path: &str, cx: &VisualTestContext| {
+            page.read_with(cx, |page, cx| {
+                let tab = page.tabs.find(path, cx).unwrap().read(cx);
+                tab.folder().map(ToString::to_string)
+            })
+        };
+        open(&page, &["src/ui/mod.rs", "src/app.rs"], cx);
+        assert_eq!(folder("src/ui/mod.rs", cx), None);
+        open(&page, &["src/app/mod.rs", "mod.rs"], cx);
+        assert_eq!(folder("src/ui/mod.rs", cx).as_deref(), Some("ui"));
+        assert_eq!(folder("src/app/mod.rs", cx).as_deref(), Some("app"));
+        assert_eq!(folder("mod.rs", cx).as_deref(), Some("./"));
+        assert_eq!(folder("src/app.rs", cx), None);
     }
 }

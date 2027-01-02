@@ -180,6 +180,11 @@ impl Comments {
         draft.is_some_and(|draft| !draft.input.read(cx).value().trim().is_empty())
     }
 
+    /// The file of the comment that is being written.
+    pub fn draft_path(&self) -> Option<&str> {
+        self.draft.as_ref().map(|draft| &*draft.comment.path)
+    }
+
     pub fn is_writing(&self, id: &str) -> bool {
         let draft = self.draft.as_ref();
         draft.is_some_and(|draft| draft.comment.id == id)

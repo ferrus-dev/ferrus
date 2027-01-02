@@ -29,6 +29,8 @@ sent, it asks first. With "Later" the button becomes "Restart", for when it suit
 release is offered again at the next start.
 
 - Ferrus asks crates.io and GitHub for releases when it starts, and every four hours.
+- **About Ferrus** shows the version you have and looks for a newer one at once, with "Check for updates". It is in
+  the Ferrus menu on macOS, and behind the "i" button at the top left on Linux and Windows.
 - It updates only an application that the install script has put in its place, or a `Ferrus.app`. What you run with
   Cargo is yours to build.
 - If the download fails, or the new version does not run on your computer, the present one stays and the window says
@@ -81,18 +83,30 @@ Opening a project only reads it. Nothing calls a model until you send a message 
 The page of a conversation and the settings only ask the server for its list of models.
 Projects stay connected after you switch to another one, and a dot marks those where Nano is working.
 
+"Delete..." in the menu of a project removes it from Ferrus for good. The menu is behind the "..." button, which
+appears under the pointer. The window asks first, since this cannot be undone.
+
+- What goes is what Ferrus keeps about the project: its chats, tasks, reviews, comments, and settings, with the keys
+  of its model providers, and the work of tasks that is not in the project yet.
+- The folder stays, with your files and their history in Git. So do the specifications, the skills for agents, and
+  `ferrus.toml`. You can add the folder again later, and it starts without the old chats and tasks.
+- A project where Nano is working, or where text of yours is not saved or sent, stays until that is done. The window
+  only knows what is open in it: end a `ferrus` that runs there in a terminal yourself.
+
 ## Getting around
 
 The window opens with the size it had last time, and maximized or in full screen if it was.
 
 The buttons at the top left hide the sidebar and go back and forward through the pages you visited, over
-all open projects. The View menu has the same commands.
+all open projects. The View menu has the same commands. On macOS the Edit menu has those for text, such as Undo,
+Copy, and Find. They work in every field, and the usual keys do the same on each system.
 
 | Action | macOS | Linux and Windows |
 |---|---|---|
 | Show or hide the sidebar | Cmd+B | Ctrl+B |
 | Back, forward | Cmd+[, Cmd+] | Alt+Left, Alt+Right |
 | New chat | Cmd+N | Ctrl+N |
+| [Split](#files) the files, close a file | Cmd+\\, Cmd+W | Ctrl+\\, Ctrl+W |
 | Go to the [definition](#definitions-and-uses) of a name | F12, or Cmd and a click | F12, or Ctrl and a click |
 | Find all uses of a name | Shift+F12 | Shift+F12 |
 | [Suggest names](#completions) at the cursor | Ctrl+Space, or Option+Esc | Ctrl+Space |
@@ -302,11 +316,21 @@ lines you were looking at. Save it with the button or with Cmd+S (Ctrl+S). Any o
 **Files** in the sidebar has the files of the project that Git does not ignore, as a tree and by their names.
 A file opens in an editor with highlighting and a search (Cmd+F, Ctrl+F), under the rules of [editing
 files](#editing-files). Tab and new lines indent as the file does. The page follows the work: when a task has
-changed the project, the tree and the open file are read again, but never over text you have not saved.
+changed the project, the tree and the open files are read again, but never over text you have not saved.
+
+Each file that you open gets a tab. Drag a tab to another place, into other tabs, or to an edge of the page, where
+it gets a part of the page for itself. "Split Right" and "Split Down" do the same, in the View menu on macOS and in
+the menu of a tab, behind "..." or the right mouse button. Drag the line between two parts to make one larger.
+
+- A file has one tab, so it cannot be in two parts at once. Choosing it in the tree goes to where it is open.
+- A tab alone in its part of the page cannot be split off. Open another file beside it first.
+- A dot in a tab marks text that is not saved. Closing such a tab asks whether to save it.
+- Tabs stay while you look at other pages, but not after you quit.
 
 To comment, put the cursor on a line or choose several, and press "Comment on line". The comments stand
-beside the text and stay at their lines while the file changes. If the lines themselves were rewritten, the
-comment says so and keeps its old number. You can comment on several files, and send all of it together:
+beside the text, or below it where the page is narrow, and stay at their lines while the file changes. If the
+lines themselves were rewritten, the comment says so and keeps its old number. You can comment on several files,
+and send all of it together:
 
 - **Ask the Supervisor** to have something explained or discussed. A task comes out of it only if you want
   something changed.

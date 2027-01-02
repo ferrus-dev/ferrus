@@ -14,11 +14,11 @@ use crate::{
 };
 use ferrus::bridge::{Answer, Command, Comment, Line, is_outside};
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, KeyDownEvent, PromptLevel, SharedString, Subscription,
-    Task, Window, div, prelude::*, px, relative,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, PromptLevel,
+    SharedString, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use gpui_component::{
-    Disableable, RopeExt,
+    Disableable, ElementExt, RopeExt,
     input::{
         Editor, EditorState, Enter, Escape, IndentInline, InputEvent, LineDecoration,
         LineDecorationProvider, MoveDown, MoveUp, Position,
@@ -29,6 +29,9 @@ use std::{ops::Range, rc::Rc, time::Duration};
 
 /// Of the comments beside the text.
 const PANEL_WIDTH: f32 = 330.;
+/// With less room than this, such as in half of a split page, the bar says only what the tab does not,
+/// and the comments stand below the text.
+const NARROW: f32 = 560.;
 /// Lines after the place that is shown.
 const BELOW: u32 = 12;
 /// Until the editor has drawn them.
@@ -48,6 +51,7 @@ pub struct EditFile {
     wanted: Option<Position>,
     _scroll: Task<()>,
     saving: bool,
+    is_narrow: bool,
     problem: Option<SharedString>,
     _changes: Vec<Subscription>,
 }
@@ -57,11 +61,19 @@ pub enum Edited {
         /// Where the cursor was, counted from one.
         line: usize,
     },
+    /// What the user wrote is not in the file, and the page says why.
+    NotSaved,
     /// The user is done with the file.
     Closed,
 }
 
 impl EventEmitter<Edited> for EditFile {}
+
+impl Focusable for EditFile {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.read(cx).focus_handle(cx)
+    }
+}
 
 /// The lines with comments, for the editor.
 struct Marks {
@@ -148,6 +160,7 @@ impl EditFile {
             wanted: None,
             _scroll: Task::ready(()),
             saving: false,
+            is_narrow: false,
             problem: None,
         };
         view.read(Some(line), window, cx);
@@ -180,6 +193,8 @@ impl EditFile {
                         return this.follow(cx);
                     }
                     let text = SharedString::from(text);
+                    // The cursor takes it along, but the user may be writing in another file.
+                    let focused = window.focused(cx).filter(|_| line.is_none());
                     this.problem = None;
                     this.file = Some((text.clone(), digest));
                     this.editor.update(cx, |editor, cx| {
@@ -193,6 +208,9 @@ impl EditFile {
                             editor.set_scroll_offset(scroll, cx);
                         }
                     });
+                    if let Some(focused) = focused {
+                        focused.focus(window, cx);
+                    }
                     this.assist.update(cx, |assist, cx| assist.loaded(cx));
                     this.follow(cx);
                     if let Some(at) = this.wanted.take() {
@@ -226,7 +244,16 @@ impl EditFile {
         file.is_some_and(|(text, _)| self.editor.read(cx).value() != *text)
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Text of the user over a file that is empty.
+    #[cfg(test)]
+    pub fn write_unsaved(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.file = Some(Default::default());
+        let text = text.to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+    }
+
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, digest)) = self.file.clone().filter(|_| !self.saving) else {
             return;
         };
@@ -248,7 +275,10 @@ impl EditFile {
                     let line = this.editor.read(cx).cursor_position().line as usize + 1;
                     cx.emit(Edited::Saved { line });
                 }
-                Err(error) => this.problem = Some(error.into()),
+                Err(error) => {
+                    this.problem = Some(error.into());
+                    cx.emit(Edited::NotSaved);
+                }
             }
         });
     }
@@ -380,9 +410,10 @@ impl EditFile {
         Some(
             div()
                 .flex_none()
-                .w(px(PANEL_WIDTH))
-                .h_full()
-                .border_l_1()
+                .map(|panel| match self.is_narrow {
+                    true => panel.w_full().h(relative(0.45)).border_t_1(),
+                    false => panel.w(px(PANEL_WIDTH)).h_full().border_l_1(),
+                })
                 .border_color(cx.colors().border)
                 .child(
                     div()
@@ -399,6 +430,13 @@ impl EditFile {
         comments.is_some_and(|comments| comments.read(cx).is_writing(id))
     }
 
+    fn set_narrow(&mut self, is_narrow: bool, cx: &mut Context<Self>) {
+        if self.is_narrow != is_narrow {
+            self.is_narrow = is_narrow;
+            cx.notify();
+        }
+    }
+
     fn bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = cx.colors();
         let changed = self.is_changed(cx);
@@ -406,7 +444,9 @@ impl EditFile {
         let is_page = self.comments.is_some();
         let comment = is_page.then(|| {
             let (start, end) = self.chosen(cx);
-            let label = if start == end {
+            let label = if self.is_narrow {
+                "Comment".into()
+            } else if start == end {
                 format!("Comment on line {start}")
             } else {
                 format!("Comment on lines {start} to {end}")
@@ -436,14 +476,21 @@ impl EditFile {
             .h(px(44.))
             .border_b_1()
             .border_color(colors.border)
+            .when(!self.is_narrow, |bar| {
+                bar.child(
+                    ui::mono(shown_path(&self.path).to_owned(), cx)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.bright),
+                )
+                .child(ui::hint(note, cx).flex_1().min_w_0().truncate())
+            })
             .child(
-                ui::mono(shown_path(&self.path).to_owned(), cx)
-                    .min_w_0()
-                    .truncate()
-                    .text_color(colors.bright),
+                div()
+                    .when(self.is_narrow, |assist| assist.flex_1().min_w_0())
+                    .overflow_hidden()
+                    .child(self.assist.clone()),
             )
-            .child(ui::hint(note, cx).flex_1().min_w_0().truncate())
-            .child(self.assist.clone())
             .when(self.file.is_some(), |bar| bar.children(comment))
             .children(close)
             .when(!is_outside, |bar| {
@@ -475,10 +522,20 @@ impl Render for EditFile {
             }
         };
         let (definition, uses) = (look(What::Definitions), look(What::Uses));
+        let this = cx.entity().downgrade();
         div()
             .size_full()
             .flex()
             .flex_col()
+            .on_prepaint(move |bounds, _, cx| {
+                let is_narrow = bounds.size.width < px(NARROW);
+                let this = this.clone();
+                // The page is being drawn, so it cannot change now.
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| this.set_narrow(is_narrow, cx))
+                        .ok();
+                });
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.modifiers.secondary(cx) && key.key == "s" && this.is_changed(cx) {
@@ -498,11 +555,13 @@ impl Render for EditFile {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(self.is_narrow, |page| page.flex_col())
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h_full()
+                            .min_h_0()
+                            .when(!self.is_narrow, |text| text.h_full())
                             // Before the editor and its list of completions get them.
                             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                                 this.assist.update(cx, |assist, cx| assist.choosing(cx));

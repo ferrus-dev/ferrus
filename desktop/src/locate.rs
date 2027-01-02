@@ -87,9 +87,13 @@ impl Ferrus {
         command
     }
 
-    /// The release that the application can be updated to.
-    pub fn newer_release(&self) -> Result<Option<ferrus::bridge::Update>> {
-        let said = self.ask(&["desktop-update"])?;
+    /// The release that the application can be updated to. What was found a short time ago will do, unless the user
+    /// asks.
+    pub fn newer_release(&self, asked: bool) -> Result<Option<ferrus::bridge::Update>> {
+        let said = match asked {
+            true => self.ask(&["desktop-update", "--fresh"])?,
+            false => self.ask(&["desktop-update"])?,
+        };
         serde_json::from_slice(&said).context(OLDER)
     }
 
@@ -117,6 +121,11 @@ impl Ferrus {
             project.workspace = plain(&project.workspace).to_owned();
         }
         Ok(arrange(projects))
+    }
+
+    /// Delete what Ferrus keeps about a project, for good. Its folder stays.
+    pub fn delete_project(&self, id: &str) -> Result<()> {
+        self.ask(&["projects", "delete", id]).map(|_| ())
     }
 
     /// Whether the directory is in a Git repository, its own or one around it.

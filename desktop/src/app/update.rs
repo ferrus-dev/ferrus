@@ -13,8 +13,19 @@ const RETRY: Duration = Duration::from_secs(10 * 60);
 
 /// A release that is newer than this application.
 pub(super) struct Release {
-    version: String,
+    pub(super) version: String,
     step: Step,
+}
+
+impl Release {
+    /// How far it is.
+    pub(super) fn words(&self) -> &'static str {
+        match self.step {
+            Step::Offered => "A new version is available",
+            Step::Downloading => "Downloading...",
+            Step::Ready => "The new version is ready",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,7 +54,7 @@ impl Desktop {
         self.following = Some(cx.spawn(async move |this, cx| {
             loop {
                 let ferrus = ferrus.clone();
-                let found = cx.background_spawn(async move { ferrus.newer_release() });
+                let found = cx.background_spawn(async move { ferrus.newer_release(false) });
                 // Without the network there is nothing to offer, and nothing to complain about.
                 let found = found.await;
                 let pause = if found.is_ok() { PAUSE } else { RETRY };
@@ -131,20 +142,28 @@ impl Desktop {
         }
     }
 
+    /// Brings the release, and then opens it.
+    pub(super) fn update_button(
+        &self,
+        id: &'static str,
+        release: &Release,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let downloading = release.step == Step::Downloading;
+        let label = match release.step {
+            Step::Ready => "Restart",
+            _ => "Update",
+        };
+        ui::main_button(id, label)
+            .loading(downloading)
+            .disabled(downloading)
+            .on_click(cx.listener(|this, _, window, cx| this.update_or_restart(window, cx)))
+    }
+
     /// At the end of the sidebar, where it is seen from every page.
     pub(super) fn release_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let release = self.release.as_ref()?;
         let colors = cx.colors();
-        let (text, label) = match release.step {
-            Step::Offered => ("A new version is available", "Update"),
-            Step::Downloading => ("Downloading...", "Update"),
-            Step::Ready => ("The new version is ready", "Restart"),
-        };
-        let downloading = release.step == Step::Downloading;
-        let button: Button = ui::main_button("update", label)
-            .loading(downloading)
-            .disabled(downloading)
-            .on_click(cx.listener(|this, _, window, cx| this.update_or_restart(window, cx)));
         let words = div()
             .flex_1()
             .min_w_0()
@@ -156,12 +175,12 @@ impl Desktop {
                     .text_color(colors.bright)
                     .child(format!("Ferrus {}", release.version)),
             )
-            .child(ui::hint(text, cx).text_size(px(11.)).truncate());
+            .child(ui::hint(release.words(), cx).text_size(px(11.)).truncate());
         let card = ui::callout(colors.accent, cx)
             .flex_row()
             .items_center()
             .child(words)
-            .child(button);
+            .child(self.update_button("update", release, cx));
         Some(div().flex_none().p(px(8.)).child(card).into_any_element())
     }
 }

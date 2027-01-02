@@ -1,18 +1,10 @@
-//! The worktrees of a repository as projects: opening one, and ending what goes on in one that is
-//! removed.
+//! The worktrees of a repository as projects: opening one, and removing one with the project in it.
 
 use super::Desktop;
 use crate::{git::worktrees::WorktreeEvent, ui, workspace::Workspace};
 use ferrus::bridge::Worktree;
-use futures::future::{Either, select};
 use gpui::{Context, Entity, PromptLevel, Window};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
-
-/// How long a bridge may take to end.
-const END: Duration = Duration::from_secs(20);
+use std::path::{Path, PathBuf};
 
 impl Desktop {
     pub(super) fn on_worktree(
@@ -55,21 +47,6 @@ impl Desktop {
         opened.map(|(id, _)| id.clone()).collect()
     }
 
-    /// Why they cannot be closed now.
-    fn unfinished(&self, folder: &str, cx: &Context<Self>) -> Option<String> {
-        self.opened_in(folder, cx).iter().find_map(|id| {
-            let workspace = self.opened.get(id)?.read(cx);
-            let project = workspace.project.read(cx);
-            let name = &project.info.name;
-            if project.is_working() {
-                return Some(format!("Nano is working in {name}. Stop it there first."));
-            }
-            workspace.has_unsaved_text(cx).then(|| {
-                format!("Text you wrote in {name} is not saved. Save it there first, or undo it.")
-            })
-        })
-    }
-
     /// Delete a worktree from the page of `from`, after the project in it has ended.
     fn remove_worktree(
         &mut self,
@@ -79,7 +56,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let path = worktree.path.clone();
-        if let Some(reason) = self.unfinished(&path, cx) {
+        if let Some(reason) = self.unfinished(&self.opened_in(&path, cx), cx) {
             return ui::complain(reason, window, cx);
         }
 
@@ -98,53 +75,25 @@ impl Desktop {
                 return;
             }
             // Nano may have begun something while the question was open.
-            let projects = this.update_in(cx, |this, window, cx| {
-                if let Some(reason) = this.unfinished(&path, cx) {
+            let closed = this.update_in(cx, |this, window, cx| {
+                let opened = this.opened_in(&path, cx);
+                if let Some(reason) = this.unfinished(&opened, cx) {
                     ui::complain(reason, window, cx);
                     return None;
                 }
-                let opened = this.opened_in(&path, cx);
-                let closed = opened.iter().filter_map(|id| this.close(id, cx));
-                Some(closed.collect::<Vec<_>>())
+                Some(this.close(&opened, window, cx))
             });
-            let Ok(Some(projects)) = projects else {
+            let Ok(Some(closed)) = closed else {
                 return;
             };
-            // A bridge writes to the folder until it is gone.
-            for project in projects {
-                let Some(closed) = project.update(cx, |project, _| project.close()) else {
-                    continue;
-                };
-                let late = cx.background_executor().timer(END);
-                if let Either::Right(_) = select(closed, late).await {
-                    let _ = this.update_in(cx, |_, window, cx| {
-                        let text =
-                            "The project in the folder does not end. Quit Ferrus, and try again.";
-                        ui::complain(text, window, cx);
-                    });
-                    return;
-                }
+            if !closed.await {
+                return;
             }
             let _ = from.update_in(cx, |workspace, window, cx| {
                 workspace.remove_worktree(path, window, cx);
             });
         })
         .detach();
-    }
-
-    /// Take the project from the window. Its bridge goes on until the result is closed.
-    fn close(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<crate::project::Project>> {
-        let workspace = self.opened.remove(id)?;
-        self.history.forget_project(id);
-        if self.current.as_deref() == Some(id) {
-            self.current = None;
-        }
-        cx.notify();
-        Some(workspace.read(cx).project.clone())
     }
 }
 

@@ -22,6 +22,7 @@ gpui_kit_assets::icon_assets!(
         FileText,
         FolderPlus,
         GitBranch,
+        Info,
         ListChecks,
         ListTodo,
         MessageSquare,
@@ -36,6 +37,7 @@ gpui_kit_assets::icon_assets!(
         Square,
         SquarePen,
         Wrench,
+        X,
     ]
 );
 

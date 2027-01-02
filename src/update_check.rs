@@ -43,11 +43,16 @@ pub async fn notification_message() -> Option<String> {
     build_message(&current, &latest)
 }
 
-/// The release that the desktop application on this computer can be updated to.
+/// The release that the desktop application on this computer can be updated to. A `fresh` look does without what the
+/// last one has found.
 #[cfg(feature = "bridge")]
-pub async fn desktop_update() -> Result<Option<ferrus::bridge::Update>> {
+pub async fn desktop_update(fresh: bool) -> Result<Option<ferrus::bridge::Update>> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    let version = latest_version(ChronoDuration::hours(DESKTOP_TTL_HOURS)).await?;
+    let max_age = match fresh {
+        true => ChronoDuration::zero(),
+        false => ChronoDuration::hours(DESKTOP_TTL_HOURS),
+    };
+    let version = latest_version(max_age).await?;
     if Version::parse(&version)? <= current {
         return Ok(None);
     }
