@@ -8,9 +8,6 @@ if [ "$(uname)" != Darwin ]; then
 fi
 
 cd "$(dirname "$0")"
-# What signs a release. The programs that a build runs have no use for it.
-release_key="${FERRUS_RELEASE_KEY:-}"
-unset FERRUS_RELEASE_KEY
 app="$PWD/target/Ferrus.app"
 version="$(sed -n 's/^version = "\([0-9.]*\).*/\1/p' Cargo.toml | head -n 1)"
 
@@ -73,7 +70,7 @@ plutil -lint -s "$contents/Info.plist"
 
 # macOS knows a program with an ad-hoc signature by its contents alone, so the Keychain asks the user again after
 # each build. With a certificate from Apple it goes by the team and the identifier, which stay the same. A release has
-# neither, and leaves the key to the keeper.
+# neither, and leaves the key to the keeper, see .github/scripts/sign-macos-desktop.sh.
 # FERRUS_SIGN_IDENTITY names another certificate, and "-" is an ad-hoc signature.
 identity="${FERRUS_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
@@ -90,14 +87,6 @@ fi
 # The hardened runtime keeps the libraries and debuggers of other programs out. They could read the key.
 sign=(codesign --force --timestamp=none --options runtime --sign "$identity")
 "${sign[@]}" --identifier dev.ferrus.cli "$contents/MacOS/ferrus"
-if [ -n "$release_key" ]; then
-  # As it is: signed again, it would be another program.
-  cp keeper/ferrus-keeper "$contents/MacOS/"
-  code="$(codesign -dvvv "$contents/MacOS/ferrus" 2>&1 | sed -n 's/^CDHash=//p')"
-  cargo build --locked --release --manifest-path keeper/Cargo.toml --target-dir keeper/target --bin release-key
-  FERRUS_RELEASE_KEY="$release_key" keeper/target/release/release-key sign "$code" "$(cat keeper/release.pub)" \
-    >"$contents/Resources/ferrus.sig"
-fi
 "${sign[@]}" "$stage/Ferrus.app"
 codesign --verify --deep --strict "$stage/Ferrus.app"
 

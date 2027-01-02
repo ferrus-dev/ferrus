@@ -114,8 +114,9 @@ gh secret set FERRUS_RELEASE_KEY < ~/ferrus-release.key
 
 GitHub does not show a secret again. Keep the file where you keep passwords, and nowhere else.
 
-With `FERRUS_RELEASE_KEY` set, `desktop/bundle-macos.sh` puts the keeper in the bundle and signs for it. Without it the
-bundle has none, and the Keychain asks about each build.
+A release is signed in a job of its own, `sign-desktop` in `publish.yml`, since a dependency of the build could read the
+key. `.github/scripts/sign-macos-desktop.sh` puts the keeper in the packed application there, and signs for it. A bundle
+that you build has no keeper, and the Keychain asks about each build.
 
 `desktop/keeper/test.sh` tries the keeper with a key, a home, and a keychain of its own. It builds a keeper for that,
 and plays releases, updates, and programs that want the key. Run it after a change to the keeper, or to what `ferrus`
@@ -168,6 +169,10 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 
 The `Publish` workflow runs when a GitHub release is published: it publishes the crate, and builds the
 release archives, those of the desktop application included.
+
+crates.io gives it a token for one release through [trusted publishing](https://crates.io/docs/trusted-publishing),
+which knows this repository, `publish.yml`, and the environment `crates-io`. Its actions are pinned to commits, since a
+tag can be moved. Dependabot opens one pull request a month with their updates.
 
 ## Dependencies
 

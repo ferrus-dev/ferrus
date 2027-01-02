@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     strategy:
@@ -232,6 +235,14 @@ jobs:
 
       - name: Build, package, and verify Ferrus.app
         run: bash .github/scripts/build-macos-desktop.sh
+
+      # As `publish.yml` does, with a key that is good for nothing else.
+      - name: Sign it with a test key
+        run: |
+          cargo build --locked --release --manifest-path desktop/keeper/Cargo.toml --bin release-key
+          desktop/keeper/target/release/release-key new "$RUNNER_TEMP/test.key" > "$RUNNER_TEMP/test.pub"
+          FERRUS_RELEASE_KEY="$(cat "$RUNNER_TEMP/test.key")" FERRUS_RELEASE_PUB="$RUNNER_TEMP/test.pub" \
+            bash .github/scripts/sign-macos-desktop.sh
 
   linux-desktop-release:
     runs-on: ubuntu-latest
