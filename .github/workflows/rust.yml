@@ -227,6 +227,9 @@ jobs:
             .
             desktop
 
+      - name: Test the keeper of the key
+        run: desktop/keeper/test.sh
+
       - name: Build, package, and verify Ferrus.app
         run: bash .github/scripts/build-macos-desktop.sh
 

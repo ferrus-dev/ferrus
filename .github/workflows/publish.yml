@@ -79,6 +79,9 @@ jobs:
             desktop
 
       - name: Build, package, and verify the desktop application
+        env:
+          # The keeper of the key goes by it, and there is one on macOS only.
+          FERRUS_RELEASE_KEY: ${{ matrix.target == 'aarch64-apple-darwin' && secrets.FERRUS_RELEASE_KEY || '' }}
         run: ${{ matrix.build }}
 
       - name: Upload release assets

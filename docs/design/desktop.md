@@ -266,6 +266,23 @@ in [Desktop application](../desktop.md).
   Keychain on macOS (`src/nano/vault/macos.rs`), in the Secret Service on Linux (`linux.rs`), in the Credential
   Manager on Windows (`windows.rs`), and in an owner-only file elsewhere. That protects backups and copies of the
   files, and not against a program that runs as the user and may ask for the key.
+- On macOS the keeper (`desktop/keeper`) has the key in a release, and not `ferrus`. The Keychain knows a program
+  without a certificate of Apple by the hash of its code, so each release was another program to it, and "Always Allow"
+  ended with each update. The keeper is a small program that is the same file in each release. It makes the key, or is
+  allowed once to read the one of an earlier version.
+- The keeper has to know by itself who asks. A release has a signature of its own over the hash of the code of `ferrus`
+  (`Resources/ferrus.sig`), and the keeper has the public key for it. What it is told counts for nothing: the question
+  is a Mach message (`src/nano/vault/mach.rs`), and the kernel stamps that with its sender. A process that has become
+  another program since does not pass, so the keeper never looks at a process ID alone, and the key never goes through
+  a pipe, whose other end anybody could have.
+- It serves only a program with the hardened runtime, and has that itself: a library or a debugger of another program
+  could read the key. `ferrus` never prints the key or a credential, whoever starts it, since any program can start a
+  release. Older releases pass too, so a mistake there stays open to those who have a copy.
+- The keeper never replaces a key: files are sealed with it. A refusal, or no answer, makes `ferrus` ask the Keychain
+  itself, as every other build does.
+- What this does not stop is a program that replaces the application, or shows a window that looks like it.
+- On Linux and Windows a keeper would not help. Their keyrings look at the user only, and any program of the user could
+  ask them past it. It would have to be a service of another user.
 - On Linux and Windows the key stays where it was made: a `vault.key` is used as long as it is there, and
   `vault.keyring` says that the keyring has it. Otherwise a session that cannot reach the keyring would make another
   key, which opens nothing. Only a session without a keyring gets a new `vault.key`.
