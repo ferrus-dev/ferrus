@@ -1,4 +1,5 @@
-//! The settings of a project: its models, its tasks and checks, its language and MCP servers, and its skills.
+//! The settings of a project: its models, its tasks and checks, its repository graph, its language and MCP servers,
+//! and its skills.
 
 use crate::{project::Project, theme::Colors, ui};
 use gpui::{Context, Entity, ScrollHandle, Subscription, Window, div, prelude::*, px};
@@ -6,7 +7,9 @@ use gpui_component::scroll::ScrollableElement;
 
 mod checks;
 mod code;
+mod graph;
 mod key;
+mod limit;
 mod model;
 mod providers;
 mod roles;
@@ -22,6 +25,7 @@ enum Tab {
     Models,
     Tasks,
     Checks,
+    Graph,
     Code,
     Servers,
     Skills,
@@ -36,6 +40,7 @@ pub struct Settings {
     suggestions: Entity<suggestions::SuggestionForm>,
     tasks: Entity<tasks::TaskSettings>,
     checks: Entity<checks::ChecksSettings>,
+    graph: Entity<graph::GraphSettings>,
     code: Entity<code::CodeSettings>,
     servers: Entity<servers::ServerSettings>,
     skills: Entity<skills::SkillSettings>,
@@ -51,8 +56,9 @@ impl Settings {
             providers: cx.new(|cx| providers::ProviderList::new(project.clone(), cx)),
             roles: cx.new(|cx| roles::RoleSettings::new(project.clone(), window, cx)),
             suggestions: cx.new(|cx| suggestions::SuggestionForm::new(project.clone(), window, cx)),
-            tasks: cx.new(|cx| tasks::TaskSettings::new(project.clone(), cx)),
+            tasks: cx.new(|cx| tasks::TaskSettings::new(project.clone(), window, cx)),
             checks: cx.new(|cx| checks::ChecksSettings::new(project.clone(), window, cx)),
+            graph: cx.new(|cx| graph::GraphSettings::new(project.clone(), cx)),
             code: cx.new(|cx| code::CodeSettings::new(project.clone(), cx)),
             servers: cx.new(|cx| servers::ServerSettings::new(project.clone(), window, cx)),
             skills: cx.new(|cx| skills::SkillSettings::new(project.clone(), window, cx)),
@@ -91,6 +97,7 @@ impl Render for Settings {
             (Tab::Models, "Models"),
             (Tab::Tasks, "Tasks"),
             (Tab::Checks, "Checks"),
+            (Tab::Graph, "Repository graph"),
             (Tab::Code, "Language servers"),
             (Tab::Servers, "MCP servers"),
             (Tab::Skills, "Skills"),
@@ -137,6 +144,7 @@ impl Render for Settings {
             }
             Tab::Tasks => self.tasks.clone().into_any_element(),
             Tab::Checks => self.checks.clone().into_any_element(),
+            Tab::Graph => self.graph.clone().into_any_element(),
             Tab::Code => self.code.clone().into_any_element(),
             Tab::Servers => self.servers.clone().into_any_element(),
             Tab::Skills => self.skills.clone().into_any_element(),
@@ -199,6 +207,50 @@ fn field(
         .child(ui::caption(label, cx))
         .child(control)
         .children(explanation.map(|text| ui::hint(text, cx).text_size(px(12.))))
+}
+
+/// A small control beside what it is for. `problem` is under the control.
+fn explained(
+    label: &'static str,
+    about: &'static str,
+    control: impl IntoElement,
+    problem: Option<String>,
+    cx: &gpui::App,
+) -> gpui::Div {
+    let colors = cx.colors();
+    div()
+        .flex()
+        .items_start()
+        .gap_6()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(colors.text)
+                        .child(label),
+                )
+                .child(ui::hint(about, cx).text_size(px(12.))),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .child(control)
+                .children(problem.map(|problem| {
+                    ui::hint(problem, cx)
+                        .text_size(px(12.))
+                        .text_color(colors.danger)
+                })),
+        )
 }
 
 /// Buttons of which one is chosen.

@@ -4,9 +4,10 @@
 
 use ferrus::bridge::{
     Activity, Answer, Author, Command as Action, Comment, CommentReply, ConversationKind,
-    DraftOutcome, Entry, Event, KeyChange, Line, ModelChoice, ModelSettings, Origin, ProjectState,
-    Provider, ProviderKind, Request, ReviewDetails, Roles, SPEC_BYTES, Secret, Sent, SpecDetails,
-    Subject, TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy, UsedPart, VERSION,
+    DraftOutcome, Entry, Event, GraphSwitch, KeyChange, Limit, Line, ModelChoice, ModelSettings,
+    Origin, ProjectState, Provider, ProviderKind, Request, ReviewDetails, Roles, SPEC_BYTES,
+    Secret, Sent, SpecDetails, Subject, TaskDetails, UsageOf, UsageReport, UsageSource, UsedBy,
+    UsedPart, VERSION,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +19,11 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
+};
+
+const GRAPH_ON: Action = Action::SetGraph {
+    switch: GraphSwitch::Enabled,
+    on: true,
 };
 
 /// Windows takes much longer to start a process.
@@ -556,7 +562,7 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_its_setup() {
     let project = Project::new();
     let before = fs::read_to_string(project.root.join("ferrus.toml")).unwrap();
     let mut bridge = Bridge::open(&project);
-    assert!(!bridge.state.queue_running && !bridge.state.graph_enabled);
+    assert!(!bridge.state.queue_running && !bridge.state.graph.enabled);
     assert!(bridge.state.has_checks);
     assert!(bridge.state.runs.is_empty() && bridge.state.conversations.is_empty());
 
@@ -588,8 +594,8 @@ fn opening_a_project_starts_nothing_and_the_queue_waits_for_its_setup() {
         before
     );
 
-    assert_eq!(bridge.call(Action::EnableGraph), Ok(Answer::Done));
-    bridge.wait(|event| matches!(event, Event::Project { state } if state.graph_enabled));
+    assert_eq!(bridge.call(GRAPH_ON), Ok(Answer::Done));
+    bridge.until(|state| state.graph.enabled);
     assert!(bridge.close());
 }
 
@@ -796,6 +802,8 @@ mod providers_tests;
 mod restart_tests;
 #[path = "bridge/review.rs"]
 mod review_tests;
+#[path = "bridge/settings.rs"]
+mod settings_tests;
 #[path = "bridge/specs.rs"]
 mod specs_tests;
 #[path = "bridge/suggestions.rs"]

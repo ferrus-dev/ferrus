@@ -37,6 +37,7 @@ impl EventEmitter<NewSpec> for Specs {}
 /// The part of the project state that specifications depend on.
 #[derive(Default, PartialEq)]
 pub struct Seen {
+    directory: String,
     current: Option<ferrus::bridge::Spec>,
     tasks: Vec<Task>,
 }
@@ -44,6 +45,7 @@ pub struct Seen {
 impl Seen {
     pub fn of(state: &ProjectState) -> Self {
         Self {
+            directory: state.spec_directory.clone(),
             current: state.spec.clone(),
             tasks: state.tasks.clone(),
         }

@@ -236,7 +236,7 @@ HQ's working directory without task-state or retry changes.
 `mcp_isolation = "ferrus-only"` starts Claude Code with the Ferrus MCP server alone; the default,
 `merge-user`, keeps the user's own servers. A dispatch limit of zero disables that guard; a fresh rejection resets its counter. `max_parallel_tasks`
 controls Executor concurrency, while `/run --limit N` caps the planned batch. The desktop application
-has it in [Settings](desktop.md#settings). Non-Git projects use the canonical directory and permit only
+has the settings that matter for Nano in [Settings](desktop.md#settings). Non-Git projects use the canonical directory and permit only
 one Executor.
 
 ## Runtime files

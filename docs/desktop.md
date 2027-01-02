@@ -580,8 +580,19 @@ Some numbers depend on the server and the settings:
   are always asked as chat models.
 - "Try it" has the model complete a short example, and shows the answer and how long it took. It saves nothing.
 
-**Tasks.** How many tasks of this project Nano works on at the same time: `limits.max_parallel_tasks` of
-`ferrus.toml`, which is 1 at first. A change counts from the next task on.
+**Tasks.** How Nano works on the tasks of this project, and where its specifications are. All of it is in
+`ferrus.toml`. Change a number with its buttons or write another one. It is saved by itself, in its place in the
+file, and counts for what starts after that.
+
+| Setting | In `ferrus.toml` | At first | Range |
+|---|---|---|---|
+| Tasks at the same time | `limits.max_parallel_tasks` | 1 | 1 to 16 |
+| Failed checks in a row, with which a task fails | `limits.max_check_retries` | 20 | 1 to 100 |
+| Returns to Nano, with which a task fails | `limits.max_review_cycles` | 3 | 1 to 100 |
+| Starts of Nano without getting to the end of a task | `limits.max_executor_dispatches` | 6 | 0 to 100, 0 is no limit |
+| Lines of a failed check that Nano reads | `limits.max_feedback_lines` | 30 | 1 to 200 |
+| Seconds to wait after a crash | `lease.ttl_secs` | 90 | 30 to 3600 |
+| Folder of the specifications | `spec.directory` | `docs/specs` | In the project |
 
 - Several at a time are faster only if the model server answers several requests at once. Otherwise the tasks
   wait for each other, and Nano waits longer for an answer before it gives up.
@@ -589,6 +600,10 @@ Some numbers depend on the server and the settings:
   them.
 - "Start all" on a specification starts only milestones that do not depend on each other. For tasks that you
   write yourself, keep to one at a time if they do.
+- Another folder for the specifications moves no files. Those that stay in the old one are no longer listed.
+
+The [other settings](cli-and-runtime.md#configuration) of `ferrus.toml` are for HQ and for agents other than Nano, or
+fine-tune the repository graph. Change them in the file.
 
 **Checks.** The commands that test the work of each task in this project: the `[checks]` table of
 `ferrus.toml`, with its comments. Saving replaces only that table, and refuses a text that is not one.
@@ -600,6 +615,14 @@ Some numbers depend on the server and the settings:
   is still empty, and press "Suggest".
 - A suggestion replaces the text in the field, and nothing is saved or run until you do it. Read it first:
   these commands run on your computer.
+
+**Repository graph.** An index of the files of the project, and for Rust also of what is in the code. With it Nano
+[finds its way](ferrus-nano/ferrus-nano-context.md) without reading many files. It is the `[repository_graph]` table of
+`ferrus.toml`, and is off at first.
+
+- "New files", "Folders of builds", and "Code of others" say what is in it: `include_untracked`, `include_generated`,
+  and `include_vendor` of `[repository_graph.source]`. Only the first is on at first.
+- What Git ignores is never in it.
 
 **Language servers.** The programs that show [errors and hints](#errors-and-hints) in the files of this project,
 find [definitions and uses](#definitions-and-uses), and [complete names](#completions). The page has those for

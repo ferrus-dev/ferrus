@@ -92,6 +92,10 @@ in [Desktop application](../desktop.md).
   tool that writes or runs anything: its one proposal is a report, with a task or without.
 - The checks are edited as the text of the `[checks]` table (`src/hq/bridge/checks.rs`). The bridge replaces
   the lines of that table and no others, so the rest of `ferrus.toml` keeps its comments and its order.
+- The other settings of `ferrus.toml` in the window are changed one at a time (`src/hq/bridge/settings.rs`), so that
+  the file keeps what the window does not show, and two changes in a row do not undo each other. Their ranges are in
+  the protocol (`src/bridge/settings.rs`), and the bridge checks them. Only what has an effect with Nano is there: the
+  window does not show `limits.wait_timeout_secs`, `agents`, or `hq`.
 - A suggestion for the checks or for the message of a commit is one request without tools, not a session
   (`src/hq/bridge/proposal.rs`): it has no journal, no budget, and no draft. It asks for no reasoning, and asks
   again with the effort of the Supervisor when the server refuses that. An answer that cannot be used goes back
