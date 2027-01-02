@@ -26,8 +26,10 @@ codesign --verify --deep --strict "$app"
 plutil -lint -s "$app/Contents/Info.plist"
 test -f "$app/Contents/Resources/LICENSE"
 test -f "$app/Contents/Resources/NOTICE"
-for executable in "$app/Contents/MacOS/ferrus-desktop" "$app/Contents/MacOS/ferrus"; do
+for executable in "$app/Contents/MacOS/"*; do
   test "$(lipo -archs "$executable")" = arm64
+  # Read to its end: a pipe that closes early would fail the script.
+  [[ "$(codesign -dv "$executable" 2>&1)" == *"flags="*"runtime"* ]]
   minos="$(otool -l "$executable" | awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { build_version = 1; next } build_version && $1 == "minos" { print $2; build_version = 0 }')"
   echo "Packaged macOS deployment target: $minos"
   test "$minos" = 11.0

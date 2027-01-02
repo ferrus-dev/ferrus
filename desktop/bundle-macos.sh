@@ -69,7 +69,8 @@ PLIST
 plutil -lint -s "$contents/Info.plist"
 
 # macOS knows a program with an ad-hoc signature by its contents alone, so the Keychain asks the user again after
-# each build. With a certificate from Apple it goes by the team and the identifier, which stay the same.
+# each build. With a certificate from Apple it goes by the team and the identifier, which stay the same. A release has
+# neither, and leaves the key to the keeper, see .github/scripts/sign-macos-desktop.sh.
 # FERRUS_SIGN_IDENTITY names another certificate, and "-" is an ad-hoc signature.
 identity="${FERRUS_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
@@ -83,8 +84,10 @@ fi
 
 # An ad-hoc signature runs on any Mac, unless macOS holds the application in quarantine, as it does with what a
 # browser downloads. Without a Developer ID and notarization the user has to allow that.
-codesign --force --timestamp=none --sign "$identity" --identifier dev.ferrus.cli "$contents/MacOS/ferrus"
-codesign --force --timestamp=none --sign "$identity" "$stage/Ferrus.app"
+# The hardened runtime keeps the libraries and debuggers of other programs out. They could read the key.
+sign=(codesign --force --timestamp=none --options runtime --sign "$identity")
+"${sign[@]}" --identifier dev.ferrus.cli "$contents/MacOS/ferrus"
+"${sign[@]}" "$stage/Ferrus.app"
 codesign --verify --deep --strict "$stage/Ferrus.app"
 
 rm -rf "$app"

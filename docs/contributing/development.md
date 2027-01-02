@@ -89,6 +89,41 @@ of `desktop/Cargo.toml`: keep it the same as in `Cargo.toml`.
 `FERRUS_SIGN_IDENTITY` names another certificate, and `-` stands for ad hoc, as in a release: a certificate shows
 the name and email address of its owner to everybody who has the archive.
 
+Both programs in it have the hardened runtime, so that no other program gets into them.
+
+### The keeper
+
+On macOS `ferrus-keeper` of a release has the key of the settings. [Why](../design/desktop.md#providers), and what it
+may do, is in the design notes. Two things in the repository belong to it:
+
+- `desktop/keeper/ferrus-keeper` is the program as it is in every release. macOS asks every user again when it changes,
+  by a single byte. So it is built only when its source changes: remove it, run `desktop/keeper/build.sh`, and commit
+  the new one. `src/nano/vault/mach.rs` is a part of it too. `desktop/keeper/build.sh --check` builds it again and
+  compares the two. They are the same with the tools it was built with: Rust 1.101.0 and Xcode 27.3.
+- `desktop/keeper/release.pub` is the public half of the key that signs the releases. The keeper has it built in, so
+  another one needs another keeper.
+
+The private half is the secret `FERRUS_RELEASE_KEY` of the repository on GitHub. Whoever has it can make a program that
+gets the key of every user. To make a pair:
+
+```sh
+cd desktop/keeper
+cargo run --release --bin release-key -- new ~/ferrus-release.key > release.pub
+gh secret set FERRUS_RELEASE_KEY < ~/ferrus-release.key
+```
+
+GitHub does not show a secret again. Keep the file where you keep passwords, and nowhere else.
+
+A release is signed in a job of its own, `sign-desktop` in `publish.yml`, since a dependency of the build could read the
+key. `.github/scripts/sign-macos-desktop.sh` puts the keeper in the packed application there, and signs for it. A bundle
+that you build has no keeper, and the Keychain asks about each build.
+
+`desktop/keeper/test.sh` tries the keeper with a key, a home, and a keychain of its own. It builds a keeper for that,
+and plays releases, updates, and programs that want the key. Run it after a change to the keeper, or to what `ferrus`
+says to it.
+
+### Sign-in with GitHub
+
 Everybody who signs in with GitHub does so through one OAuth app, "Ferrus" of the organization `ferrus-dev`. Its
 client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the device flow needs no client secret.
 
@@ -99,6 +134,8 @@ client ID is in `src/hq/bridge/provider/github.rs`. It is not a secret, and the 
 - `cargo test --features bridge copilot_lists_the_models -- --ignored --nocapture` signs in with an account and shows
   the models that Copilot has for it. Run it after a change to how Ferrus asks Copilot: what GitHub gives to which
   program is not documented, and the tests only play it.
+
+### Pictures of the window
 
 On macOS, `tour` is an ignored test that opens the real window without a display, follows a script, and saves
 pictures. `src/tour.rs` lists the steps. Set `HOME` to a scratch directory to keep your projects out, and
@@ -118,6 +155,7 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 - macOS and Linux: Clippy and tests with `nano-openai,nano-mcp`.
 - Linux and Windows: Clippy with `bridge`, and the tests of the bridge, of skills, and of language servers.
 - Each OS: Clippy and tests of `desktop/`; its formatting on Linux.
+- macOS: the test of the keeper.
 - The packaged `Ferrus.app`: its installation, signature, architecture, and deployment target. The window is not
   opened.
 - The packaged application for Linux on `x86_64`: its installation, menu entry, libraries, and glibc. The window is
@@ -131,6 +169,10 @@ The `Rust` workflow (`.github/workflows/rust.yml`) runs on every pull request, w
 
 The `Publish` workflow runs when a GitHub release is published: it publishes the crate, and builds the
 release archives, those of the desktop application included.
+
+crates.io gives it a token for one release through [trusted publishing](https://crates.io/docs/trusted-publishing),
+which knows this repository, `publish.yml`, and the environment `crates-io`. Its actions are pinned to commits, since a
+tag can be moved. Dependabot opens one pull request a month with their updates.
 
 ## Dependencies
 

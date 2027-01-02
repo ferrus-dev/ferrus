@@ -541,9 +541,11 @@ Some numbers depend on the server and the settings:
 - Providers belong to one project. Another project has its own.
 - Everything about them is stored encrypted: addresses, keys, and the lists of models. Where the key for that is
   depends on the system:
-  - macOS: in your Keychain, under "Ferrus". macOS asks before the application may read it; choose "Always Allow".
-    "Allow" is for one time only. It asks again after an update, unless you
-    [build the application with a certificate](#build-from-source).
+  - macOS: in your Keychain, under "Ferrus". Only `ferrus-keeper` in the application reads it there, and gives it to
+    Ferrus and to no other program. If the key is from an earlier version, macOS asks once whether that may read it;
+    choose "Always Allow". "Allow" is for one time only. An update does not ask again. An application that you have
+    built yourself has no keeper: macOS asks after each build, unless you
+    [build it with a certificate](#build-from-source).
   - Linux: in the keyring of your desktop, such as that of GNOME or KDE. If it is locked, the desktop asks for its
     password. Without a keyring, or with a key from an earlier version, it is in the file below.
   - Windows: in the Credential Manager, or in the file below if it has a key from an earlier version.
